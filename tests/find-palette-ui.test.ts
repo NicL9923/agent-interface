@@ -405,3 +405,36 @@ describe("find ranges", () => {
     });
   });
 });
+
+it("steps through repeated occurrences in the same reply and restores collapsed code", async () => {
+  vi.useFakeTimers();
+  const scroll = document.createElement("div");
+  scroll.innerHTML =
+    '<article data-message-id="a"><div class="message-markdown">Fence one<div class="markdown-code-body is-collapsed"><pre><code><span>Fe</span>nce two</code></pre></div></div></article>';
+  document.body.append(scroll);
+  const open = vi.fn();
+  const mount = mountRoot();
+  await mount.render(
+    h(FindBar, {
+      botId: "one",
+      conversation: null,
+      scroll: { current: scroll },
+      openMessage: open,
+      onClose: vi.fn(),
+    }),
+  );
+  const input = mount.container.querySelector<HTMLInputElement>("input")!;
+  await typeInto(input, "fence");
+  expect(mount.container.querySelector("[role=status]")?.textContent).toBe("2 of 2");
+  expect(open).toHaveBeenCalledWith("a", false, "fence", 1);
+  const code = scroll.querySelector(".markdown-code-body")!;
+  expect(code.hasAttribute("data-find-expanded")).toBe(true);
+  expect(matchRanges(scroll.querySelector("article")!, "fence").map((r) => r.toString())).toEqual([
+    "Fence",
+    "Fence",
+  ]);
+  await key(input, "Enter");
+  expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 2");
+  expect(open).toHaveBeenCalledWith("a", true, "fence", 0);
+  expect(code.hasAttribute("data-find-expanded")).toBe(false);
+});

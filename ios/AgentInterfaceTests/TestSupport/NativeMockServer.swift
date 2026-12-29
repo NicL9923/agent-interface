@@ -394,7 +394,9 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
             data = status == 200 ? Self.json(["requestId": payload?["requestId"] as? String ?? "missing", "status": "accepted", "runId": "run-one"].merging(extras) { $1 }) : Self.json(["error": "Synthetic admission failure"])
         } else if path.hasSuffix("/uploads") {
             status = lock.withLock { uploadStatus }
-            data = status == 200 ? Self.json(["id": "file.signature", "name": "note.txt", "mime": "text/plain"]) : Self.json(["error": "Synthetic upload failure"])
+            let number = requestCount(path)
+            let fileID = number == 1 ? "file.signature" : "file-\(number).signature"
+            data = status == 200 ? Self.json(["id": fileID, "name": "note.txt", "mime": "text/plain"]) : Self.json(["error": "Synthetic upload failure"])
         }
         else if path.hasPrefix("/api/submissions/"), let answer = lock.withLock({ submissionAnswer }) {
             data = Self.json(["requestId": request.url!.lastPathComponent, "status": answer])
@@ -523,6 +525,7 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
         store?.suspend()
         for user in ["one", "two"] {
             let scope = Data((server.origin.absoluteString + "|" + user).utf8).base64URLEncoded
+            AttachmentUploads.clear(scope: scope)
             for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("native.\(scope).") { UserDefaults.standard.removeObject(forKey: key) }
         }
         FakeExchange.remove(host: server.origin.host!)

@@ -15,7 +15,10 @@ vi.mock("../src/client-api", async () =>
 );
 const audioUrl = (id: number) => `/api/voice/audio/01234567-0123-4123-8123-01234567890${id}`;
 const players: FakeAudio[] = [];
-class FakeAudio {
+class FakeAudio extends EventTarget {
+  currentTime = 0;
+  duration = 120;
+  playbackRate = 1;
   onplaying: (() => void) | null = null;
   onended: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -25,6 +28,7 @@ class FakeAudio {
     this.onplaying?.();
   });
   constructor(public url: string) {
+    super();
     players.push(this);
   }
 }
@@ -216,4 +220,30 @@ it("lets the person cancel while the reply is still being prepared, and ignores 
   });
   expect(players).toHaveLength(0);
   expect(button("a", "Listen to reply")).toBeTruthy();
+});
+
+it("pauses, seeks and changes speed without requesting a second recording", async () => {
+  answer();
+  await render({ messages: [reply("a")] });
+  await press("a", "Listen to reply");
+  const audio = players[0]!;
+  audio.currentTime = 23;
+  await press("a", "Pause speaking");
+  expect(audio.pause).toHaveBeenCalled();
+  const position = container.querySelector<HTMLInputElement>(
+    'input[aria-label="Playback position"]',
+  )!;
+  const speed = container.querySelector<HTMLSelectElement>('select[aria-label="Playback speed"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(position, "42");
+    position.dispatchEvent(new Event("input", { bubbles: true }));
+    speed.value = "1.5";
+    speed.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(audio.currentTime).toBe(42);
+  expect(audio.playbackRate).toBe(1.5);
+  await press("a", "Resume speaking");
+  expect(audio.currentTime).toBe(42);
+  expect(requestApi).toHaveBeenCalledTimes(1);
+  expect(button("a", "Pause speaking")).toBeTruthy();
 });

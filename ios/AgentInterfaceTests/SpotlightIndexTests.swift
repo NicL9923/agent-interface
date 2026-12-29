@@ -90,7 +90,11 @@ import XCTest
     XCTAssertEqual(AssistantSpotlight.deepLink(for: "kitchen"), DeepLink.bot("kitchen"))
     XCTAssertEqual(AssistantSpotlight.deepLink(for: "group:room-1"), DeepLink.group("room-1"))
     XCTAssertEqual(AssistantSpotlight.deepLink(for: "routine:kitchen:rt-1"), DeepLink.routine(botId: "kitchen", routineId: "rt-1"))
-    XCTAssertEqual(AssistantSpotlight.deepLink(for: "saved:sv-1"), DeepLink.saved)
+    XCTAssertNil(AssistantSpotlight.deepLink(for: "saved:"))
+    for id in ["sv-1", "sv-2", "sv &+/%?"] {
+      let path = AssistantSpotlight.deepLink(for: "saved:" + id).flatMap { DeepLink.relativePath(for: $0) }
+      XCTAssertEqual(path.flatMap { NotificationController.destination(for: $0, origin: URL(string: "https://saved.example")!) }, .savedItem(id))
+    }
 
     // A failed deletion keeps local bookkeeping intact so the next sync retries!
     index.failDeletes = true

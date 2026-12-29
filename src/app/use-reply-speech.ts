@@ -5,13 +5,19 @@ import { talkLive } from "./talk-live";
 import { useStableCallback } from "./use-stable-callback";
 
 /** Preparing is the request and download, ready is audio the browser would not start by itself, speaking is playing. */
-export type SpeechPhase = "preparing" | "ready" | "speaking";
+export type SpeechPhase = "preparing" | "ready" | "speaking" | "paused";
+export type SpeechControls = {
+  audio: HTMLAudioElement;
+  seek: (position: number) => void;
+  setSpeed: (rate: number) => void;
+  stop: () => void;
+};
 export interface ReplySpeech {
   /** The one reply being prepared or spoken, if any. */
-  current: { id: string; phase: SpeechPhase } | null;
+  current: { id: string; phase: SpeechPhase; controls?: SpeechControls } | null;
   /** Why a reply could not be spoken. It stays until the next try on any reply. */
   error: { id: string; text: string } | null;
-  /** Starts speaking the reply, plays prepared audio, or stops this reply. Another reply's playback stops first. */
+  /** Starts a new reply, cancels preparation, or pauses and resumes this recording. */
   toggle(message: { id: string; text: string }): void;
 }
 const failure = (error: unknown) =>
@@ -46,7 +52,7 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
     const audio = player.current;
     player.current = null;
     if (audio) {
-      audio.onplaying = audio.onended = audio.onerror = null;
+      audio.onplaying = audio.onpause = audio.onended = audio.onerror = null;
       audio.pause();
       audio.removeAttribute("src");
     }
@@ -124,8 +130,22 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
       url.current = URL.createObjectURL(blob);
       const audio = new Audio(url.current);
       player.current = audio;
+      const controls: SpeechControls = {
+        audio,
+        stop,
+        seek: (position) => {
+          audio.currentTime = position;
+        },
+        setSpeed: (speed) => {
+          audio.playbackRate = speed;
+        },
+      };
       audio.onplaying = () => {
-        if (generation.current === run) show({ id: message.id, phase: "speaking" });
+        if (generation.current === run) show({ id: message.id, phase: "speaking", controls });
+      };
+      audio.onpause = () => {
+        if (generation.current === run && !audio.ended && audio.paused)
+          show({ id: message.id, phase: "paused", controls });
       };
       // The prepared audio stays, so Play audio replays it without another request.
       audio.onended = () => {
@@ -154,8 +174,13 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
     (message: { id: string; text: string }) => {
       const now = live.current;
       if (now?.id === message.id) {
-        if (now.phase === "ready") void playStable(message.id, generation.current);
-        else stop();
+        if (now.phase === "ready" || now.phase === "paused")
+          void playStable(message.id, generation.current);
+        else if (now.phase === "speaking") {
+          now.controls?.audio.pause();
+          live.current = { ...now, phase: "paused" };
+          setCurrent(live.current);
+        } else stop();
         return;
       }
       // Live Talk owns the speaker and microphone; a reply read aloud would talk over it.

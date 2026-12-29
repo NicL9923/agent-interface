@@ -29,6 +29,9 @@ type MaybePromise<T> = T | Promise<T>;
 export interface NativeSchedulerOptions {
   now?: () => number;
   tickIntervalMs?: number;
+  /** Limit background work independently of interactive runs. */
+  maxScheduledRuns?: number;
+  retryDeliveries?: (now: number) => void;
   /** How late a routine that came due while the server was down may still start. Default 15 minutes. */
   startupGraceMs?: number;
   /** Maximum runtime for one routine execution before it is aborted to free the lock. Default 15 minutes. */
@@ -79,6 +82,8 @@ export class NativeScheduler {
   private readonly announcing = new Set<string>();
   private readonly now: () => number;
   private readonly tickIntervalMs: number;
+  private readonly maxScheduledRuns: number;
+  lastSuccessfulPollAt?: number;
   private readonly startupGraceMs: number;
   private readonly maxRunMs: number;
   private pollScope?: ManagedScope;
@@ -89,6 +94,9 @@ export class NativeScheduler {
     private readonly options: NativeSchedulerOptions,
   ) {
     this.now = options.now ?? Date.now;
+    this.maxScheduledRuns = options.maxScheduledRuns ?? 2;
+    if (!Number.isSafeInteger(this.maxScheduledRuns) || this.maxScheduledRuns < 1)
+      throw new InvalidInput("Choose a positive scheduled run limit.");
     this.tickIntervalMs = options.tickIntervalMs ?? 1000;
     this.maxRunMs = options.maxRunMs ?? 15 * 60_000;
     this.startupGraceMs = options.startupGraceMs ?? 15 * 60_000;
@@ -135,12 +143,21 @@ export class NativeScheduler {
   async tick(graceMs = this.tickIntervalMs): Promise<void> {
     if (this.stopped) return;
     for (const retry of [...this.unsettled.values()]) await retry();
+    if (this.stopped) return;
+    const now = this.now();
     const { claims } = this.repository.claimDue(
-      this.now(),
+      now,
       graceMs,
       (routine, at) => this.quietAt(routine, at),
       this.options.canRun,
+      this.maxScheduledRuns,
     );
+    this.lastSuccessfulPollAt = now;
+    try {
+      this.options.retryDeliveries?.(now);
+    } catch (error) {
+      this.report(error, "Could not retry routine deliveries");
+    }
     // Missed runs, and any earlier alert that could not be saved.
     void this.announcePending();
     await Promise.all(claims.map((claim) => this.launch(claim)));
@@ -273,7 +290,7 @@ export class NativeScheduler {
   }
 
   private executeEffect(
-    { routine, run, dueAt }: NativeRoutineClaim,
+    { routine, run, dueAt, deferred }: NativeRoutineClaim,
     stopController: AbortController,
   ) {
     const stopSignal = stopController.signal;
@@ -299,7 +316,7 @@ export class NativeScheduler {
       const isQuietNow = () => isQuietAt(now());
       // Late only because the server was down, and quiet hours began meanwhile.
       const lostToQuiet = () =>
-        dueAt !== undefined && now() - dueAt > tickIntervalMs && !isQuietAt(dueAt);
+        !deferred && dueAt !== undefined && now() - dueAt > tickIntervalMs && !isQuietAt(dueAt);
 
       const outcome = yield* Effect.exit(
         fromPromise<

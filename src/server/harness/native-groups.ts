@@ -39,6 +39,7 @@ export interface NativeGroupAdapter {
   deliverRoutine(
     roomId: string,
     input: {
+      messageId?: string;
       routineId: string;
       routineName: string;
       text: string;
@@ -421,6 +422,7 @@ export function createNativeGroupAdapter({
   function deliverRoutine(
     roomId: string,
     input: {
+      messageId?: string;
       routineId: string;
       routineName: string;
       text: string;

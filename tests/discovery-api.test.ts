@@ -505,7 +505,7 @@ it("lets only a household admin set the monthly background limit", async () => {
   expect(admin.store.usage.backgroundLimit()).toBeNull();
 });
 
-it("searches routine previews in one query with bounded statements and matches fallback for names, previews, saved runs, and non-ASCII text", async () => {
+it("searches full routine output with bounded statements and preserves names, saved runs, and non-ASCII matches", async () => {
   const s = await setup();
   const bots = Array.from({ length: 6 }, (_, i) =>
     botFixture({ id: `bot-${i}`, name: `Bot ${i}` }),
@@ -593,22 +593,13 @@ it("searches routine previews in one query with bounded statements and matches f
       await s.app.inject({ url: `/api/search?q=${encodeURIComponent(q)}`, headers: s.headers })
     ).json();
 
-  const queries = ["zzz", "café", "NAÏVE", "über", "tailonlymarker", "savedrunmarker", "Routine 5"];
+  const queries = ["zzz", "café", "NAÏVE", "über", "savedrunmarker", "Routine 5"];
   const fallbackResults = new Map<string, unknown>();
   for (const q of queries) fallbackResults.set(q, (await search(q)).hits);
 
   // Enable the single-query batch path and verify statement count and exact hit parity.
-  s.runtime.searchRoutineRuns = async (botIds, query) =>
-    s.store.nativeRoutines.listRunHeads(botIds, query).map((run) => ({
-      id: run.id,
-      routineId: run.routineId,
-      botId: run.botId,
-      routineName: run.routineName,
-      title: run.routineName,
-      preview: run.outputHead ? excerpt(run.outputHead) : undefined,
-      startedAt: new Date(run.startedAt).toISOString(),
-      finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
-    }));
+  s.runtime.searchRoutineRuns = async (botIds, query, options) =>
+    s.store.search.routineRuns(botIds, query, options);
 
   let statements = 0;
   const origPrepare = s.store.db.prepare.bind(s.store.db);
@@ -634,7 +625,9 @@ it("searches routine previews in one query with bounded statements and matches f
   );
   expect((await search("NAÏVE")).hits.length).toBeGreaterThan(0);
   expect((await search("über")).hits.length).toBe(1);
-  expect((await search("tailonlymarker")).hits).toEqual([]);
+  expect((await search("tailonlymarker")).hits).toMatchObject([
+    { resultId: "r-3-109", snippet: expect.stringContaining("tailonlymarker") },
+  ]);
   expect(
     (await search("savedrunmarker")).hits.map((h: { resultId: string }) => h.resultId),
   ).toEqual(["r-4-2"]);

@@ -184,6 +184,7 @@ export class BackgroundWorker {
   lastTickAt?: number;
   readonly loop: FailureTracker;
   readonly discovery: FailureTracker;
+  discoveryEnabled?: boolean;
   readonly webPush: FailureTracker;
   readonly apns: FailureTracker;
   readonly clears: FailureTracker;
@@ -362,7 +363,6 @@ export class BackgroundWorker {
         return known;
       };
       for (const pending of this.store.submissions.pending()) {
-        if (!(await idempotent(pending.input.botId))) continue;
         const id = pending.input.requestId;
         const previous = this.submissionChecks.get(id);
         if (previous && previous.next > Date.now()) continue;
@@ -372,6 +372,7 @@ export class BackgroundWorker {
           next: Date.now() + Math.min(60_000, 5000 * 2 ** Math.min(count - 1, 4)),
         });
         try {
+          if (!(await idempotent(pending.input.botId))) continue;
           const receipt = await this.runtime.lookupSubmission(
             pending.input.requestId,
             pending.input.botId,
@@ -388,11 +389,13 @@ export class BackgroundWorker {
       // and holds up no other.
       let failure: { error: unknown } | undefined;
       const sources = this.runtime.eventSources?.();
+      this.discoveryEnabled = !sources || sources.length > 0;
       for (const source of sources ?? [defaultEventSource]) {
         try {
           // A runtime with event sources refuses one without durable events itself; a lone runtime is asked here.
           if (!sources) {
             const durable = (await this.runtime.capabilities()).durableEvents;
+            this.discoveryEnabled = durable.supported;
             if (!durable.supported)
               throw new Error(durable.reason ?? "Durable events are unavailable");
           }
@@ -423,6 +426,8 @@ export class BackgroundWorker {
   private async deliver() {
     if (!this.send && !this.sendApns) return;
     const roster = rosterOnce(this.runtime);
+    const notifications = this.store.notifications;
+    const boundary = notifications.newestNotification();
     const byUser = new Map<string, DeliveryGroup[]>();
     for (const item of this.store.notifications.deliveryGroups()) {
       const list = byUser.get(item.user_id);
@@ -431,7 +436,34 @@ export class BackgroundWorker {
     }
     await mapLimit([...byUser.values()], 4, async (groups) => {
       const timedOut = new Map<string, string>();
-      for (const item of groups) await this.deliverGroup(item, roster, timedOut);
+      const urgent: DeliveryGroup[] = [];
+      const ordinary: DeliveryGroup[] = [];
+      for (const group of groups) {
+        const kind = JSON.parse(group.payload).kind;
+        (kind === "reminder" || kind === "security" ? urgent : ordinary).push(group);
+      }
+      const initialUrgent = urgent.length;
+      let after = boundary,
+        burst = 0,
+        next = 0,
+        priority = 0;
+      while (next < ordinary.length || priority < urgent.length) {
+        if (
+          next > 0 &&
+          priority === urgent.length &&
+          priority - initialUrgent < 8 &&
+          notifications.newestNotification() > after
+        ) {
+          const latest = notifications.newestNotification();
+          const added = notifications.urgentSince(groups[0].user_id, after);
+          for (const row of added) urgent.push({ ...row, items: [row] });
+          after = added.at(-1)?.sequence ?? latest;
+        }
+        // Keep FIFO order within each class. An ongoing alarm burst must still let chat updates through.
+        const direct = priority < urgent.length && (burst < 4 || next === ordinary.length);
+        burst = direct ? burst + 1 : 0;
+        await this.deliverGroup(direct ? urgent[priority++] : ordinary[next++], roster, timedOut);
+      }
     });
   }
   private async deliverGroup(
@@ -493,6 +525,9 @@ export class BackgroundWorker {
       // Keep undelivered events durable until this person has a subscription.
       if (!subscriptions.length && !devices.length) return;
       let failed: string | undefined;
+      let nextRetry = Infinity,
+        mostAttempts = 0;
+      const notifications = this.store.notifications;
       // A send can take a while; an assistant made private meanwhile stops the rest of this
       // delivery before its frozen payload reaches another endpoint. The next pass drops it.
       // Reading the chat on one device meanwhile likewise stops the alert reaching the others.
@@ -566,10 +601,23 @@ export class BackgroundWorker {
             this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
           return "dead";
         }
+        const previous = notifications.endpointRetry(item.items[0].id, target.endpoint);
+        const attempts = previous?.attempts ?? 0;
+        mostAttempts = Math.max(mostAttempts, attempts);
+        if (attempts >= maxDeliveryAttempts) {
+          failed ??= "Endpoint retry limit reached";
+          return "failed";
+        }
+        if (previous && item.items[0].next_attempt !== 0 && previous.at > Date.now()) {
+          failed ??= "Waiting for endpoint retry";
+          nextRetry = Math.min(nextRetry, previous.at);
+          return "failed";
+        }
         // Skip an endpoint that already timed out in this pass so later items do not stack timeouts.
         const priorTimeout = timedOut.get(target.endpoint);
         if (priorTimeout !== undefined) {
           failed = priorTimeout;
+          nextRetry = Math.min(nextRetry, Date.now() + 2000);
           return "failed";
         }
         try {
@@ -590,6 +638,12 @@ export class BackgroundWorker {
             return "dead";
           }
           failed = target.describe(error);
+          const count = attempts + 1;
+          mostAttempts = Math.max(mostAttempts, count);
+          const at = Date.now() + Math.min(3600000, 1000 * 2 ** count);
+          for (const row of item.items)
+            notifications.recordFailure(row.id, target.endpoint, count, at);
+          if (count < maxDeliveryAttempts) nextRetry = Math.min(nextRetry, at);
           if (isTimeoutError(error)) timedOut.set(target.endpoint, failed);
           target.channel.failure(failed);
           return "failed";
@@ -634,9 +688,9 @@ export class BackgroundWorker {
       let abandoned = 0;
       for (const row of item.items) {
         if (failed === undefined) this.store.notifications.finishDelivery(row.id);
-        else if (
-          this.store.notifications.retryDelivery(row.id, row.attempts + 1, failed.slice(0, 300))
-        )
+        else if (Number.isFinite(nextRetry))
+          notifications.deferDelivery(row.id, mostAttempts, nextRetry, failed.slice(0, 300));
+        else if (notifications.retryDelivery(row.id, maxDeliveryAttempts, failed.slice(0, 300)))
           abandoned++;
       }
       if (abandoned)

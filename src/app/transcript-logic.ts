@@ -1,3 +1,4 @@
+import { occurrences } from "./find-ranges";
 import type { ActivityState, AttentionRequest, Message } from "../shared/types";
 import type { SearchHit } from "../shared/discovery";
 import { activityLabels, isActivityMessage, messageOrigin } from "../shared/message-origin";
@@ -208,14 +209,19 @@ export function joinAnswer(selected: string[], own: string) {
   return picks.length ? JSON.stringify(picks) : "";
 }
 
-export type FindMatch = { messageId: string; loaded: boolean };
+export type FindMatch = { messageId: string; loaded: boolean; occurrence?: number };
 /** Loaded messages whose shown text contains the query, case-insensitively, oldest first. */
 export function localMatches(messages: { id: string; text: string }[], query: string): FindMatch[] {
-  const needle = query.trim().toLocaleLowerCase();
+  const needle = query.trim();
   if (!needle) return [];
-  return messages
-    .filter((message) => message.text.toLocaleLowerCase().includes(needle))
-    .map((message) => ({ messageId: message.id, loaded: true }));
+  const matches: FindMatch[] = [];
+  for (const { id, text } of messages) {
+    let index = 0;
+    for (const _ of occurrences(text, needle)) {
+      matches.push({ messageId: id, loaded: true, occurrence: index++ });
+    }
+  }
+  return matches;
 }
 /**
  * Every match, oldest first: search hits from the canonical session for messages not loaded yet,

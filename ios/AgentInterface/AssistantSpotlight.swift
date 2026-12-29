@@ -125,7 +125,11 @@ struct AssistantSpotlight {
       return DeepLink.routine(botId: parts[0], routineId: parts[1])
     }
     if identifier.hasPrefix(savedPrefix) {
-      return DeepLink.saved
+      let id = String(identifier.dropFirst(savedPrefix.count))
+      guard !id.isEmpty else { return nil }
+      var link = URLComponents(url: DeepLink.saved, resolvingAgainstBaseURL: false)
+      link?.queryItems?.append(URLQueryItem(name: "item", value: id))
+      return link?.url
     }
     return identifier.isEmpty ? nil : DeepLink.bot(identifier)
   }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,8 +119,9 @@ try {
         capabilities: async () => capabilitiesFixture({ uploads: { supported: true } }),
         upload: async (botId, { name, mime, data }) => {
           assert.equal(botId, bot.id);
-          assert.equal(data.toString(), "smoke upload");
-          return { id: "smoke-file", name, mime, size: data.byteLength };
+          assert(!Buffer.isBuffer(data));
+          assert.equal(await readFile(data.paths[0]!, "utf8"), "smoke upload");
+          return { id: "smoke-file", name, mime, size: data.length };
         },
         close: async () => {
           runtimeClosed = true;

@@ -805,6 +805,28 @@ final class TalkPlaybackTests: XCTestCase {
 
   // MARK: Transcription
 
+  func testOfflineDictationKeepsAudioForExplicitRetryAndNeverFallsBackToServer() async throws {
+    let server = FakeServer { _ in .init(body: #"{"text":"Should never upload","provider":"fixture"}"#) }
+    let voice = VoiceController()
+    voice.api = server.api(token: "fixture-token")
+    voice.serverAvailable = { false }
+    voice.botId = "ranch"
+    var transcripts: [String] = []
+    voice.onTranscript = { transcripts.append($0) }
+    voice.localTranscriber = nil
+    let audio = Data([1, 2, 3])
+    voice.transcribe(audio)
+    try await until { voice.state == .idle }
+    XCTAssertEqual(voice.recording, audio)
+    XCTAssertTrue(transcripts.isEmpty)
+    voice.localTranscriber = LocalTranscriber { _ in "Check the creek" }
+    voice.transcribe(try XCTUnwrap(voice.recording))
+    try await until { voice.state == .idle }
+    XCTAssertNil(voice.recording)
+    XCTAssertNil(server.lastRequest)
+    XCTAssertEqual(transcripts, ["Check the creek"])
+  }
+
   func testOnDeviceTranscriptionComesFirstAndTheServerCoversWhatItCannot() async throws {
     let server = FakeServer { _ in .init(body: #"{"text":"Check the pasture gate","provider":"fixture"}"#) }
     let voice = VoiceController()

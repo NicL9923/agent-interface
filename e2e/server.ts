@@ -424,7 +424,14 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     upload: async (botId, { name, mime, data }) => {
       if (uploadsFail)
         throw httpError(507, "No storage space left for this file.", { expose: true });
-      uploads.push({ name, mime, base64: data.toString("base64") });
+      uploads.push({
+        name,
+        mime,
+        base64: (Buffer.isBuffer(data)
+          ? data
+          : Buffer.concat(data.paths.map((path) => readFileSync(path)))
+        ).toString("base64"),
+      });
       return {
         ...testFiles().signFile({
           path: `/e2e/uploads/${randomUUID()}`,

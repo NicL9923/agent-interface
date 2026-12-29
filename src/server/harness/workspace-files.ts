@@ -2,7 +2,7 @@ import { childEnv } from "../child-env.js";
 import { execFileAsync as runFile } from "../child-process.js";
 import { randomUUID } from "node:crypto";
 import { constants, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { lstat, open, rm } from "node:fs/promises";
+import { link, lstat, open, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -12,7 +12,7 @@ import {
   fileNotFoundMessage,
 } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
-import type { FileRef } from "../../shared/types.js";
+import type { AttachmentInput, FileRef } from "../../shared/types.js";
 import {
   MAX_ATTACHMENTS,
   MAX_UPLOAD_BYTES,
@@ -259,10 +259,56 @@ export function createWorkspaceFileStore({
     return { turnId: runId, text, attachments };
   }
 
-  async function upload(
-    botId: string,
-    { name, mime, data }: { name: string; mime: string; data: Buffer },
+  async function writeAttachment(path: string, data: AttachmentInput["data"]) {
+    const file = await open(path, "wx", 0o600);
+    try {
+      if (Buffer.isBuffer(data)) return await file.writeFile(data);
+      let written = 0;
+      for (const staged of data.paths) {
+        const source = await openRegular(staged);
+        for await (const bytes of source.file.createReadStream()) {
+          written += bytes.length;
+          if (written > data.length) throw new InvalidInput("Attachment size changed.");
+          await file.writeFile(bytes);
+        }
+      }
+      if (written !== data.length) throw new InvalidInput("Attachment size changed.");
+    } finally {
+      await file.close();
+    }
+  }
+
+  // An exclusive link publishes the receipt atomically, even if two processes finish a retry.
+  async function claimAttachment(
+    parent: string,
+    candidate: string,
+    retry: { key: string; fingerprint: string },
+    size: number,
   ) {
+    if (!/^[a-f0-9]{64}$/.test(retry.key)) throw new InvalidInput("Invalid upload key.");
+    const receipts = join(parent, ".receipts");
+    ensureWorkspaceDirectory(receipts);
+    const temporary = join(receipts, randomUUID());
+    const receipt = join(receipts, retry.key);
+    try {
+      await writeFile(temporary, `${retry.fingerprint}:${candidate}`, { flag: "wx", mode: 0o600 });
+      await link(temporary, receipt);
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const [fingerprint, existing] = (await readFile(receipt, "utf8")).split(":");
+      if (fingerprint !== retry.fingerprint || !existing || !attachmentName.test(existing))
+        throw httpError(409, "This upload changed. Remove it and attach the file again.");
+      const saved = await openAttachment(join(parent, existing));
+      await saved.file.close();
+      if (saved.stat.size !== size) throw missingFile();
+      return existing;
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+
+  async function upload(botId: string, { name, mime, data }: AttachmentInput) {
     assertOpen();
     const bot = requireBot(botId);
     const checkedName = validateDisplayFilename(name);
@@ -277,20 +323,21 @@ export function createWorkspaceFileStore({
       (async () => {
         const parent = attachmentDirectory(bot);
         ensureWorkspaceDirectory(parent);
-        const path = join(
-          parent,
-          `${randomUUID()}.${extensions[normalizedMime as keyof typeof extensions]}`,
-        );
-        const file = await open(path, "wx", 0o600);
+        const retry = Buffer.isBuffer(data) ? undefined : data.retry;
+        const ext = extensions[normalizedMime as keyof typeof extensions];
+        const candidate = `${randomUUID()}.${ext}`;
+        const candidatePath = join(parent, candidate);
+        let published: string | undefined;
         try {
-          await file.writeFile(data);
-        } catch (error) {
-          await rm(path, { force: true });
-          throw error;
+          await writeAttachment(candidatePath, data);
+          if (!getBot(botId)) throw missingBot();
+          published = retry
+            ? await claimAttachment(parent, candidate, retry, data.length)
+            : candidate;
         } finally {
-          await file.close();
+          if (published !== candidate) await rm(candidatePath, { force: true });
         }
-        if (!getBot(botId)) throw missingBot();
+        const path = join(parent, published);
         return {
           ...files.signFile({
             path,

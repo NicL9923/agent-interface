@@ -209,6 +209,15 @@ import XCTest
     SearchHit(botId: bot, botName: "Bot", sessionId: session, title: "", snippet: "", messageId: id, offset: offset)
   }
 
+  func testFindIndexesRenderedOccurrencesIncludingCodeBelowThePreview() {
+    let code = (1...40).map { "step \($0)" }.joined(separator: "\n")
+    let message = Message(id: "a", role: "assistant", text: "[Step](https://example.com/step) **STEP**\n\n```swift\n\(code)\n```")
+    let matches = FindMatches.merge(loaded: [message], query: " step ", hits: [], botId: "bot", sessionId: nil)
+    XCTAssertEqual(matches.map(\.occurrence), Array(0..<42))
+    let last = FindMatches.passages(message, query: "step").last
+    XCTAssertEqual(last.map { String($0.text[$0.range.lowerBound...]).prefix(7) }, "step 40")
+  }
+
   func testFindMergesUnloadedHistoryFromTheCanonicalSessionFirst() {
     let loaded = [Message(id: "m10", role: "user", text: "Gate check"), Message(id: "m11", role: "assistant", text: "The gate is closed"),
       Message(id: "m12", role: "tool", text: "gate log", toolCall: ToolCall(id: "c", name: "gate", status: "completed"))]

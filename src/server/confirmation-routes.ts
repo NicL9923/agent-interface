@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { CONFIRMATION_LIMITS } from "../shared/confirmations.js";
 import { NotFound } from "../shared/errors.js";
-import type { Runtime } from "../shared/types.js";
+import type { Bot, Runtime, WidgetActivity } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import {
@@ -14,6 +14,40 @@ import {
 } from "./bot-access.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
+
+/** Only action identifiers and titles go to the widget. An older runtime leaves the
+ * field out so clients can still read the individual conversations. */
+export function widgetActivity(
+  runtime: Runtime,
+  store: Store,
+  bots: Bot[],
+  redact: Awaited<ReturnType<typeof redactAgents>>,
+): WidgetActivity | undefined {
+  if (!runtime.activeTurn) return;
+  const activeRuns = new Map<string, string>(),
+    pendingApprovals = new Map<string, string>(),
+    approvalTitles = new Map<string, string>();
+  for (const bot of bots) {
+    if (bot.activity !== "thinking" && bot.activity !== "working") continue;
+    const turn = runtime.activeTurn(bot.id);
+    if (turn && !redact.mayNotRead(turn.origin)) activeRuns.set(bot.id, turn.runId);
+  }
+  for (const item of redact.confirmations(
+    store.confirmations.listPendingForBots(
+      bots.map((bot) => bot.id),
+      200,
+    ),
+  )) {
+    if (pendingApprovals.has(item.botId)) continue;
+    pendingApprovals.set(item.botId, item.id);
+    approvalTitles.set(item.id, item.title);
+  }
+  return {
+    activeRuns: Object.fromEntries(activeRuns),
+    pendingApprovals: Object.fromEntries(pendingApprovals),
+    approvalTitles: Object.fromEntries(approvalTitles),
+  };
+}
 
 export function installConfirmationRoutes(
   app: FastifyInstance,
@@ -32,6 +66,10 @@ export function installConfirmationRoutes(
       if (!item || item.status !== "pending" || !names.has(item.botId))
         return { confirmations: [] };
       return { confirmations: [{ ...item, botName: names.get(item.botId) ?? item.botId }] };
+    }
+    if ((req.query as { activity?: string }).activity === "1") {
+      const activity = widgetActivity(runtime, store, bots, redact);
+      if (activity) return { confirmations: [], widgetActivity: activity };
     }
     const confirmations = redact
       .confirmations(store.confirmations.listPendingForBots(bots.map((bot) => bot.id)))

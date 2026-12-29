@@ -274,6 +274,7 @@ export class GroupCoordinator {
   deliverRoutineMessage(
     roomId: string,
     input: {
+      messageId?: string;
       routineId: string;
       routineName: string;
       text: string;
@@ -283,6 +284,10 @@ export class GroupCoordinator {
     },
   ): { message: NativeGroupMessage; round?: Promise<GroupRoundResult> } {
     const { repository } = this.options;
+    // A retry can follow a committed post whose acknowledgment was lost. The message
+    // and discussion marker commit together, so never emit or discuss it again.
+    const previous = input.messageId && repository.getMessage(roomId, input.messageId);
+    if (previous) return { message: previous };
     const room = repository.openRoom(roomId);
     const text =
       typeof input.text === "string" ? input.text.trim().slice(0, MAX_STORED_MESSAGE) : "";
@@ -291,6 +296,7 @@ export class GroupCoordinator {
     const members = repository.memberBots(room);
     const mentions = input.failed ? [] : parseMentions(text, members);
     const posted = {
+      id: input.messageId,
       roomId,
       threadId: null,
       senderKind: "system" as const,

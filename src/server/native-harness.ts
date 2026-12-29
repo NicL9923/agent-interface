@@ -182,6 +182,7 @@ export async function composeServerRuntime({
     workspaceRoot: config.nativeHarness.workspaceRoot,
     files,
     startScheduler: true,
+    maxScheduledRuns: config.nativeHarness.maxScheduledRuns,
     autoStart: false,
     fallback: config.nativeHarness.fallback,
     voice,

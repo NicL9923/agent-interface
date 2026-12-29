@@ -1,9 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  stat,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import {
@@ -474,6 +483,168 @@ describe("uploads, display filenames, and workspace file limits", () => {
       const checked = validateDisplayFilename(bad);
       expect(checked.ok, JSON.stringify(bad)).toBe(false);
     }
+  });
+
+  async function uploadServer() {
+    const directory = await mkdtemp(join(tmpdir(), "staged-uploads-"));
+    directories.push(directory);
+    vi.stubEnv("TMPDIR", directory);
+    cleanups.push(() => vi.unstubAllEnvs());
+    const staged = async () =>
+      (await readdir(directory)).filter((file) => file.startsWith("wildbots-upload-"));
+    let fail = false;
+    const saved: { name: string; contents: Buffer; paths: string[] }[] = [];
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => ["scout", "ranch"].map((id) => botFixture({ id })),
+      capabilities: async () => capabilitiesFixture({ uploads: { supported: true } }),
+      upload: async (_botId, { name, mime, data }) => {
+        if (Buffer.isBuffer(data)) throw new Error("Expected a staged attachment");
+        const contents = Buffer.concat(await Promise.all(data.paths.map((path) => readFile(path))));
+        if (fail) throw new Error("Storage failure");
+        saved.push({ name, contents, paths: data.paths });
+        return { id: String(saved.length), name, mime, size: contents.length };
+      },
+    });
+    const { app, store } = await createApp(makeUploadConfig(), runtime);
+    cleanups.push(() => app.close());
+    const ada = signIn(store, uploadOrigin, "ada"),
+      sam = signIn(store, uploadOrigin, "sam");
+    const send = (
+      body: string,
+      extra: Record<string, string> = {},
+      headers = ada,
+      bot = "scout",
+      name = "a.txt",
+    ) => {
+      const form = multipartPayload(name, "text/plain", body);
+      return app.inject({
+        method: "upload-offset" in extra ? "PUT" : "POST",
+        url: `/api/bots/${bot}/uploads`,
+        headers: { ...headers, "content-type": form.contentType, ...extra },
+        payload: form.payload,
+      });
+    };
+    return {
+      send,
+      saved,
+      ada,
+      sam,
+      app,
+      staged,
+      setFailure: (value: boolean) => {
+        fail = value;
+      },
+    };
+  }
+
+  it("streams legacy files to temporary storage, accepts the exact limit and rejects overflow", async () => {
+    const { send, saved, staged } = await uploadServer();
+    const bytes = "a".repeat(MAX_UPLOAD_BYTES);
+    expect((await send(bytes)).statusCode).toBe(200);
+    expect(saved[0]!.contents.length).toBe(MAX_UPLOAD_BYTES);
+    await expect(stat(saved[0]!.paths[0]!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await send(bytes + "x")).statusCode).toBe(413);
+    expect(await staged()).toEqual([]);
+    expect(saved).toHaveLength(1);
+  });
+
+  it("never publishes a truncated form or a second file and removes temporary files", async () => {
+    const { app, ada, saved, staged } = await uploadServer();
+    const form = multipartPayload("a.txt", "text/plain", "partial");
+    const send = (payload: Buffer) =>
+      app.inject({
+        method: "POST",
+        url: "/api/bots/scout/uploads",
+        headers: { ...ada, "content-type": form.contentType },
+        payload,
+      });
+    const incomplete = form.payload.subarray(0, form.payload.lastIndexOf("\r\n--"));
+    const truncated = await send(incomplete);
+    expect(truncated.statusCode, truncated.body).toBe(400);
+    expect(
+      (await send(Buffer.concat([incomplete, Buffer.from("\r\n"), form.payload]))).statusCode,
+    ).toBe(413);
+    expect(saved).toHaveLength(0);
+    expect(await staged()).toEqual([]);
+  });
+
+  it("clears failed attempts for retry and discards abandoned chunks on shutdown", async () => {
+    const { app, send, setFailure, staged } = await uploadServer();
+    const headers = { "upload-id": randomUUID() };
+    setFailure(true);
+    expect((await send("one", headers)).statusCode).toBe(502);
+    expect(await staged()).toEqual([]);
+    setFailure(false);
+    expect((await send("one", headers)).statusCode).toBe(200);
+    const first = "a".repeat(1024 * 1024);
+    const response = await send(first, {
+      "upload-id": randomUUID(),
+      "upload-offset": "0",
+      "upload-length": String(first.length + 1),
+      "upload-checksums": [first, "x"]
+        .map((chunk) => createHash("sha256").update(chunk).digest("hex"))
+        .join(","),
+    });
+    expect(response.json()).toEqual({ offset: first.length });
+    expect(await staged()).toHaveLength(1);
+    await app.close();
+    expect(await staged()).toEqual([]);
+  });
+
+  it("replays a stable ID only for matching content, assistant and person", async () => {
+    const { send, saved, sam, ada } = await uploadServer();
+    const headers = { "upload-id": randomUUID() };
+    const [first, second] = await Promise.all([send("one", headers), send("one", headers)]);
+    expect(first.statusCode).toBe(200);
+    expect(second.json()).toEqual(first.json());
+    expect((await send("two", headers)).statusCode).toBe(409);
+    expect((await send("one", headers, ada, "scout", "b.txt")).statusCode).toBe(409);
+    expect((await send("one", { "upload-id": "../bad" })).statusCode).toBe(400);
+    expect((await send("one", headers, sam)).json().id).not.toBe(first.json().id);
+    expect((await send("one", headers, ada, "ranch")).json().id).not.toBe(first.json().id);
+    expect(saved).toHaveLength(3);
+  });
+
+  it("resumes at the last confirmed chunk and replays the completed file after a lost response", async () => {
+    const { send, saved, sam } = await uploadServer();
+    const first = "a".repeat(1024 * 1024),
+      last = "tail";
+    const headers = {
+      "upload-id": randomUUID(),
+      "upload-offset": "0",
+      "upload-length": String(first.length + last.length),
+      "upload-checksums": [first, last]
+        .map((chunk) => createHash("sha256").update(chunk).digest("hex"))
+        .join(","),
+    };
+    const tail = { ...headers, "upload-offset": String(first.length) };
+    for (const invalid of [
+      { "upload-offset": "-1" },
+      { "upload-offset": "1" },
+      { "upload-length": "0" },
+      { "upload-length": "1e6" },
+      { "upload-checksums": "bad" },
+      { "upload-checksums": headers["upload-checksums"].split(",")[0]! },
+    ])
+      expect((await send(last, { ...tail, ...invalid })).statusCode).toBe(400);
+    expect((await send(last, tail)).statusCode).toBe(409);
+    expect((await send(first, headers)).json()).toEqual({ offset: first.length });
+    expect((await send(first, headers)).json()).toEqual({ offset: first.length });
+    expect((await send(last, tail, sam)).statusCode).toBe(409);
+    expect((await send("bad!", tail)).statusCode).toBe(409);
+    expect((await send("bad", tail)).statusCode).toBe(400);
+    expect(
+      (await send(last, { ...tail, "upload-length": String(MAX_UPLOAD_BYTES + 1) })).statusCode,
+    ).toBe(413);
+    expect(saved).toHaveLength(0);
+    const result = (await send(last, tail)).json();
+    expect(result).toMatchObject({ offset: first.length + last.length, file: { id: "1" } });
+    expect((await send(first, headers)).json()).toEqual(result);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.contents.equals(Buffer.from(first + last))).toBe(true);
+    for (const path of saved[0]!.paths)
+      await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("normalizes upload MIME and rejects empty read-position messageId in conversation routes", async () => {

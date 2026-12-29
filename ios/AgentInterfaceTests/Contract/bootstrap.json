@@ -1,6 +1,13 @@
 {
-  "request": "GET /api/bootstrap?roster=lean",
+  "request": "GET /api/bootstrap?roster=lean&activity=1",
   "response": {
+    "widgetActivity": {
+      "activeRuns": {
+        "household": "00000000-0000-4000-8000-000000000001"
+      },
+      "pendingApprovals": {},
+      "approvalTitles": {}
+    },
     "user": {
       "id": "local-one",
       "email": "one@localhost.invalid",

@@ -8,6 +8,7 @@ import UserNotifications
     case today
     case search
     case saved
+    case savedItem(String)
     case automations
     case outputs
     case lists
@@ -146,7 +147,10 @@ import UserNotifications
       if view == "accounts" { return .accounts }
       if view == "outputs" { return .outputs }
       if view == "lists" { return .lists }
-      if view == "saved" || tab == "saved" { return .saved }
+      if view == "saved" || tab == "saved" {
+        if let id = query.first(where: { $0.name == "item" })?.value, !id.isEmpty { return .savedItem(id) }
+        return .saved
+      }
       if tab == "automations" { return .automations }
       return .search
     }
@@ -491,7 +495,12 @@ import UserNotifications
       case .search:
         store.searchRequest = UUID()
         return
+      case .savedItem(let id):
+        store.savedItemRequest = id
+        store.savedRequest = UUID()
+        return
       case .saved:
+        store.savedItemRequest = nil
         store.savedRequest = UUID()
         return
       case .automations:

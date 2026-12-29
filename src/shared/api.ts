@@ -255,6 +255,7 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
 } & Partial<
     Pick<
       Routine,
+      | "revision"
       | "roomIds"
       | "skills"
       | "model"
@@ -268,7 +269,7 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
       | "allowUnattendedActions"
     >
   >;
-export type RoutineCreate = RoutineSave & {
+export type RoutineCreate = Omit<RoutineSave, "revision"> & {
   /** Client-chosen creation ID so uncertain retries return the same routine without duplicating it. */
   requestId?: string;
 };
@@ -345,7 +346,7 @@ export interface ApiRoutes {
     body: ReplyCardStateSave;
     response: ReplyCardState;
   };
-  "GET /bootstrap": { query: { roster?: "lean" }; response: Bootstrap };
+  "GET /bootstrap": { query: { roster?: "lean"; activity?: "1" }; response: Bootstrap };
   "POST /connection/retry": { response: RuntimeStatus };
   // A partial save: see `routeMediaTypes`. A body sent as application/json is a whole object, as older clients send.
   "PATCH /preferences": { body: PreferencesPatch; response: Preferences };
@@ -472,6 +473,7 @@ export interface ApiRoutes {
   };
   /** Multipart: the client sends it through uploadFile. */
   "POST /bots/:id/uploads": { response: FileRef };
+  "PUT /bots/:id/uploads": { response: { offset: number; file?: FileRef } };
 
   "GET /sessions": { response: { sessions: SignedInDevice[] } };
   "DELETE /sessions/:id": { response: Ok };
@@ -652,7 +654,10 @@ export interface ApiRoutes {
   "POST /tasks": { body: CreateTaskInput; response: { task: NativeTask } };
   "PATCH /tasks/:id": { body: UpdateTaskInput; response: { task: NativeTask } };
   "DELETE /tasks/:id": { query: { revision: number }; response: Ok };
-  "GET /confirmations": { query: { confirmationId?: string }; response: ConfirmationListResponse };
+  "GET /confirmations": {
+    query: { confirmationId?: string; activity?: "1" };
+    response: ConfirmationListResponse;
+  };
   "POST /bots/:id/confirmations/:confirmationId": {
     body: ConfirmationDecisionInput;
     response: { confirmation: ActionConfirmation };

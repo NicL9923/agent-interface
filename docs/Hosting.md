@@ -298,7 +298,7 @@ Key log messages:
   `maxMs`).
 - `failed` / `is still failing` / `recovered`: background worker and push delivery (10 min
   reminders).
-- `Gave up delivering notifications` (after 12 attempts, ~1 h backoff; row stays `failed` with
+- `Gave up delivering notifications` (after 12 actual attempts per endpoint, ~1 h backoff; row stays `failed` with
   `last_error`), `Could not deliver a notification` (retries without blocking queued items),
   `Expired notifications` (>24 h pending marked `expired` matching Web Push TTL).
 - `Readiness check degraded` / `alerting administrators` / `recovered`.
@@ -316,6 +316,9 @@ Key log messages:
 - `isolation`: [separate assistant accounts](#separate-assistant-accounts) are on but broken.
 
 Warning-only checks (never fail readiness):
+
+- `scheduler`, `discovery`: no successful poll in two minutes when enabled.
+- `receipts`: a message has waited ten minutes for confirmation of admission.
 
 - `apns`, `webPush`: that channel's latest delivery failure is newer than its latest success and
   <24 h old.

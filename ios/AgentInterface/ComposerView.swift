@@ -244,6 +244,10 @@ struct ComposerView: View {
       .accessibilityIdentifier("sendMessage")
   }
   @ViewBuilder private var footnotes: some View {
+    if store.draft.awaitingRemote == true {
+      Text("Draft on this device. Check the synced copy before sending when you reconnect.")
+        .font(.caption).foregroundStyle(Palette.muted).accessibilityIdentifier("localOnlyDraft")
+    }
     if let addition = store.additions.first(where: { $0.botId == bot.id && $0.source == .queue }),
       let problem = store.moveProblem(files: addition.attachments ?? [], botId: bot.id) {
       Text("Message kept for this draft. " + problem).font(.caption).foregroundStyle(Palette.attention)
@@ -258,7 +262,7 @@ struct ComposerView: View {
     if let pasteNotice {
       Label(pasteNotice, systemImage: "doc.text").font(.caption).foregroundStyle(Palette.muted).accessibilityIdentifier("pasteNotice")
     }
-    if store.uploads.uploading && !store.uploads.items.contains(where: { $0.botId == bot.id }) {
+    if store.uploads.activeBotId == bot.id && !store.uploads.items.contains(where: { $0.botId == bot.id }) {
       ProgressView("Uploading…").font(.caption)
     } else if store.draft.text.utf16.count > AppStore.maxMessageLength {
       Text("Messages can contain up to 50,000 characters.").font(.caption).foregroundStyle(Palette.danger)
@@ -290,9 +294,9 @@ struct ComposerView: View {
     )
   }
   private var stopDisabled: Bool { stopping || !store.connected || !store.supports(.stop, for: bot) }
-  /// The web turns voice off while the draft loads, a message is on its way, or the connection is down.
+  /// Local dictation needs an editable draft. Only live Talk requires a connection.
   private var voiceDisabled: Bool {
-    !store.draftReady || store.pending != nil || store.sending || !store.connected
+    !store.draftReady || store.pending != nil || store.sending || store.sessionExpired
   }
   /// The Talk to assistant control opened this chat: live Talk where the server offers it, otherwise a
   /// voice message. A kept recording waits for review instead, and a request that cannot start
@@ -304,7 +308,7 @@ struct ComposerView: View {
     guard !voiceDisabled else { return }
     store.listenRequest = nil
     speech?.cancel()
-    if store.supports(.liveVoice) {
+    if store.connected && store.supports(.liveVoice) {
       configureTalk()
       talk.start()
     } else {
@@ -383,6 +387,7 @@ struct ComposerView: View {
     let botId = bot.id
     let target = store
     let scope = store.scope
+    voice.serverAvailable = { [weak target] in target?.connected == true && target?.scope == scope }
     voice.onTranscript = { [weak target] text in _ = target?.appendTranscript(text, botId: botId, scope: scope) }
   }
   private func drop(_ providers: [NSItemProvider]) {

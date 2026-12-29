@@ -237,6 +237,7 @@ export async function createApp(
   });
   const snapshot = runtimeSnapshots(runtime);
   installBootstrapRoutes(app, {
+    roster,
     config,
     runtime,
     store,
@@ -393,6 +394,7 @@ export async function createApp(
     options.sendLiveActivity,
   );
   const health = new HealthMonitor({
+    schedulerPoll: runtime.schedulerLastSuccessfulPollAt?.bind(runtime),
     store,
     worker,
     config,

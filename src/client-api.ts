@@ -8,6 +8,7 @@ import {
   type ApiResponse,
   type ApiRoute,
 } from "./shared/api";
+import { MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES, tooLarge } from "./shared/uploads";
 import type { ErrorCode } from "./shared/errors";
 import type { Inflight, InflightDelta } from "./shared/types";
 import {
@@ -856,11 +857,85 @@ export function openManagedStream(config: ManagedStreamConfig): ManagedStream {
     },
   };
 }
-// Fetch cannot report request progress, so attachments use XHR. A stall, not a slow link, times out.
-export function uploadFile<T>(
+interface UploadOptions {
+  uploadId?: string;
+  onProgress?: (sent: number) => void;
+  signal?: AbortSignal;
+}
+
+export async function uploadFile(
   path: string,
   file: File,
-  { onProgress, signal }: { onProgress?: (sent: number) => void; signal?: AbortSignal } = {},
+  options: UploadOptions = {},
+): Promise<ApiResponse<"POST /bots/:id/uploads">> {
+  const { uploadId, signal, onProgress } = options;
+  const mark = accountMark();
+  if (file.size > MAX_UPLOAD_BYTES) throw new ApiError(tooLarge(file), 413, "file_too_large");
+  if (!uploadId || file.size <= UPLOAD_CHUNK_BYTES) return uploadPart(path, file, options);
+
+  // Hash one slice at a time. A retry can safely skip parts only when the entire manifest matches.
+  const checksums: string[] = [];
+  for (let start = 0; start < file.size; start += UPLOAD_CHUNK_BYTES) {
+    signal?.throwIfAborted();
+    const bytes = await file.slice(start, start + UPLOAD_CHUNK_BYTES).arrayBuffer();
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    checksums.push(
+      Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join(""),
+    );
+  }
+  let offset = 0;
+  while (true) {
+    if (!accountStill(mark)) throw new AccountChanged();
+    const end = Math.min(offset + UPLOAD_CHUNK_BYTES, file.size);
+    const part = new File([file.slice(offset, end)], file.name, { type: file.type });
+    let receipt: ApiResponse<"PUT /bots/:id/uploads">;
+    try {
+      receipt = await uploadPart(
+        path,
+        part,
+        {
+          uploadId,
+          signal,
+          onProgress: (sent) => onProgress?.((offset + sent * part.size) / file.size),
+        },
+        {
+          "Upload-Offset": String(offset),
+          "Upload-Length": String(file.size),
+          "Upload-Checksums": checksums.join(","),
+        },
+      );
+    } catch (error) {
+      // A server predating chunk support only accepts a whole multipart POST.
+      if (
+        !offset &&
+        error instanceof ApiError &&
+        [404, 405].includes(error.status) &&
+        accountStill(mark)
+      )
+        return uploadPart(path, file, options);
+      throw error;
+    }
+    if (receipt?.offset === file.size && receipt.file?.id) return receipt.file;
+    if (
+      !receipt ||
+      receipt.file ||
+      !Number.isSafeInteger(receipt.offset) ||
+      receipt.offset < end ||
+      receipt.offset >= file.size ||
+      receipt.offset % UPLOAD_CHUNK_BYTES !== 0
+    )
+      throw new ApiError("The server returned an invalid upload offset.", 502, "INVALID_RESPONSE");
+    offset = receipt.offset;
+    onProgress?.(offset / file.size);
+  }
+}
+
+// Fetch cannot report request progress, so attachments use XHR. A stall, not a slow link, times out.
+function uploadPart<T>(
+  path: string,
+  file: File,
+  { uploadId, onProgress, signal }: UploadOptions,
+  chunk?: Record<string, string>,
 ) {
   return new Promise<T>((resolve, reject) => {
     const mark = accountMark();
@@ -880,7 +955,10 @@ export function uploadFile<T>(
       settle();
     };
     const cancel = () => request.abort();
-    request.open("POST", `/api${path}`);
+    request.open(chunk ? "PUT" : "POST", `/api${path}`);
+    if (uploadId) request.setRequestHeader("Upload-Id", uploadId);
+    if (chunk)
+      for (const [key, value] of Object.entries(chunk)) request.setRequestHeader(key, value);
     request.setRequestHeader("X-CSRF-Token", csrf);
     request.upload.onprogress = (event) => {
       watch();

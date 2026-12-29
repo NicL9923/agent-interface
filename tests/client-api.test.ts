@@ -377,6 +377,8 @@ describe("conditional reads", () => {
 describe("attachment uploads", () => {
   class FakeRequest {
     static last: FakeRequest;
+    static answer?: (request: FakeRequest) => void;
+    method = "";
     upload: {
       onprogress?: (event: { loaded: number; total: number; lengthComputable: boolean }) => void;
     } = {};
@@ -390,12 +392,15 @@ describe("attachment uploads", () => {
     constructor() {
       FakeRequest.last = this;
     }
-    open() {}
+    open(method: string) {
+      this.method = method;
+    }
     setRequestHeader(name: string, value: string) {
       this.headers[name] = value;
     }
     send(body: FormData) {
       this.sent = body;
+      FakeRequest.answer?.(this);
     }
     abort() {
       this.onabort?.();
@@ -406,8 +411,53 @@ describe("attachment uploads", () => {
       this.onload?.();
     }
   }
-  beforeEach(() => vi.stubGlobal("XMLHttpRequest", FakeRequest));
+  beforeEach(() => {
+    FakeRequest.answer = undefined;
+    vi.stubGlobal("XMLHttpRequest", FakeRequest);
+  });
   const photo = () => new File(["pixels"], "photo.png", { type: "image/png" });
+
+  it("uses the confirmed offset to skip uploaded chunks and scales progress across the file", async () => {
+    const chunk = 1024 * 1024;
+    const file = new File([new Uint8Array(2 * chunk), "last"], "notes.txt", { type: "text/plain" });
+    const uploadId = crypto.randomUUID();
+    const requests: FakeRequest[] = [],
+      progress: number[] = [];
+    FakeRequest.answer = (request) => {
+      requests.push(request);
+      request.upload.onprogress!({ loaded: 1, total: 2, lengthComputable: true });
+      if (requests.length === 1) request.respond(200, { offset: 2 * chunk });
+      else request.respond(200, { offset: file.size, file: { id: "done", size: file.size } });
+    };
+    await expect(
+      uploadFile("/bots/b/uploads", file, { uploadId, onProgress: (sent) => progress.push(sent) }),
+    ).resolves.toMatchObject({ id: "done" });
+    expect(requests.map((r) => r.method)).toEqual(["PUT", "PUT"]);
+    expect(requests.map((r) => r.headers["Upload-Offset"])).toEqual(["0", String(2 * chunk)]);
+    for (const r of requests) {
+      expect(r.headers["Upload-Id"]).toBe(uploadId);
+      expect(r.headers["Upload-Length"]).toBe(String(file.size));
+      expect(r.headers["Upload-Checksums"]!.split(",")).toHaveLength(3);
+    }
+    expect(await (requests[1]!.sent!.get("file") as File).text()).toBe("last");
+    expect(progress).toContain((2 * chunk + 2) / file.size);
+  });
+
+  it("falls back to a whole file for an older server and refuses a stalled offset", async () => {
+    const file = new File([new Uint8Array(1024 * 1024 + 1)], "notes.txt", { type: "text/plain" });
+    const uploadId = crypto.randomUUID();
+    FakeRequest.answer = (r) =>
+      r.method === "PUT" ? r.respond(404, { error: "Not Found" }) : r.respond(200, { id: "old" });
+    await expect(uploadFile("/bots/b/uploads", file, { uploadId })).resolves.toMatchObject({
+      id: "old",
+    });
+    expect((FakeRequest.last.sent!.get("file") as File).size).toBe(file.size);
+    expect(FakeRequest.last.headers["Upload-Id"]).toBe(uploadId);
+    FakeRequest.answer = (r) => r.respond(200, { offset: 0 });
+    await expect(uploadFile("/bots/b/uploads", file, { uploadId })).rejects.toMatchObject({
+      status: 502,
+    });
+  });
 
   it("reports progress, sends the session token and returns the stored file", async () => {
     const progress: number[] = [];

@@ -41,6 +41,27 @@ import Foundation
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "A delayed write recreated a signed-out snapshot")
     }
 
+    func testKeptChatOutsideTheRecentCacheOpensOfflineAndLosesItsCopyOnDeparture() async throws {
+        let server = NativeMockServer(), value = try store(server)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        value.offlineLibraryRoot = root
+        defer { try? FileManager.default.removeItem(at: root); clean(server, value) }
+        let chat = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        let disk = OfflineCopies(library: try XCTUnwrap(value.offlineURL), botId: chat.botId)
+        let staged = try await OfflineCopies.stage(OfflineCopy(chat, at: Date()))
+        try disk.install(staged)
+        await value.select(nil)
+        value.forgetEvictedChat(chat.botId)
+        server.setOffline(true); value.deviceOffline = true
+        await value.select(chat.botId)
+        XCTAssertEqual(value.conversation?.messages, OfflineLibrary.conversation(chat).messages)
+        XCTAssertFalse(value.connected)
+        XCTAssertFalse(value.canSend)
+        server.setOffline(false); value.deviceOffline = false
+        server.hideBot(); await value.refreshBootstrap()
+        XCTAssertNil(disk.read())
+    }
+
     func testRosterAdditionKeepsOpenChatAndClipsWhileRemovalOnlyDeletesItsOwnClip() async throws {
         let server = NativeMockServer(), value = try store(server)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

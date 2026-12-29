@@ -132,6 +132,9 @@ describe("health", () => {
       checks: {
         database: { status: "ok", detail: "Responding" },
         worker: { status: "ok", detail: "Starting" },
+        scheduler: { status: "unconfigured", detail: "Not running" },
+        discovery: { status: "unconfigured", detail: "Not running" },
+        receipts: { status: "ok", detail: "No outstanding receipts" },
         apns: { status: "unconfigured", detail: "APNs is not configured" },
         webPush: { status: "unconfigured", detail: "Web Push is not configured" },
         backup: { status: "unconfigured", detail: "APP_BACKUP_DIR is not set" },
@@ -190,6 +193,42 @@ describe("health", () => {
       expect((await app.inject({ url: "/api/health/ready", ...request })).body).toBe('{"ok":true}');
   });
 
+  it("warns independently about stalled work while delivery stays healthy", async () => {
+    const now = Date.now();
+    let poll = now - 3 * minute;
+    const { store, worker, health } = await setup(
+      {},
+      { runtime: runtime({ schedulerLastSuccessfulPollAt: () => poll }).value },
+    );
+    worker.discoveryEnabled = true;
+    worker.discovery.success(poll);
+    store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+    store.submissions.intent({
+      requestId: "late",
+      botId: "bot",
+      senderId: "one",
+      text: "hi",
+      attachments: [],
+    });
+    worker.loop.success(now + 11 * minute);
+    expect(await health.evaluate(now + 11 * minute)).toMatchObject({
+      ok: true,
+      checks: {
+        scheduler: { status: "warn" },
+        discovery: { status: "warn" },
+        receipts: { status: "warn" },
+        worker: { status: "ok" },
+      },
+    });
+    poll = now + 12 * minute;
+    worker.discovery.success(poll);
+    store.submissions.receipt({ requestId: "late", status: "accepted", runId: "run" });
+    expect((await health.evaluate(poll)).checks).toMatchObject({
+      scheduler: { status: "ok" },
+      discovery: { status: "ok" },
+      receipts: { status: "ok" },
+    });
+  });
   it("fails readiness when the worker stalls or the database stops responding", async () => {
     const { app, worker, store } = await setup();
     worker.loop.success(Date.now() - 3 * minute);
@@ -809,4 +848,66 @@ describe("ETags", () => {
     expect(file.headers.etag).toBeUndefined();
     expect((await app.inject("/api/bootstrap")).headers.etag).toBeUndefined();
   });
+});
+
+it("batches widget actions beyond six chats and omits private turns and approvals", async () => {
+  const originOfTurn = { kind: "agent", visibility: "activity", privateTo: ["local-two"] } as const;
+  const { app, store } = await setup(
+    {},
+    {
+      runtime: runtime({
+        listBots: async () =>
+          Array.from({ length: 8 }, (_, i) => ({
+            id: "b" + i,
+            shared: true,
+            name: "Bot " + i,
+            model: "test",
+            activity: "working" as const,
+          })),
+        activeTurn: (botId) => ({
+          runId: "run-" + botId,
+          ...(botId === "b0" ? { origin: { ...originOfTurn, privateTo: ["local-two"] } } : {}),
+        }),
+      }).value,
+    },
+  );
+  const headers = await login(app);
+  const approval = {
+    kind: "send_email" as const,
+    title: "Send?",
+    summary: "Detail stays out of the widget.",
+  };
+  store.confirmations.createPending({
+    ...approval,
+    botId: "b0",
+    origin: { ...originOfTurn, privateTo: ["local-two"] },
+  });
+  const request = store.confirmations.createPending({ ...approval, botId: "b7" });
+  for (const url of ["/api/bootstrap?roster=lean&activity=1", "/api/confirmations?activity=1"]) {
+    const res = await app.inject({ url, headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().widgetActivity).toEqual({
+      activeRuns: Object.fromEntries(
+        Array.from({ length: 7 }, (_, i) => ["b" + (i + 1), "run-b" + (i + 1)]),
+      ),
+      pendingApprovals: { b7: request.id },
+      approvalTitles: { [request.id]: "Send?" },
+    });
+  }
+  expect(
+    (await app.inject({ url: "/api/bootstrap?roster=lean", headers })).json().widgetActivity,
+  ).toBeUndefined();
+});
+
+it("honors the scheduled run cap and rejects invalid limits", () => {
+  const value = (limit: string) =>
+    loadConfig({
+      LOCAL_DEV_AUTH: "true",
+      WILDBOTS_WORKSPACE_ROOT: "/work",
+      WILDBOTS_MAX_SCHEDULED_RUNS: limit,
+    }).nativeHarness?.maxScheduledRuns;
+  expect(value("")).toBeUndefined();
+  expect(value("4")).toBe(4);
+  for (const n of ["0", "-1", "1.5", "abc", "9007199254740992"])
+    expect(() => value(n)).toThrow(/WILDBOTS_MAX_SCHEDULED_RUNS/);
 });

@@ -114,6 +114,15 @@ Concurrent edits pause sending and sync until you compare drafts and choose one.
 includes filenames and routine previews, warns of incomplete results and pages from the
 oldest match.
 
+## Offline copies
+
+Open an assistant's details, choose **Keep offline**, and save a snapshot of the loaded
+messages. Download the files you need separately. A snapshot holds up to 2 MiB of messages
+and the device allows 100 MiB total including files. Copies last up to seven days and belong
+to the current sign-in. Remove individual files or the whole snapshot from the same screen.
+On a shared browser, anyone using your signed-in profile can open **Offline copies** when
+the app cannot connect. Sign out to clear them.
+
 ## Voice
 
 Web requires HTTPS or localhost, microphone permission and `MediaRecorder`. Record up to
@@ -122,7 +131,8 @@ Leaving iOS chat stops recording and keeps the audio. Sending waits for transcri
 discard. Retry failed recordings.
 
 The speaker button on a completed reply plays server-generated speech through a short-lived,
-single-use URL bound to the signed-in account, one reply at a time, with **Stop speaking**.
+single-use URL bound to the signed-in account. Pause or resume the current reply, drag to
+another point, or choose a speed from 0.75× to 2×. **Stop speaking** releases the recording.
 Provider credentials stay on the server.
 
 ### Live Talk

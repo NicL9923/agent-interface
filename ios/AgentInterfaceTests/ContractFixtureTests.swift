@@ -129,6 +129,10 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.enabledMcpServers, ["calendar"]); XCTAssertEqual($0.activity, .idle); XCTAssertEqual($0.harness, "claude-code")
     },
     "bot-upload": check(FileRef.self) { XCTAssertEqual($0.mime, "text/plain"); XCTAssertNotNil($0.size) },
+    "bot-upload-chunk": check(UploadReceipt.self) { XCTAssertEqual($0.offset, 1_048_576); XCTAssertNil($0.file) },
+    "bot-upload-complete": check(UploadReceipt.self) {
+      XCTAssertEqual($0.offset, 1_048_579); XCTAssertEqual($0.file?.size, $0.offset)
+    },
     "bot-voice": check(VoiceChoiceResponse.self) { XCTAssertEqual($0.voice, "sage") },
     "card-state": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]) },
     "card-state-save": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]); XCTAssertTrue($0.notes.isEmpty) },
@@ -441,7 +445,12 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.items.first?.priority, "send_now")
       XCTAssertEqual($0.items.first?.text, "Grab sparkling water")
     },
+    "routine-conflict": check([String: String].self) {
+      XCTAssertEqual($0["code"], "routine_conflict")
+      XCTAssertFalse(try XCTUnwrap($0["error"]).isEmpty)
+    },
     "routine-create": check(Routine.self) {
+      XCTAssertEqual($0.revision, 1)
       XCTAssertEqual($0.name, "Morning brief"); XCTAssertEqual($0.botId, "household")
       XCTAssertEqual($0.recipientIds, ["local-one", "local-two"]); XCTAssertEqual($0.roomIds, ["room-dinner"])
     },
@@ -489,6 +498,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "reminder-cancel": check(ReminderResponse.self) { XCTAssertEqual($0.reminder.state, "cancelled") },
     "reminder-restore": check(ReminderResponse.self) { XCTAssertEqual($0.reminder.state, "scheduled") },
     "routine-save": check(Routine.self) {
+      XCTAssertEqual($0.revision, 2)
       XCTAssertEqual($0.recipientIds, ["local-one", "local-two"]); XCTAssertEqual($0.roomIds, ["room-dinner"])
       XCTAssertEqual($0.timezone, "America/Chicago")
       XCTAssertEqual($0.quietHours, RoutineQuietHours(start: "22:00", end: "07:00"))
@@ -501,6 +511,8 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.map(\.name), ["Watering reminder", "Morning brief"])
       let garden = try XCTUnwrap($0.first)
       let morning = try XCTUnwrap($0.last)
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(morning)) as? [String: Any])
+      XCTAssertEqual(body["revision"] as? Int, 2)
       XCTAssertEqual(morning.recipientIds, ["local-one", "local-two"])
       XCTAssertEqual(morning.roomIds, ["room-dinner"]); XCTAssertEqual(garden.roomIds, [])
       XCTAssertEqual(morning.timezone, "America/Chicago")

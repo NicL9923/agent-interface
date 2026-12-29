@@ -646,6 +646,134 @@ it("paginates equal-time search hits without losing older replies when new ones 
   ).toBe(400);
 });
 
+it("finds a partial match even when several newer windows are entirely private", async () => {
+  const { runtime, store } = await setup();
+  store.transcripts.appendMessages(
+    "ranch",
+    [
+      { id: "readable", role: "user", text: "hay" },
+      ...Array.from({ length: 2100 }, (_, i) => ({
+        id: "private-" + i,
+        role: "tool" as const,
+        text: "private hay",
+      })),
+    ],
+    "native",
+  );
+  const hits = await runtime.searchTranscripts!(["ranch"], "hay missing", undefined, () => false);
+  expect(hits.map((hit) => hit.messageId)).toEqual(["readable"]);
+});
+
+it("continues a legacy cursor through older ranked windows without including late arrivals", async () => {
+  const { app, store, headers } = await setup();
+  const createdAt = "2026-10-02T12:00:00.000Z";
+  const replies = Array.from({ length: 1027 }, (_, i) => ({
+    id: "note-" + i,
+    role: "assistant" as const,
+    text: i === 5 ? "hay in a stack" : "hay stack",
+    createdAt,
+  }));
+  store.transcripts.appendMessages("ranch", replies, "native");
+  const cursor = Buffer.from(
+    JSON.stringify({
+      rank: 7,
+      upTo: 1027,
+      time: createdAt,
+      bot: "ranch",
+      seq: 48,
+      key: "",
+    }),
+  ).toString("base64url");
+  const page = async (after: string) => {
+    const response = await app.inject({
+      url: "/api/search?q=hay+stack&botId=ranch&cursor=" + after,
+      headers,
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  };
+  const first = await page(cursor);
+  expect(first.hits.map((hit: { seq: number }) => hit.seq)).toEqual(
+    Array.from({ length: 20 }, (_, i) => 47 - i),
+  );
+  expect(first.nextCursor).toBeTruthy();
+  store.transcripts.appendMessages("ranch", [{ ...replies[0], id: "late" }], "native");
+  const middle = await page(first.nextCursor);
+  expect(middle.hits.map((hit: { seq: number }) => hit.seq)).toEqual(
+    Array.from({ length: 20 }, (_, i) => 27 - i),
+  );
+  const last = await page(middle.nextCursor);
+  expect(last.hits.map((hit: { seq: number }) => hit.seq)).toEqual([7, 5, 4, 3, 2, 1, 6]);
+  expect(last.nextCursor).toBeUndefined();
+});
+
+it("searches retained routine output beyond the preview, pages tied runs, and redacts secrets", async () => {
+  const { app, runtime, store, headers, memberHeaders } = await setup();
+  const routine = await runtime.saveRoutine({
+    botId: "ranch",
+    name: "Barn report",
+    prompt: "Check",
+    schedule: "every 1h",
+    enabled: false,
+  });
+  const ranch = store.managedBots.getManagedBot("ranch")!;
+  store.managedBots.upsertManagedBot({ ...ranch, shared: false, ownerId: "one" });
+  const secret = "secret-canary-for-ranch";
+  store.secrets.setSecret({ kind: "bot", id: "ranch" }, "API_KEY", secret, "one");
+  const insert = store.db.prepare(
+    `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text)
+      VALUES(?,?,'ranch','scheduled','completed',?,?,?)`,
+  );
+  const base = Date.UTC(2026, 9, 2);
+  const text = "hay ".repeat(1200) + "Übersicht lateMATCH " + secret;
+  for (let i = 0; i < 130; i++) {
+    const at = i < 24 ? base : base + i;
+    insert.run(
+      "report-" + String(i).padStart(3, "0"),
+      routine.id,
+      at,
+      at,
+      i < 24 ? text : "Regular",
+    );
+  }
+  store.nativeRoutines.markOwnerOnly("report-023");
+  const page = async (after = "", auth = headers) => {
+    const response = await app.inject({
+      url: "/api/search?q=übersicht+latematch" + after,
+      headers: auth,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain(secret);
+    return response.json();
+  };
+  const first = await page();
+  expect(first.hits).toHaveLength(20);
+  expect(first.hits[0]).toMatchObject({
+    resultId: "report-023",
+    snippet: expect.stringContaining("Übersicht lateMATCH"),
+  });
+  expect(first.nextCursor).toBeTruthy();
+  insert.run("report-001a", routine.id, base, base, text);
+  const next = await page("&cursor=" + first.nextCursor);
+  expect(next.hits.map((hit: { resultId: string }) => hit.resultId)).toEqual([
+    "report-003",
+    "report-002",
+    "report-001",
+    "report-000",
+  ]);
+  expect(next.nextCursor).toBeUndefined();
+  store.managedBots.upsertManagedBot(ranch);
+  const other = await page("", memberHeaders);
+  expect(other.hits[0].resultId).toBe("report-022");
+  const shared = store.nativeRoutines.claimManual(routine.id, base + 200).run;
+  store.nativeRoutines.recordCompletion(shared.id, base + 201, "Übersicht lateMATCH", false);
+  store.nativeRoutines.markOwnerOnly(shared.id);
+  runtime.searchRoutineRuns = async () => {
+    throw new Error("Search offline");
+  };
+  expect((await page("", memberHeaders)).hits).toEqual([]);
+});
+
 it("opens a target in its 100-message history page across sequence gaps and reads only that page", async () => {
   const { app, store, headers } = await setup();
   const messages = Array.from({ length: 205 }, (_, i) => ({

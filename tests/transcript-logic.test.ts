@@ -222,8 +222,8 @@ describe("find in chat", () => {
         " GATE ",
       ),
     ).toEqual([
-      { messageId: "a", loaded: true },
-      { messageId: "c", loaded: true },
+      { messageId: "a", loaded: true, occurrence: 0 },
+      { messageId: "c", loaded: true, occurrence: 0 },
     ]);
     expect(localMatches([{ id: "a", text: "Gate" }], "  ")).toEqual([]);
   });

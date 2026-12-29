@@ -14,6 +14,17 @@ final class TranscriptDividersTests: XCTestCase {
     return ConversationTurn(id: id, messages: [primary] + extras)
   }
 
+  func testCatchUpPicksTheFirstUnreadTurnOrResumesAnOlderWindow() {
+    let turns = [turn("u1", at: nil, extraIds: ["a1"]), turn("u2", at: nil, extraIds: ["a2"])]
+    func target(_ id: String, earlier: Bool = false) -> TranscriptDividers.CatchUp? {
+      TranscriptDividers.catchUp(turns: turns, anchor: TranscriptUnreadAnchor(readMessageId: id), hasEarlier: earlier)
+    }
+    XCTAssertEqual(target("a1"), .init(id: "u2", unread: true))
+    XCTAssertEqual(target("outside", earlier: true), .init(id: "outside", unread: false))
+    XCTAssertNil(target("outside"))
+    XCTAssertNil(target("a2"))
+  }
+
   func testCalendarDayKeyAndFriendlyLabels() throws {
     let calendar = utcCalendar
     let locale = Locale(identifier: "en_US")

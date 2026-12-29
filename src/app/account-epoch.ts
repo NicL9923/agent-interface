@@ -1,3 +1,5 @@
+import { updateCopies, type CopyOwner } from "./offline-copies";
+import { clearTransfers } from "./pending-uploads";
 import { SESSION_MAX_AGE_MS } from "../shared/session";
 import {
   clearBrainDumps,
@@ -99,7 +101,22 @@ export function onAccountEnd(hook: () => void) {
   endHooks.add(hook);
 }
 
+export function offlineOwner(): CopyOwner | null {
+  const record = parseEpoch(stored());
+  const hint = readHint();
+  if (!record?.user || record.signedOut || hint?.user !== record.user || !Array.isArray(hint.bots))
+    return null;
+  return { session: record.id, user: record.user, until: hint.until, bots: hint.bots };
+}
+function pruneCopies() {
+  if (typeof indexedDB !== "undefined")
+    void updateCopies(offlineOwner).catch(() => {
+      /* Private browsing may disallow device storage. */
+    });
+}
+
 function end() {
+  pruneCopies();
   generation++;
   for (const hook of endHooks) hook();
 }
@@ -191,9 +208,15 @@ export function accountStart(): AccountStart {
   const next = accountOf(record);
   const leftAccount = addressLeaves(addressFor, next);
   // A background tab can miss the signed-out record and wake up under another member.
-  if (leftAccount && addressFor?.user) clearBrainDumps(addressFor.user);
+  if (leftAccount && addressFor?.user) {
+    clearBrainDumps(addressFor.user);
+    clearTransfers(addressFor.user);
+  }
   addressFor = next;
-  if (record?.signedOut && record.user) clearBrainDumps(record.user);
+  if (record?.signedOut && record.user) {
+    clearBrainDumps(record.user);
+    clearTransfers(record.user);
+  }
   const out = !!record?.signedOut && generation > 0;
   return { start: out ? "signed-out" : "bootstrap", leftAccount };
 }
@@ -230,7 +253,10 @@ export function accountNamed(user: string, drawnByBootstrap: string | undefined)
   const addressUser = addressFor?.user;
   // A changed cookie can identify a different member before another tab writes its epoch.
   for (const previous of new Set([addressUser, drawnByBootstrap, record?.user])) {
-    if (previous && previous !== user) clearBrainDumps(previous);
+    if (previous && previous !== user) {
+      clearBrainDumps(previous);
+      clearTransfers(previous);
+    }
   }
   if (
     (drawnByBootstrap !== undefined && drawnByBootstrap !== user) ||
@@ -310,6 +336,7 @@ export function rememberChats(user: string, ids: string[]) {
   )
     return;
   localSave(signInHintKey, { ...hint, user, bots: ids } satisfies SignInHint);
+  pruneCopies();
 }
 
 export function forgetSignIn() {

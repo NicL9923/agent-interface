@@ -90,6 +90,20 @@ enum TranscriptDividers {
     }
   }
 
+  struct CatchUp: Equatable {
+    let id: String
+    let unread: Bool
+  }
+  static func catchUp(turns: [ConversationTurn], anchor: TranscriptUnreadAnchor?, hasEarlier: Bool) -> CatchUp? {
+    if let index = unreadTurnIndex(turns: turns, anchor: anchor),
+       let first = turns[index].visibleMessages.first {
+      return CatchUp(id: first.id, unread: true)
+    }
+    guard let id = anchor?.readMessageId, id != turns.last?.visibleMessages.last?.id,
+      hasEarlier || turns.contains(where: { turn in turn.visibleMessages.contains { $0.id == id } }) else { return nil }
+    return CatchUp(id: id, unread: false)
+  }
+
   static func plan(
     turns: [ConversationTurn],
     unreadAnchor: TranscriptUnreadAnchor?,

@@ -189,6 +189,9 @@ enum DeepLink {
       components.queryItems = [URLQueryItem(name: "group", value: group)]
     } else if let view = items.first(where: { $0.name == "view" })?.value, ["today", "home", "search", "saved"].contains(view) {
       components.queryItems = [URLQueryItem(name: "view", value: view)]
+      if view == "saved", let id = items.first(where: { $0.name == "item" })?.value, !id.isEmpty {
+        components.queryItems?.append(URLQueryItem(name: "item", value: id))
+      }
     } else {
       return nil
     }

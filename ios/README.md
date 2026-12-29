@@ -45,7 +45,8 @@ iOS-specific behavior:
 - **Voice, attachments & models:** Recordings (up to 2 minutes) stay on-device if interrupted for
   explicit retry/discard. On iOS 26+, installed Apple speech models transcribe on-device before
   falling back to the server. **Listen to reply** plays server speech (refusing Ogg/WebM) with
-  Lock Screen and Control Center controls. Attachments support photos, camera, files, paste/drop
+  playback position and speed shared by chat, Lock Screen and Control Center.
+  Attachments support photos, camera, files, paste/drop
   (other photo types are sent as JPEG, or PNG when transparent, up to 4096 px and without
   location), Quick Look previews, and **Scan Document** (`VNDocumentCameraViewController`) for bounded PDFs.
   Advanced adds model search, favorites, reasoning and speed, and asks before using a warned model.
@@ -90,6 +91,8 @@ iOS-specific behavior:
   [docs/native-api.md](../docs/native-api.md)). The offline cache keeps up to 5 chats (100 visible messages each, 2 MB total, 7 days) in
   protected files left out of backups and bound to server and session. It never holds secure prompts, tool output, reasoning, streaming text or credentials.
   Sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
+  **Keep offline** in assistant details stores [selected snapshots and downloaded files](../docs/HouseholdExperience.md#offline-copies)
+  separately from those five recent chats.
 
 ## Build and test
 

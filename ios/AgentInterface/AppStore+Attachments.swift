@@ -21,11 +21,18 @@ extension AppStore {
   /// draft holds it.
   func attachUploaded(_ file: FileRef, botId: String, uploaded: () -> Void) async throws {
     if selectedBotId == botId && draftReady {
-      var next = draft; next.attachments.append(file); updateDraft(next)
+      if !draft.attachments.contains(where: { $0.id == file.id }) {
+        guard draft.attachments.count < UploadRules.maxAttachments else { throw Self.fullDraft }
+        var next = draft; next.attachments.append(file); updateDraft(next)
+      }
+      // A relaunch after dropping the staged file must find the attachment in the local draft.
+      persistDraft()
       uploaded()
     } else {
       let localKey = key(.draft, botId)
       var target: Draft = read(localKey) ?? Draft()
+      if target.attachments.contains(where: { $0.id == file.id }) { uploaded(); return }
+      guard target.attachments.count < UploadRules.maxAttachments else { throw Self.fullDraft }
       target.attachments.append(file); target.dirty = true; target.seq = (target.seq ?? 0) + 1
       save(target, localKey)
       // A draft read already in flight must merge this cached attachment, not replace it.
@@ -34,11 +41,16 @@ extension AppStore {
       try await saveDraft(target, botId: botId)
     }
   }
+  private static var fullDraft: APIError {
+    APIError(message: "This draft filled up. Remove an attachment before retrying.", status: 409)
+  }
   func attachAppleSnapshot(_ data: Data, botId: String) async throws {
     guard let api, connected, supports(.uploads), !uploads.uploading, !sending, pendings[botId] == nil, bootstrap?.bots.contains(where: { $0.id == botId }) == true else {
       throw APIError(message: "Reconnect to this assistant before sharing a snapshot.", status: 409)
     }
     let currentGeneration = generation
+    uploads.activeBotId = botId
+    defer { if currentGeneration == generation { uploads.activeBotId = nil; Task { await self.uploads.drain() } } }
     let localKey = key(.draft, botId)
     var target: Draft
     if selectedBotId == botId {
@@ -50,8 +62,7 @@ extension AppStore {
       target = Draft.merge(cached ?? Draft(), with: remote).draft
     }
     guard target.attachments.count < UploadRules.maxAttachments else { throw APIError(message: "This draft already has \(UploadRules.maxAttachments) attachments. Send or remove one first.", status: 400) }
-    uploads.uploading = true
-    defer { if currentGeneration == generation { uploads.uploading = false; Task { await self.uploads.drain() } } }
+    guard currentGeneration == generation, self.api === api else { throw CancellationError() }
     let file = try await api.upload(botId: botId, name: "apple-selected-snapshot.txt", mime: "text/plain", data: data)
     guard currentGeneration == generation else { throw CancellationError() }
     // Draft editing remains possible during uploads. Read it again before appending.
@@ -79,7 +90,15 @@ extension AppStore {
     let task = Task {
       do {
         guard let api else { return }
-        let data = try await api.file("/api/files/\(APIClient.component(file.id))")
+        let data: Data
+        if !connected, let botId = selectedBotId, let url = offlineURL,
+          let saved = await OfflineCopies(library: url, botId: botId).loadFile(file.id) {
+          guard generation == currentGeneration, !sessionExpired, offlineURL == url,
+            knownBot(botId) != nil, selectedBotId == botId else { return }
+          data = saved
+        } else {
+          data = try await api.file("/api/files/\(APIClient.component(file.id))")
+        }
         // A file of up to 20 MB is written for Quick Look off the main actor.
         let url = try await Self.writePreview(data, named: file.name)
         let directory = url.deletingLastPathComponent()

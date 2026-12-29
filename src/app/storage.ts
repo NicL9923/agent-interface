@@ -1,3 +1,4 @@
+import { clearTransfers } from "./pending-uploads";
 import type { FileRef, Preferences, SavedDraft } from "../shared/types";
 import type { ConversationPage } from "../shared/api";
 /** A conversation page as the server answers it, with this person's draft and read position. */
@@ -11,6 +12,8 @@ export type Draft = {
   dirty?: boolean;
   /** A competing server edit. Keep both copies in this draft's scoped cache until resolved. */
   otherDraft?: SavedDraft;
+  /** A fresh note started before the first server read succeeded. */
+  awaitingRemote?: boolean;
   /** The server revision this copy was loaded from or last saved as. Missing means 0. */
   baseRevision?: number;
   /** Fingerprint of the content at `baseRevision`, to tell whether this copy changed since. */
@@ -334,6 +337,7 @@ export function hasUnsyncedContent(user: string) {
 }
 /** Removes the records of `user` that hold their content. Every name includes the account, so no other member's go. */
 export function forgetAccountContent(user: string) {
+  clearTransfers(user);
   clearBrainDumps(user);
   clearMemoryDrafts(user);
   clearReminderDrafts(user);

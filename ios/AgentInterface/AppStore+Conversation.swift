@@ -12,6 +12,8 @@ enum LoadEarlierResult: Equatable, Sendable {
 extension AppStore {
   /// Another member made the open assistant personal, or it was deleted: return home and stop asking for it.
   func leave(_ id: String) async {
+    save(Optional<String>.none, key(.readingPlace, id))
+    if let url = offlineURL { try? OfflineCopies(library: url, botId: id).remove() }
     for upload in uploads.items.filter({ $0.botId == id }) { uploads.remove(upload.id) }
     conversationCache[id] = nil
     conversationCapturedAt[id] = nil
@@ -77,6 +79,10 @@ extension AppStore {
     let cached: Draft? = read(key(.draft, id))
     draft = cached ?? Draft()
     if cached?.dirty == true { draftReady = true }
+    if (deviceOffline || appUnavailable), !sessionExpired, knownBot(id) != nil {
+      if cached == nil { draft = Draft(awaitingRemote: true) }
+      draftReady = true
+    }
     // Like the web, a chat opens at its latest page; the window grows from there.
     historyStarts[id] = nil
     replyWatch = nil
@@ -95,7 +101,21 @@ extension AppStore {
     // The chat's copy from the notification extension, read and decoded off the main actor while
     // the draft read sets out. It shows before either read answers.
     let absorbing = preparation.id.map { id in
-      Task { _ = await self.absorbPrefetchedConversationsInBackground(only: id) }
+      Task {
+        _ = await self.absorbPrefetchedConversationsInBackground(only: id)
+        // A deliberately kept chat may have rotated out of the recent five while offline.
+        guard !self.connected, self.conversation == nil, let library = self.offlineURL,
+          let kept = await OfflineCopies(library: library, botId: id).load(),
+          self.selectionGeneration == selectedGeneration, self.selectedBotId == id,
+          !self.sessionExpired, self.offlineURL == library, self.knownBot(id) != nil,
+          self.conversation == nil else { return }
+        self.cachedChats.insert(id)
+        self.conversationCapturedAt[id] = kept.savedAt
+        self.conversationCache[id] = kept.chat
+        self.touchRecentChat(id)
+        self.offlineSavedAt = kept.savedAt
+        self.conversation = kept.chat
+      }
     }
     guard preparation.shouldFetch,
       let id = preparation.id,
@@ -117,7 +137,13 @@ extension AppStore {
       } catch {
         guard self.selectionGeneration == selectedGeneration else { return }
         if Self.missing(error) { await self.leave(id); return }
-        self.draftReady = cached != nil
+        let status = (error as? APIError)?.status ?? 0
+        if !self.draftReady, !self.sessionExpired, self.knownBot(id) != nil,
+          !(error is CancellationError), status == 0 || status >= 500 {
+          // A file or recovered message could have landed while this read was pending.
+          self.draft = self.read(self.key(.draft, id)) ?? Draft(awaitingRemote: true)
+          self.draftReady = true
+        } else if cached != nil { self.draftReady = true }
         // The web's wording. Polls keep reading the draft with the conversation.
         // The same member signing in again ended the read with its client, which is no failure to report.
         if cached?.dirty != true, !(error is CancellationError) { self.report(APIError(message: "Your saved draft could not be loaded. Retrying. \(error.localizedDescription)", status: 0)) }
@@ -190,7 +216,7 @@ extension AppStore {
     readRetry = nil
     // A draft still to load or to save again needs the conversation's copy applied every time.
     // One still loading is assumed to load; if it does not, the copy is read again below.
-    let needsCopy = { !self.draftReady || self.draft.dirty == true && self.settled(id) }
+    let needsCopy = { !self.draftReady || self.draft.awaitingRemote == true || self.draft.dirty == true && self.settled(id) }
     let skippable =
       pendingTurn == nil && heldTurn == nil
       && (draftLoad != nil ? !(draft.dirty == true && settled(id)) : !needsCopy())
@@ -479,7 +505,7 @@ extension AppStore {
     clearDraftLoadFailure()
     // Polling also brings in a draft changed on another device, or a send made there, and
     // settles a copy kept unsaved while saves were in flight.
-    if !draftReady || (value.draft?.revision ?? 0) != (draft.baseRevision ?? 0) || draft.dirty == true && settled(id) {
+    if !draftReady || draft.awaitingRemote == true || (value.draft?.revision ?? 0) != (draft.baseRevision ?? 0) || draft.dirty == true && settled(id) {
       loadDraft(value.draft, botId: id)
     }
     return needsFollowUp
@@ -520,7 +546,7 @@ extension AppStore {
     touchRecentChat(id)
     // The shown copy carries the saved draft as `apply` would merge it.
     clearDraftLoadFailure()
-    if !draftReady || (current.draft?.revision ?? 0) != (draft.baseRevision ?? 0) || draft.dirty == true && settled(id) {
+    if !draftReady || draft.awaitingRemote == true || (current.draft?.revision ?? 0) != (draft.baseRevision ?? 0) || draft.dirty == true && settled(id) {
       loadDraft(current.draft, botId: id)
     }
   }

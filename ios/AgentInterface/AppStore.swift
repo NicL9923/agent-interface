@@ -67,6 +67,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     let next = bootstrap.flatMap { boot in api.map { Self.scope(server: $0.baseURL, userId: boot.user.id) } }
     guard next != scope else { return }
     scope = next
+    uploads.open(scope: next)
     brainDumpDrafts.removeAll()
     voiceRecordingURLs = [:]
     // Another account's rooms never show.
@@ -238,6 +239,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var searchRequest: UUID?
   /// Opens Search & Saved directly on the Saved tab (from Spotlight).
   var savedRequest: UUID?
+  var savedItemRequest: String?
   /// Opens Automations, Outputs and Lists, as a link in a reply names them.
   var automationsRequest: UUID?
   var outputsRequest: UUID?
@@ -772,7 +774,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   var canSend: Bool {
     let activeAllowed = supports(.steering, for: selectedBot) || supports(.queueManagement, for: selectedBot)
-    return draftReady && draft.otherDraft == nil && connected && !sending && !uploads.uploading && !uploads.items.contains { $0.botId == selectedBotId } && pending == nil
+    return draftReady && draft.awaitingRemote != true && draft.otherDraft == nil && connected && !sending && !uploads.blocksSend(to: selectedBotId) && pending == nil
       && draft.text.utf16.count <= Self.maxMessageLength
       && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !draft.attachments.isEmpty)
@@ -794,7 +796,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// What the app keeps in UserDefaults per scope, optionally per assistant. `DeviceDefaults` holds
   /// the keys that outlive a scope.
   enum StorageKind: String {
-    case draft, draftAdditions, sharedTextReceipts, sharedFileReceipts, pending, recovered, selected, notifications, notificationPrompt, goalResume, formReply, secondaryDraft
+    case draft, draftAdditions, sharedTextReceipts, sharedFileReceipts, pending, recovered, selected, notifications, notificationPrompt, goalResume, formReply, secondaryDraft, readingPlace
   }
   func key(_ kind: StorageKind, _ bot: String? = nil) -> String? {
     scope.map { "native.\($0).\(kind.rawValue)\(bot.map { ".\($0)" } ?? "")" }

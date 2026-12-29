@@ -497,7 +497,14 @@ struct ComputerStatus: Decodable, Equatable {
 }
 
 /// Equatable so an unchanged poll leaves the published value, and every view reading it, alone.
+struct WidgetLiveMetadata: Codable, Equatable, Sendable {
+  var activeRuns: [String: String] = [:]
+  var pendingApprovals: [String: String] = [:]
+  var approvalTitles: [String: String] = [:]
+}
+
 struct Bootstrap: Codable, Equatable {
+  var widgetActivity: WidgetLiveMetadata? = nil
   var user: Member
   var household: [Member]
   var preferences: Preferences

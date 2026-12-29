@@ -118,6 +118,8 @@ struct VoiceOrigin: Equatable, Sendable {
   }
   private(set) var elapsed = 0
   @ObservationIgnored var api: APIClient?
+  @ObservationIgnored var serverAvailable: () -> Bool = { true }
+  @ObservationIgnored private var startedOffline = false
   @ObservationIgnored var botId = ""
   @ObservationIgnored var onTranscript: (String) -> Void = { _ in }
   /// On-device speech-to-text, tried before the app server. Nil sends every recording to the server.
@@ -233,6 +235,7 @@ struct VoiceOrigin: Equatable, Sendable {
 
   func startRecording() async {
     guard state == .idle, MicrophoneOwnership.shared.owner == nil else { return }
+    startedOffline = !serverAvailable()
     MicrophoneOwnership.shared.stopPlayback?()
     MicrophoneOwnership.shared.owner = microphoneOwner
     generation += 1
@@ -348,10 +351,12 @@ struct VoiceOrigin: Equatable, Sendable {
       return
     }
     keep(data)
-    transcribe(data)
+    transcribe(data, allowServer: !startedOffline)
   }
-  func transcribe(_ audio: Data) {
-    guard let api else { return }
+  func transcribe(_ audio: Data, allowServer: Bool = true) {
+    // Reachability may change during local recognition. A retry is the only way to opt
+    // into a server attempt after starting a recording offline.
+    let server = allowServer && serverAvailable() ? api : nil
     #if DEBUG
       // The fixture clip is not audio; tests exercise the server path with it.
       let local = Self.fixtureRecording ? nil : localTranscriber
@@ -384,7 +389,14 @@ struct VoiceOrigin: Equatable, Sendable {
           text = await polishLocalTranscript(text)
           guard generation == run else { return }
         } else {
-          text = try await api.transcribe(botId: botId, audio: audio).text
+          guard let server, serverAvailable() else {
+            if recordingURL == sourceURL {
+              keep(audio)
+              error = "On-device transcription is unavailable. Your recording is kept. Retry when connected."
+            }
+            return
+          }
+          text = try await server.transcribe(botId: botId, audio: audio).text
         }
         guard generation == run else { return }
         let stillSameChat = recordingURL == sourceURL

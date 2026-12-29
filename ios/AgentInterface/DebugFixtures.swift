@@ -117,6 +117,9 @@
         if let presentation = environment["AGENT_INTERFACE_UI_PRESENTATION"] {
           FixtureProtocol.preferences["presentation"] = presentation
         }
+        if environment["AGENT_INTERFACE_UI_ROUTINE_CONFLICT"] == "1", !FixtureProtocol.routines.isEmpty {
+          FixtureProtocol.routines[0]["revision"] = 1
+        }
         if environment["AGENT_INTERFACE_UI_AUTOMATION"] == "1" {
           FixtureProtocol.automation = AutomationDebugFixture()
           FixtureProtocol.routines = [["id": "trial", "botId": "ranch", "name": "Morning brief trial",
@@ -241,6 +244,7 @@
         }
         if environment["AGENT_INTERFACE_UI_LONG_HISTORY"] == "1" {
           // Enough turns for three history pages, with replies tall enough to scroll.
+          if let read = environment["AGENT_INTERFACE_UI_READ_THROUGH"] { FixtureProtocol.readPosition = ["messageId": read] }
           FixtureProtocol.messages = (1...60).flatMap { turn -> [[String: Any]] in
             [["id": "prompt-\(turn)", "role": "user", "text": "Fixture question \(turn)"],
              ["id": "reply-\(turn)", "role": "assistant", "text": "Fixture answer \(turn).\n\n" + Array(repeating: "A line of synthetic history so each turn takes some room.", count: 4).joined(separator: "\n\n")]]
@@ -1565,6 +1569,13 @@
         object = []
       } else if path == "/api/routines", method == "GET" {
         object = Self.routines
+      } else if path == "/api/routines/trial", method == "PUT", body["revision"] as? Int == 1,
+                ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_ROUTINE_CONFLICT"] == "1",
+                let index = Self.routines.firstIndex(where: { $0["id"] as? String == "trial" }) {
+        Self.routines[index]["revision"] = 2
+        Self.routines[index]["name"] = "Changed elsewhere"
+        status = 409
+        object = ["code": "routine_conflict", "error": "Reopen this routine to see the latest version."]
       } else if path == "/api/routines" || path.hasPrefix("/api/routines/") {
         if method == "DELETE" {
           Self.routines.removeAll { $0["id"] as? String == request.url!.lastPathComponent }

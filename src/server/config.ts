@@ -65,6 +65,7 @@ export interface Config {
    */
   nativeHarness?: {
     workspaceRoot: string;
+    maxScheduledRuns?: number;
     fallback?: HarnessFallbackConfig;
     /** Optional dedicated Unix account (e.g. `wildbots-shared`) for shared assistants. */
     sharedOsUser?: string;
@@ -440,8 +441,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const memberOsUsers = parseMemberOsUsers(env.WILDBOTS_MEMBER_OS_USERS, sharedOsUser);
     const userIsolation =
       env.WILDBOTS_USER_ISOLATION === "true" || Boolean(sharedOsUser || memberOsUsers);
+    const limit = env.WILDBOTS_MAX_SCHEDULED_RUNS?.trim();
+    if (limit && (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit))))
+      throw new Error("WILDBOTS_MAX_SCHEDULED_RUNS must be a positive integer");
     config.nativeHarness = {
       workspaceRoot,
+      ...(limit ? { maxScheduledRuns: Number(limit) } : {}),
       ...(fallback ? { fallback } : {}),
       ...(sharedOsUser ? { sharedOsUser } : {}),
       ...(memberOsUsers ? { memberOsUsers } : {}),

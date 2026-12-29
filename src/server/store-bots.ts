@@ -148,7 +148,7 @@ export class ManagedBotRepository {
       // belonged to, and for the logins it could then reach. Whoever takes it over decides again.
       this.db
         .prepare(
-          `UPDATE native_routines SET unattended_actions=0 WHERE bot_id=? AND EXISTS(
+          `UPDATE native_routines SET unattended_actions=0,revision=revision+1 WHERE bot_id=? AND unattended_actions=1 AND EXISTS(
              SELECT 1 FROM managed_bots WHERE id=?
              AND (shared<>? OR (shared=0 AND owner_id<>?)))`,
         )

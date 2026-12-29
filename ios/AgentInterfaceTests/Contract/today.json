@@ -4,6 +4,7 @@
     "upcoming": [
       {
         "id": "00000000-0000-4000-8000-000000000001",
+        "revision": 2,
         "botId": "household",
         "name": "Morning brief",
         "prompt": "Prepare a morning brief.",

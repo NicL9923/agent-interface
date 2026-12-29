@@ -529,7 +529,13 @@ export function RoutineManager({
             const savedId = editing;
             let saved: Routine;
             if (savedId) {
-              saved = await request("PUT /routines/:id", { params: { id: savedId }, body });
+              try {
+                saved = await request("PUT /routines/:id", { params: { id: savedId }, body });
+              } catch (error) {
+                // Refresh the list for reopening, while keeping the draft on the version it edited.
+                if (error instanceof ApiError && error.code === "routine_conflict") await reload();
+                throw error;
+              }
             } else {
               const payloadKey = JSON.stringify({
                 ...routineDraftSnapshot({ ...body, roomIds: body.roomIds ?? [] }),
@@ -563,6 +569,8 @@ export function RoutineManager({
             } else {
               // Keep newer typing intact while associating the form with the saved routine.
               if (!savedId) setEditing(saved.id);
+              setBaseline(saved);
+              setFormState((current) => ({ ...current, revision: saved.revision }));
               actions.setNotice("Saved earlier changes. Your newer edits are still unsaved.");
             }
           });

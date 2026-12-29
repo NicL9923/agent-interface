@@ -18,7 +18,7 @@ import {
   writeRoutineCreateReceipt,
   writeRoutineRecipients,
 } from "./store-routines.js";
-import type { RoutineCreateReceipt } from "../shared/types.js";
+import type { FileRef, RoutineCreateReceipt } from "../shared/types.js";
 
 export type { NativeRoutineKind, QuietHours } from "./native-routine-schedule.js";
 
@@ -34,6 +34,7 @@ export type NativeRoutineTrigger = "scheduled" | "manual" | "catchup";
 export type NativeRoutineMissedPolicy = "skip" | "run_once";
 
 export interface NativeRoutine {
+  revision: number;
   id: string;
   botId: string;
   name: string;
@@ -57,6 +58,25 @@ export interface NativeRoutine {
   updatedAt: number;
 }
 
+export interface RoutineRoomPost {
+  routineId: string;
+  routineName: string;
+  botId: string;
+  text: string;
+  files?: FileRef[];
+  mayAct: boolean;
+  privateOwner?: string;
+}
+
+export interface RoutineRoomDelivery {
+  runId: string;
+  roomId: string;
+  messageId: string;
+  post: RoutineRoomPost;
+  attempts: number;
+  createdAt: number;
+}
+
 export interface NativeRoutineRun {
   id: string;
   routineId: string;
@@ -75,16 +95,6 @@ export type NativeRoutineRunSummary = Omit<NativeRoutineRun, "outputText"> & {
   outputHead: string | null;
 };
 
-export interface NativeRoutineRunHead {
-  id: string;
-  routineId: string;
-  botId: string;
-  routineName: string;
-  startedAt: number;
-  finishedAt: number | null;
-  outputHead: string | null;
-}
-
 type RoutineDefaults =
   | "id"
   | "timezone"
@@ -99,7 +109,13 @@ type RoutineDefaults =
   | "allowUnattendedActions";
 export type CreateNativeRoutine = Omit<
   NativeRoutine,
-  RoutineDefaults | "nextRunAt" | "lastRunAt" | "lastStatus" | "createdAt" | "updatedAt"
+  | RoutineDefaults
+  | "revision"
+  | "nextRunAt"
+  | "lastRunAt"
+  | "lastStatus"
+  | "createdAt"
+  | "updatedAt"
 > &
   Partial<Pick<NativeRoutine, RoutineDefaults>>;
 
@@ -128,6 +144,7 @@ export interface RoutineExtraMeta {
 }
 
 export interface SaveRoutineExtras {
+  expectedRevision?: number;
   rooms?: readonly string[];
   meta?: RoutineExtraMeta;
   /** On an update, ends the unattended permission of the routines that read this one. */
@@ -147,6 +164,8 @@ export type NativeRoutineClaim = {
   run: NativeRoutineRun;
   /** When a scheduled occurrence came due. Absent for a manual run. */
   dueAt?: number;
+  /** Already eligible on an earlier poll, delayed only by the concurrency limit. */
+  deferred?: boolean;
 };
 /** What one poll found: runs to start, and occurrences that are too late to start. */
 export type NativeRoutineDue = { claims: NativeRoutineClaim[]; missed: NativeRoutineClaim[] };
@@ -174,8 +193,7 @@ type RunRow = Omit<NativeRoutineRun, "delivered"> & { delivered: number };
 type RunSummaryRow = Omit<NativeRoutineRunSummary, "delivered"> & { delivered: number };
 
 const LIST_OUTPUT_HEAD_CHARS = 4096;
-const SEARCH_OUTPUT_HEAD_CHARS = 600;
-const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleExpr,timezone,
+const routineColumns = `id,revision,bot_id AS botId,name,kind,schedule_expr AS scheduleExpr,timezone,
   prompt,script_command AS scriptCommand,model_override AS modelOverride,enabled,try_once AS tryOnce,
   missed_policy AS missedPolicy,quiet_hours_json AS quietHours,deliver_to_group_id AS deliverToGroupId,
   next_run_at AS nextRunAt,last_run_at AS lastRunAt,last_status AS lastStatus,
@@ -230,6 +248,14 @@ export function assertValidRoutineBody(input: {
   if (!input.prompt?.trim() && !hasScript && !input.skills?.length) {
     throw new InvalidInput("Enter a routine prompt or script command.");
   }
+}
+
+export function assertRoutineRevision(current: number | undefined, expected: number | undefined) {
+  if (expected !== undefined && current !== expected)
+    throw new Conflict(
+      "This routine changed since you opened it. Copy any edits you want to keep, then reopen the routine to see the latest version.",
+      "routine_conflict",
+    );
 }
 
 export class NativeRoutineRepository {
@@ -350,6 +376,7 @@ export class NativeRoutineRepository {
     return this.database.transaction(() => {
       const existing = this.get(id);
       if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
+      assertRoutineRevision(existing.revision, extras?.expectedRevision);
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId: input.deliverToGroupId });
       const scheduleUnchanged =
         existing.enabled === input.enabled &&
@@ -364,12 +391,14 @@ export class NativeRoutineRepository {
       const row = this.db
         .prepare(
           `UPDATE native_routines
-           SET name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
+           SET revision=revision+1, deferred_due_at=CASE WHEN ? THEN deferred_due_at END,
+               name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
                enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?,
                unattended_actions=COALESCE(?, unattended_actions)
            WHERE id=? AND bot_id=? RETURNING ${routineColumns}`,
         )
         .get(
+          Number(scheduleUnchanged),
           input.name,
           input.kind,
           scheduleExpr,
@@ -421,10 +450,19 @@ export class NativeRoutineRepository {
           : firstRoutineTime(existing.kind, existing.scheduleExpr, existing.timezone, now);
       const row = this.db
         .prepare(
-          `UPDATE native_routines SET enabled=?, next_run_at=?, updated_at=?
+          `UPDATE native_routines SET revision=revision+?, deferred_due_at=CASE WHEN ? THEN deferred_due_at END,
+               enabled=?, next_run_at=?, updated_at=?
            WHERE id=? AND bot_id=? RETURNING ${routineColumns}`,
         )
-        .get(Number(enabled), next, now, id, botId) as RoutineRow;
+        .get(
+          Number(existing.enabled !== enabled),
+          Number(enabled),
+          Number(enabled),
+          next,
+          now,
+          id,
+          botId,
+        ) as RoutineRow;
       return readRoutine(row);
     });
   }
@@ -479,7 +517,9 @@ export class NativeRoutineRepository {
           if (reads.some((source) => changed.has(source))) changed.add(id);
       }
       changed.delete(routineId);
-      const revoke = this.db.prepare("UPDATE native_routines SET unattended_actions=0 WHERE id=?");
+      const revoke = this.db.prepare(
+        "UPDATE native_routines SET unattended_actions=0,revision=revision+1 WHERE id=? AND unattended_actions=1",
+      );
       for (const id of changed) revoke.run(id);
     });
   }
@@ -563,17 +603,27 @@ export class NativeRoutineRepository {
     graceMs = 0,
     isQuiet: QuietAt = ownQuietHours,
     canRun?: (routine: NativeRoutine) => boolean,
+    maxScheduledRuns = Infinity,
   ): NativeRoutineDue {
     return this.database.transaction(() => {
+      const { active } = this.db
+        .prepare(
+          "SELECT count(*) AS active FROM native_routine_runs WHERE status='running' AND trigger<>'manual'",
+        )
+        .get() as { active: number };
+      // Oldest first. For simultaneous occurrences give each assistant a turn before its second job.
       const due = this.db
-        .prepare(`SELECT ${routineColumns} FROM native_routines r
-        WHERE enabled=1 AND next_run_at<=? AND NOT EXISTS (
+        .prepare(`SELECT ${routineColumns},deferred_due_at AS deferred FROM native_routines r
+        WHERE enabled=1 AND next_run_at<=? AND (? OR deferred_due_at IS NOT next_run_at) AND NOT EXISTS (
           SELECT 1 FROM native_routine_runs WHERE routine_id=r.id AND status='running'
-        ) ORDER BY next_run_at,id`)
-        .all(now) as RoutineRow[];
+        ) ORDER BY next_run_at,row_number() OVER (PARTITION BY next_run_at,bot_id ORDER BY id),id`)
+        .all(now, Number(active < maxScheduledRuns)) as (RoutineRow & {
+        deferred: number | null;
+      })[];
       const claims: NativeRoutineClaim[] = [];
       const missed: NativeRoutineClaim[] = [];
-      for (const row of due) {
+      for (const { deferred, ...row } of due) {
+        if (active + claims.length >= maxScheduledRuns && deferred === row.nextRunAt) continue;
         const routine = readRoutine(row);
         if (canRun && !canRun(routine)) continue;
         const dueAt = routine.nextRunAt!;
@@ -584,6 +634,7 @@ export class NativeRoutineRepository {
             ? null
             : nextRecurringRoutineTime(kind, scheduleExpr, timezone, now, dueAt);
         const scheduled =
+          deferred === dueAt ||
           dueAt >= earliest ||
           (kind !== "once" &&
             nextRecurringRoutineTime(kind, scheduleExpr, timezone, earliest - 1, dueAt) <= now);
@@ -600,6 +651,24 @@ export class NativeRoutineRepository {
         }
 
         const nextRunAt = routine.tryOnce ? null : next;
+        if (active + claims.length >= maxScheduledRuns) {
+          if (isQuiet(routine, now)) {
+            this.setSchedule(routine.id, nextRunAt, now);
+            this.holdForQuietHours(
+              { ...routine, enabled: nextRunAt !== null, nextRunAt },
+              now,
+              now,
+            );
+            continue;
+          }
+          // Keep the occurrence eligible past grace, including across a restart. A genuinely
+          // missed occurrence was handled above. A catch-up stays eligible by its own policy.
+          if (scheduled)
+            this.db
+              .prepare("UPDATE native_routines SET deferred_due_at=next_run_at WHERE id=?")
+              .run(routine.id);
+          continue;
+        }
         this.setSchedule(routine.id, nextRunAt, now);
         claims.push({
           ...this.claim(
@@ -608,6 +677,7 @@ export class NativeRoutineRepository {
             now,
           ),
           dueAt: owed ?? dueAt,
+          ...(deferred === dueAt && { deferred: true }),
         });
       }
       return { claims, missed };
@@ -692,6 +762,59 @@ export class NativeRoutineRepository {
         )
         .get(routine.id, routine.lastRunAt) !== undefined
     );
+  }
+
+  queueRoomPosts(
+    runId: string,
+    roomIds: string[],
+    post: RoutineRoomPost,
+    now: number,
+  ): RoutineRoomDelivery[] {
+    if (!roomIds.length) return [];
+    const insert = this.db.prepare(`INSERT INTO native_run_room_outbox
+      (run_id, room_id, message_id, payload_json, retry_at, created_at) VALUES(?,?,?,?,?,?)`);
+    const payload = JSON.stringify(post);
+    return roomIds.map((roomId) => {
+      const messageId = randomUUID();
+      insert.run(runId, roomId, messageId, payload, now, now);
+      return { runId, roomId, messageId, post, attempts: 0, createdAt: now };
+    });
+  }
+
+  dueRoomPosts(now: number): RoutineRoomDelivery[] {
+    const rows = this.db
+      .prepare(`SELECT run_id AS runId,room_id AS roomId,message_id AS messageId,
+        payload_json AS payload,attempts,created_at AS createdAt
+      FROM native_run_room_outbox WHERE retry_at<=? ORDER BY retry_at,rowid LIMIT 10`)
+      .all(now) as (Omit<RoutineRoomDelivery, "post"> & { payload: string })[];
+    return rows.map(({ payload, ...row }) => ({
+      ...row,
+      post: JSON.parse(payload) as RoutineRoomPost,
+    }));
+  }
+
+  settleRoomPost(
+    delivery: RoutineRoomDelivery,
+    now: number,
+    failure?: { name: string; retry: boolean },
+  ) {
+    const { runId, roomId, messageId, attempts } = delivery;
+    this.database.transaction(() => {
+      if (failure) this.recordRoomFailure(runId, roomId, failure.name);
+      else
+        this.db
+          .prepare("DELETE FROM native_run_room_failures WHERE run_id=? AND room_id=?")
+          .run(runId, roomId);
+      // Six retries, from half a minute to sixteen minutes apart. Keep the failed-room
+      // diagnostic after giving up, but discard the copy of the message.
+      if (failure?.retry && attempts < 6)
+        this.db
+          .prepare(
+            "UPDATE native_run_room_outbox SET attempts=attempts+1,retry_at=? WHERE message_id=?",
+          )
+          .run(now + 30_000 * 2 ** attempts, messageId);
+      else this.db.prepare("DELETE FROM native_run_room_outbox WHERE message_id=?").run(messageId);
+    });
   }
 
   recordRoomFailure(runId: string, roomId: string, roomName: string): void {
@@ -780,7 +903,9 @@ export class NativeRoutineRepository {
 
   private setSchedule(id: string, next: number | null, now: number): void {
     this.db
-      .prepare("UPDATE native_routines SET enabled=?,next_run_at=?,updated_at=? WHERE id=?")
+      .prepare(
+        "UPDATE native_routines SET deferred_due_at=NULL,enabled=?,next_run_at=?,updated_at=? WHERE id=?",
+      )
       .run(Number(next !== null), next, now, id);
   }
 
@@ -976,59 +1101,6 @@ export class NativeRoutineRepository {
         ? statement.all(routineId, routineId, limit, routineId, routine.botId)
         : statement.all(routineId, sinceMs, routineId, sinceMs, limit, routineId, routine.botId);
     return (rows as RunSummaryRow[]).map(readRunSummary);
-  }
-
-  /**
-   * Reads the newest `limitPerRoutine` runs (plus saved runs) across every routine belonging to
-   * `botIds` in one query, with truncated output heads for search preview matching.
-   */
-  listRunHeads(
-    botIds: readonly string[],
-    query?: string,
-    limitPerRoutine = 100,
-  ): NativeRoutineRunHead[] {
-    if (!botIds.length) return [];
-    // Narrow inside SQLite only with an ASCII non-whitespace token (excluding `i`/`k` edge cases
-    // where non-ASCII characters fold to ASCII in JS). Non-ASCII queries match in JS so Unicode
-    // case folding stays exact.
-    const asciiToken = query
-      ?.toLowerCase()
-      .split(/\s+/)
-      .filter((part) => part.length > 0 && /^[\x21-\x7e]+$/.test(part) && !/[ik]/.test(part))
-      .sort((a, b) => b.length - a.length)[0];
-    const headExpr = `substr(ltrim(coalesce(r.output_text, ''), char(9, 10, 13, 32)), 1, ${SEARCH_OUTPUT_HEAD_CHARS})`;
-    const filter = asciiToken
-      ? `AND (instr(lower(ranked.routineName), ?) > 0 OR instr(lower(${headExpr}), ?) > 0)`
-      : "";
-    const statement = this.db.prepare(`
-      WITH ranked AS (
-        SELECT r.rowid AS rid, r.id, r.routine_id AS routineId, rt.bot_id AS botId, rt.name AS routineName,
-          r.started_at AS startedAt, r.finished_at AS finishedAt,
-          row_number() OVER (PARTITION BY r.routine_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
-        FROM native_routines rt
-        JOIN native_routine_runs r ON r.routine_id = rt.id
-        WHERE rt.bot_id IN (SELECT value FROM json_each(?))
-      )
-      SELECT ranked.id, ranked.routineId, ranked.botId, ranked.routineName, ranked.startedAt, ranked.finishedAt,
-        CASE WHEN r.output_text IS NULL THEN NULL ELSE ${headExpr} END AS outputHead
-      FROM ranked
-      JOIN native_routine_runs r ON r.rowid = ranked.rid
-      WHERE (
-        ranked.rn <= ?
-        OR (ranked.botId, ranked.routineId, ranked.id) IN (
-          SELECT json_extract(value, '$.botId'),
-                 json_extract(value, '$.routineId'),
-                 json_extract(value, '$.resultId')
-          FROM saved_items
-          WHERE json_valid(value) AND json_extract(value, '$.kind') = 'routine'
-        )
-      )
-      ${filter}
-    `);
-    const botsJson = JSON.stringify(botIds);
-    return (asciiToken
-      ? statement.all(botsJson, limitPerRoutine, asciiToken, asciiToken)
-      : statement.all(botsJson, limitPerRoutine)) as unknown as NativeRoutineRunHead[];
   }
 
   forgetBot(botId: string): void {

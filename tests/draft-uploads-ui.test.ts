@@ -116,6 +116,10 @@ describe("useDraft per-bot upload queue and retry guards", () => {
       draftApi.retryUpload(uploadId);
     });
     expect(uploadCalls).toBe(2);
+    expect(vi.mocked(uploadFile).mock.calls.map((call) => call[2]?.uploadId)).toEqual([
+      uploadId,
+      uploadId,
+    ]);
 
     await act(async () => {
       resolveRetryUpload({ id: "file-1", name: "hello.txt", mime: "text/plain", size: 5 });

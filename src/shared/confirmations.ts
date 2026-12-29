@@ -48,6 +48,7 @@ export interface ConfirmationDecisionInput {
 }
 
 export interface ConfirmationListResponse {
+  widgetActivity?: import("./types.js").WidgetActivity;
   confirmations: ActionConfirmation[];
 }
 

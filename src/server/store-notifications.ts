@@ -422,13 +422,27 @@ export class NotificationRepository {
   }
   outbox() {
     return this.db
-      .prepare("SELECT * FROM outbox WHERE state='pending' AND next_attempt<=? ORDER BY rowid")
+      .prepare(
+        "SELECT rowid AS sequence,* FROM outbox WHERE state='pending' AND next_attempt<=? ORDER BY rowid",
+      )
       .all(Date.now()) as unknown as {
       id: string;
       user_id: string;
       payload: string;
       attempts: number;
+      sequence: number;
+      next_attempt: number;
     }[];
+  }
+  newestNotification() {
+    return Number(this.db.prepare("SELECT coalesce(max(rowid),0) AS id FROM outbox").get()!.id);
+  }
+  urgentSince(userId: string, sequence: number) {
+    return this.db
+      .prepare(`SELECT rowid AS sequence,* FROM outbox
+      WHERE rowid>? AND user_id=? AND state='pending' AND next_attempt<=?
+        AND json_extract(payload,'$.kind') IN ('reminder','security') ORDER BY rowid LIMIT 8`)
+      .all(sequence, userId, Date.now()) as unknown as ReturnType<NotificationRepository["outbox"]>;
   }
   deliveryGroups(now = Date.now()) {
     const ready = this.outbox();
@@ -548,6 +562,25 @@ export class NotificationRepository {
       this.db.prepare("UPDATE outbox SET state=? WHERE id=? AND state='pending'").run(state, id)
         .changes > 0
     );
+  }
+  endpointRetry(id: string, endpoint: string) {
+    return this.db
+      .prepare(
+        "SELECT attempts,retry_at AS at FROM notification_retries WHERE outbox_id=? AND endpoint=?",
+      )
+      .get(id, endpoint) as { attempts: number; at: number } | undefined;
+  }
+  recordFailure(id: string, endpoint: string, attempts: number, at: number) {
+    this.db
+      .prepare("INSERT OR REPLACE INTO notification_retries VALUES(?,?,?,?)")
+      .run(id, endpoint, attempts, at);
+  }
+  deferDelivery(id: string, attempts: number, at: number, error: string) {
+    this.db
+      .prepare(
+        "UPDATE outbox SET attempts=?,next_attempt=?,last_error=? WHERE id=? AND state='pending'",
+      )
+      .run(attempts, at, error, id);
   }
   /** Returns true when a still-pending notification used its last attempt and is now failed. */
   retryDelivery(id: string, attempts: number, error?: string) {

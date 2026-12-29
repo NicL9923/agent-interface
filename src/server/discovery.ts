@@ -16,13 +16,15 @@ import { assistantNotFoundError, redactAgents, Roster, visibleBots } from "./bot
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
-import { searchTime, wholeQueryRank } from "./transcript-search.js";
+import { compareSearchOrder, searchTime, wholeQueryRank } from "./transcript-search.js";
 import { shownRoutines } from "./routine-routes.js";
 // A seek cursor, not a list offset: newer replies cannot displace older hits
 // between pages. A cursor never grants visibility to a bot or its results.
 const position = z.object({
   rank: z.number().min(0).max(10),
   upTo: z.number().int().nonnegative().optional(),
+  window: z.number().int().nonnegative().optional(),
+  routineUpTo: z.number().int().nonnegative().optional(),
   time: z.union([z.literal(""), z.string().datetime()]),
   bot: id,
   seq: z.number().int().nonnegative(),
@@ -45,6 +47,7 @@ const cursorSchema = z
 function searchPosition(hit: SearchHit, rank: number, upTo: number | undefined): Position {
   return {
     rank: hit.order?.rank ?? rank,
+    window: hit.order?.window,
     ...(upTo === undefined ? {} : { upTo }),
     time: searchTime(hit.updatedAt),
     bot: hit.botId,
@@ -55,7 +58,7 @@ function searchPosition(hit: SearchHit, rank: number, upTo: number | undefined):
 const descending = (a: string, b: string) => (a === b ? 0 : a > b ? -1 : 1);
 function compare(a: Position, b: Position) {
   return (
-    b.rank - a.rank ||
+    compareSearchOrder(a, b) ||
     descending(a.time, b.time) ||
     descending(a.bot, b.bot) ||
     b.seq - a.seq ||
@@ -105,6 +108,7 @@ export async function installDiscoveryRoutes(
         const before = cursor && {
           rank: cursor.rank,
           upTo: cursor.upTo,
+          window: cursor.window,
           time: cursor.time,
           seq:
             bot.id === cursor.bot ? cursor.seq : bot.id < cursor.bot ? Number.MAX_SAFE_INTEGER : 0,
@@ -139,12 +143,31 @@ export async function installDiscoveryRoutes(
       }
       return (await mapLimit(bots, 4, searchOne)).flat();
     })();
-    // Routine documents, including script previews, come from a separate scoped reader.
+    const unranked = wholeQueryRank(q);
+    const snapshot =
+      cursor?.routineUpTo !== undefined && cursor.upTo !== undefined
+        ? cursor
+        : store.search.snapshot();
+    const routineUpTo = cursor?.routineUpTo ?? snapshot.routineUpTo!;
+    const userId = signedIn(req).id;
+    const scope = {
+      userId,
+      upTo: routineUpTo,
+      ownedBotIds: bots
+        .filter((bot) => bot.shared === false && bot.ownerId === userId)
+        .map((bot) => bot.id),
+    };
+    // Routine documents come from a separate scoped reader.
     const routineHits = (async (): Promise<SearchHit[][]> => {
-      const needle = q.toLowerCase();
+      const needle = q.replace(/\s+/g, " ").toLowerCase();
+      const relative = cursor ? compareSearchOrder({ rank: unranked }, cursor) : 1;
+      if (relative < 0 || (relative === 0 && !cursor?.time)) return [];
       if (runtime.searchRoutineRuns) {
         try {
-          const runs = await runtime.searchRoutineRuns([...names.keys()], q);
+          const runs = await runtime.searchRoutineRuns([...names.keys()], q, {
+            ...scope,
+            before: relative === 0 ? cursor : undefined,
+          });
           return [
             runs
               .filter(
@@ -186,17 +209,20 @@ export async function installDiscoveryRoutes(
         try {
           const results = await readResults(routine.botId, routine.id);
           return results
-            .filter((result) =>
-              `${routine.name} ${result.title} ${result.preview || ""}`
-                .toLowerCase()
-                .includes(needle),
+            .filter(
+              (result) =>
+                `${routine.name} ${result.title} ${result.preview || ""}`
+                  .toLowerCase()
+                  .includes(needle) && store.search.readableRoutinePreview(result.id, scope),
             )
             .map((result) => ({
               botId: routine.botId,
               botName: names.get(routine.botId)!,
               sessionId: `routine:${routine.id}:${result.id}`,
               title: result.title,
-              snippet: result.preview || routine.name,
+              snippet: result.preview
+                ? store.secrets.redactForBot(routine.botId, result.preview)
+                : routine.name,
               routineId: routine.id,
               resultId: result.id,
               updatedAt: result.finishedAt ?? result.startedAt,
@@ -210,8 +236,10 @@ export async function installDiscoveryRoutes(
     })();
     const [nativeHits, routineMatches] = await Promise.all([native, routineHits]);
     // A routine result holds the query as written, so it ranks with what was said that does.
-    const unranked = wholeQueryRank(q);
-    const upTo = cursor?.upTo ?? nativeHits.find((hit) => hit.order?.upTo)?.order?.upTo;
+    const upTo =
+      cursor?.upTo ??
+      nativeHits.find((hit) => hit.order?.upTo !== undefined)?.order?.upTo ??
+      snapshot.upTo;
     const matches = [...nativeHits, ...routineMatches.flat()]
       .map((hit) => ({ hit, at: searchPosition(hit, unranked, upTo) }))
       .filter(({ at }) => !cursor || compare(at, cursor) > 0)
@@ -219,7 +247,7 @@ export async function installDiscoveryRoutes(
     const page = matches.slice(0, SEARCH_PAGE_SIZE);
     const nextCursor =
       matches.length > page.length
-        ? Buffer.from(JSON.stringify(page.at(-1)!.at)).toString("base64url")
+        ? Buffer.from(JSON.stringify({ ...page.at(-1)!.at, routineUpTo })).toString("base64url")
         : undefined;
     const unavailableBots = bots.map((bot) => bot.id).filter((botId) => unavailable.has(botId));
     // Redaction reads the original snippet: flattening drops link addresses and code that can name a hidden assistant.

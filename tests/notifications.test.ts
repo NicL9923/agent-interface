@@ -1185,9 +1185,74 @@ it("skips a timed-out endpoint for remaining groups in the same pass while still
     .all() as { event_id: string; attempts: number; last_error: string }[];
   expect(rows).toEqual([
     { event_id: "e-1", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
-    { event_id: "e-2", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
-    { event_id: "e-3", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
+    { event_id: "e-2", attempts: 0, last_error: expect.stringMatching(/timed out/i) },
+    { event_id: "e-3", attempts: 0, last_error: expect.stringMatching(/timed out/i) },
   ]);
   await worker.stop();
   store.close();
+});
+
+it("isolates a failed capability check and backs off without holding later receipts or discovery", async () => {
+  const store = storeWithUsers();
+  for (const botId of ["broken", "healthy"])
+    store.submissions.intent({
+      requestId: botId,
+      botId,
+      senderId: "one",
+      text: "Hi",
+      attachments: [],
+    });
+  const checked: string[] = [];
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      capabilities: async (botId) => {
+        if (botId) checked.push(botId);
+        if (botId === "broken") throw new Error("Unavailable");
+        return capabilitiesFixture({
+          idempotency: { supported: true },
+          durableEvents: { supported: true },
+        });
+      },
+      lookupSubmission: async (requestId) => ({ requestId, status: "accepted", runId: "run" }),
+      discoverEvents: async () => ({ cursor: "moved", events: [] }),
+    }),
+    household(),
+  );
+  try {
+    await worker.tick();
+    await worker.tick();
+    expect(store.events.cursor()).toBe("moved");
+    expect(store.submissions.pending().map((x) => x.input.botId)).toEqual(["broken"]);
+    expect(checked).toEqual(["broken", "healthy"]);
+  } finally {
+    await worker.stop();
+    store.close();
+  }
+});
+
+it("lets a reminder arriving during a backlog overtake ordinary work", async () => {
+  const store = storeWithUsers();
+  store.notifications.subscribe("one", {
+    endpoint: "https://push.example.test/healthy",
+    keys: { p256dh: "key", auth: "auth" },
+  });
+  for (const id of ["first", "second", "third"]) queue(store, id, Date.now());
+  const calls: string[] = [];
+  const worker = new BackgroundWorker(store, offline, household(), async (_sub, payload) => {
+    calls.push(JSON.parse(payload).tag);
+    if (calls.length === 1) {
+      queue(store, "due", Date.now());
+      store.db.exec(
+        "UPDATE outbox SET payload=json_set(payload,'$.kind','reminder') WHERE id='due'",
+      );
+    }
+  });
+  try {
+    await worker.tick();
+    expect(calls).toEqual(["first", "due", "second", "third"]);
+  } finally {
+    await worker.stop();
+    store.close();
+  }
 });

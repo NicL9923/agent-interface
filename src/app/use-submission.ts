@@ -288,6 +288,7 @@ export function useSubmission({
       pending ||
       sending ||
       !draftReady ||
+      draft.awaitingRemote ||
       draft.otherDraft ||
       !botId ||
       draft.botId !== botId ||

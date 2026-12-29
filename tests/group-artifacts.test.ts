@@ -565,6 +565,7 @@ describe("native-routines group artifact delivery", () => {
     expect(deliveries[0]).toEqual({
       roomId: sharedRoom.id,
       input: {
+        messageId: expect.any(String),
         routineId: routine.id,
         routineName: "Weekly Chart",
         mayAct: false,
@@ -582,6 +583,7 @@ describe("native-routines group artifact delivery", () => {
     expect(deliveries[1]).toEqual({
       roomId: sharedRoom.id,
       input: {
+        messageId: expect.any(String),
         routineId: routine.id,
         routineName: "Weekly Chart",
         mayAct: false,
@@ -598,6 +600,7 @@ describe("native-routines group artifact delivery", () => {
     expect(deliveries[2]).toEqual({
       roomId: sharedRoom.id,
       input: {
+        messageId: expect.any(String),
         routineId: routine.id,
         routineName: "Weekly Chart",
         mayAct: false,
@@ -621,6 +624,7 @@ describe("native-routines group artifact delivery", () => {
     expect(deliveries[3]).toEqual({
       roomId: sharedRoom.id,
       input: {
+        messageId: expect.any(String),
         routineId: routine.id,
         routineName: "Weekly Chart",
         mayAct: false,

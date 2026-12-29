@@ -11,8 +11,20 @@ export const SEARCH_MIN_CHARS = 2;
  * Where a hit sorts and the newest row its search could see, which the next page continues from.
  * The server's own: never sent to a client.
  */
-export type SearchOrder = { rank: number; upTo?: number };
+export type SearchOrder = {
+  rank: number;
+  upTo?: number;
+  /** Last row eligible in this ranking window. Absent in the first window and legacy cursors. */
+  window?: number;
+};
 export type SearchCursor = SearchOrder & { time: string; seq: number };
+
+export interface RoutineSearchOptions {
+  userId: string;
+  upTo: number;
+  ownedBotIds: readonly string[];
+  before?: { time: string; bot: string; seq: number; key: string };
+}
 
 export interface SearchHit {
   order?: SearchOrder;

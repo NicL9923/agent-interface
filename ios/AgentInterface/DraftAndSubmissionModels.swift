@@ -22,6 +22,8 @@ struct Draft: Codable, Equatable {
   var sentSeq: Int? = nil
   /// A competing server edit, cached with this account's draft until the person chooses.
   var otherDraft: SavedDraft? = nil
+  /// A fresh note started without seeing the server copy. Reconcile it before saving or sending.
+  var awaitingRemote: Bool? = nil
 
   /// Whether this copy may be the one this device sent, untouched since. Drafts are compared by
   /// content on the server, so only the edit sequence can tell the sent copy from the same words
@@ -58,6 +60,20 @@ struct Draft: Codable, Equatable {
     -> (draft: Draft, push: Bool)
   {
     let server = server ?? SavedDraft()
+    var local = local
+    if local.awaitingRemote == true {
+      local.awaitingRemote = nil
+      if local.dirty == true, (!server.text.isEmpty || !server.attachments.isEmpty),
+        local.text != server.text || local.attachments != server.attachments {
+        local.baseRevision = server.revision ?? 0
+        local.baseHash = contentHash(server.text, server.attachments)
+        local.otherDraft = server
+        return (local, false)
+      }
+      // An empty remote draft may have a positive revision after a clear.
+      local.baseRevision = server.revision ?? 0
+      local.baseHash = contentHash(server.text, server.attachments)
+    }
     let base = local.baseRevision ?? 0
     let revision = server.revision ?? 0
     if !authoritative && revision < base { return (local, false) }

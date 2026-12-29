@@ -35,7 +35,7 @@ export function FindBar({
   botId: string;
   conversation: SavedConversation | null;
   scroll: RefObject<HTMLDivElement | null>;
-  openMessage: (messageId: string, mark?: boolean, needle?: string) => void;
+  openMessage: (messageId: string, mark?: boolean, needle?: string, occurrence?: number) => void;
   onClose: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -52,7 +52,7 @@ export function FindBar({
     partial?: boolean;
     failed?: boolean;
   } | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<FindMatch | null>(null);
   const needle = query.trim().toLocaleLowerCase();
   useEffect(() => {
     input.current?.focus();
@@ -152,31 +152,49 @@ export function FindBar({
       }),
     [local, remote, query, botId, conversation],
   );
-  const chosen = selected ? matches.findIndex((match) => match.messageId === selected) : -1;
+  const chosen = selected
+    ? matches.findIndex(
+        (match) =>
+          match.messageId === selected.messageId &&
+          (match.occurrence ?? 0) === (selected.occurrence ?? 0),
+      )
+    : -1;
   const index = chosen >= 0 ? chosen : matches.length - 1;
   const current = matches[index];
-  const currentId = current?.messageId;
-  if (currentId && chosen < 0) setSelected(currentId);
-  useEffect(() => {
-    if (current?.loaded && needle) openMessage(current.messageId, false, needle);
-  }, [current?.messageId, current?.loaded, needle, openMessage]);
+  if (current && chosen < 0) setSelected(current);
   useEffect(() => {
     const registry = highlights(),
       container = scroll.current;
-    if (!registry || !container || !needle) return;
-    const ranges = (id: string) => {
+    if (!container || !needle) return;
+    const ranges = new Map<string, AbstractRange[]>();
+    for (const match of local) {
+      if (ranges.has(match.messageId)) continue;
       const item = container.querySelector<HTMLElement>(
-        `article[data-message-id="${CSS.escape(id)}"]`,
+        `article[data-message-id="${CSS.escape(match.messageId)}"]`,
       );
-      return item ? matchStaticRanges(item, needle) : [];
-    };
-    registry.set("find-match", new Highlight(...local.flatMap((match) => ranges(match.messageId))));
-    if (current?.loaded) registry.set("find-current", new Highlight(...ranges(current.messageId)));
+      if (item) ranges.set(match.messageId, matchStaticRanges(item, needle));
+    }
+    const active = current?.loaded
+      ? ranges.get(current.messageId)?.[current.occurrence ?? 0]
+      : undefined;
+    const code = active?.startContainer.parentElement?.closest<HTMLElement>(".markdown-code-body");
+    if (code) code.dataset.findExpanded = "";
+    if (registry) {
+      const all = new Highlight();
+      for (const group of ranges.values()) for (const range of group) all.add(range);
+      registry.set("find-match", all);
+      if (active) registry.set("find-current", new Highlight(active));
+    }
     return () => {
-      registry.delete("find-match");
-      registry.delete("find-current");
+      if (code) delete code.dataset.findExpanded;
+      registry?.delete("find-match");
+      registry?.delete("find-current");
     };
   }, [local, needle, current, scroll]);
+  useEffect(() => {
+    if (current?.loaded && needle)
+      openMessage(current.messageId, false, needle, current.occurrence);
+  }, [current?.messageId, current?.loaded, current?.occurrence, needle, openMessage]);
   const [openedRemoteId, setOpenedRemoteId] = useState<string | null>(null);
   const go = (delta: number) => {
     if (!matches.length) return;
@@ -187,9 +205,9 @@ export function FindBar({
       return;
     }
     const next = matches[(index + delta + matches.length) % matches.length];
-    setSelected(next.messageId);
+    setSelected(next);
     setOpenedRemoteId(next.loaded ? null : next.messageId);
-    openMessage(next.messageId, true, needle);
+    openMessage(next.messageId, true, needle, next.occurrence);
   };
   const remoteForQuery = remote?.query === query.trim() ? remote : null;
   const searching =

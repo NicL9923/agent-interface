@@ -132,6 +132,7 @@ struct DiscoveryView: View {
   @State private var historyRequest: UUID?
   /// The saved reply a history page opened at, highlighted and scrolled to as on the web.
   @State private var savedMessage: String?
+  @State private var pendingSavedItem: String?
   @State private var scrollRequest: UUID?
   @FocusState private var searchFocused: Bool
   /// Numbers each search, so only the latest one's results are shown.
@@ -171,9 +172,20 @@ struct DiscoveryView: View {
         }
       }
   }
+  private func openSaved(_ item: SavedItem) {
+    returningTo = item.id
+    if let message = Self.liveMessage(item, bots: store.bootstrap?.bots ?? []) {
+      cancelHistory()
+      Task { await store.openConversation(botId: item.botId, atMessage: message) }
+    } else if let session = item.sessionId { Task { await history(item.botId, session, item.offset ?? 0, item.messageId, title: item.title) } }
+    else if let routineId = item.routineId { store.routineResult = RoutineResultDestination(botId: item.botId, routineId: routineId, resultId: item.resultId) }
+  }
   private func openSavedIfAsked() {
     guard store.savedRequest != nil else { return }
     store.savedRequest = nil
+    pendingSavedItem = store.savedItemRequest
+    store.savedItemRequest = nil
+    if tab == "saved" { Task { await load() } }
     tab = "saved"
     historyShown = false
   }
@@ -281,12 +293,7 @@ struct DiscoveryView: View {
           ForEach(saved) { item in
             HStack(spacing: 12) {
               Button {
-                returningTo = item.id
-                if let message = Self.liveMessage(item, bots: store.bootstrap?.bots ?? []) {
-                  cancelHistory()
-                  Task { await store.openConversation(botId: item.botId, atMessage: message) }
-                } else if let session = item.sessionId { Task { await history(item.botId, session, item.offset ?? 0, item.messageId, title: item.title) } }
-                else if let routineId = item.routineId { store.routineResult = RoutineResultDestination(botId: item.botId, routineId: routineId, resultId: item.resultId) }
+                openSaved(item)
               } label: {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(item.title).font(.headline).foregroundStyle(Color.primary)
@@ -347,6 +354,7 @@ struct DiscoveryView: View {
         #endif
       } }
       .onChange(of: tab) { _, _ in
+        if tab != "saved" { pendingSavedItem = nil }
         historyShown = false; cancelHistory(); returningTo = nil
         requests.queryChanged(); searching = false
         Task { await load() }
@@ -655,6 +663,12 @@ struct DiscoveryView: View {
         guard tab == "saved", request == loadId, store.publishableScope == startedScope,
           store.api === api, api.token == startedToken else { return }
         saved = items
+        if let id = pendingSavedItem {
+          pendingSavedItem = nil
+          // Resolve the pointer only against the current member's freshly fetched list.
+          if let item = items.first(where: { $0.id == id }) { openSaved(item) }
+          else { notice = "This item is no longer in Saved." }
+        }
         store.publishSavedSpotlight(saved, expectedScope: startedScope, expectedToken: startedToken)
         pinned = Set(saved.compactMap { item in item.kind == "session" ? item.sessionId.map { Bookmark(botId: item.botId, sessionId: $0, messageId: item.messageId) } : nil })
       }

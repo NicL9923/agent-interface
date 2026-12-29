@@ -476,8 +476,13 @@ struct RoutineEditor: View {
         dismiss()
       } catch {
         guard store.scope == startedScope, store.api === api else { return }
-        if let failure = error as? APIError, failure.code == "routine_request_deleted" || failure.code == "routine_request_conflict" {
-          createAttempt = nil
+        if let failure = error as? APIError {
+          if failure.code == "routine_request_deleted" || failure.code == "routine_request_conflict" {
+            createAttempt = nil
+          } else if failure.code == "routine_conflict" {
+            // Refresh the list behind the sheet. Keep this draft and its original revision.
+            onSaved()
+          }
         }
         self.error = error.localizedDescription
       }

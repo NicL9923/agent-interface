@@ -207,6 +207,7 @@ const apiRouteManifest = {
   "PUT /bots/:id/read-position": { fixture: "bot-read-position" },
   "PUT /bots/:id/presence": { fixture: "bot-presence" },
   "POST /bots/:id/uploads": { fixture: "bot-upload" },
+  "PUT /bots/:id/uploads": { fixture: "bot-upload-chunk" },
   "POST /push/subscriptions/status": { exempt: "web-only" },
   "POST /push/subscriptions": { exempt: "web-only" },
   "PUT /devices/activity": { fixture: "device-activity" },
@@ -1191,6 +1192,26 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       upload.payload,
       upload.headers,
     )) as FileRef;
+    const chunks = ["a".repeat(1024 * 1024), "end"];
+    const checksums = chunks
+      .map((body) => createHash("sha256").update(body).digest("hex"))
+      .join(",");
+    for (const [index, bytes] of chunks.entries()) {
+      const part = multipart("file", "large.txt", "text/plain", bytes);
+      await record(
+        index ? "bot-upload-complete" : "bot-upload-chunk",
+        "PUT",
+        "/api/bots/household/uploads",
+        part.payload,
+        {
+          ...part.headers,
+          "upload-id": "ce01db9b-0e44-4dcd-9af4-57e8abad0c93",
+          "upload-offset": String(index * 1024 * 1024),
+          "upload-length": String(1024 * 1024 + 3),
+          "upload-checksums": checksums,
+        },
+      );
+    }
     await record("connection-retry", "POST", "/api/connection/retry", {});
     await record("models", "GET", "/api/models?botId=household");
     await record("bot-inference", "GET", "/api/bots/household/inference");
@@ -1253,7 +1274,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       questions: [{ id: "beds", question: "Choose beds", options: ["North", "South"] }],
     });
 
-    await record("bootstrap", "GET", "/api/bootstrap?roster=lean");
+    await record("bootstrap", "GET", "/api/bootstrap?roster=lean&activity=1");
     await record("message-steer", "POST", "/api/bots/garden/steer", {
       requestId: ids.steer,
       text: "Also check the herbs",
@@ -1615,7 +1636,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       timezone: "America/Chicago",
       quietHours: { start: "22:00", end: "07:00" },
       missedPolicy: "skip",
-    })) as { id: string };
+    })) as Routine;
     const morningId = createdMorning.id;
     const gardenRoutineRes = await app.inject({
       method: "POST",
@@ -1638,6 +1659,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       scriptAuthorId: "local-one",
     });
     await record("routine-save", "PUT", `/api/routines/${morningId}`, {
+      revision: createdMorning.revision,
       botId: "household",
       name: "Morning brief",
       prompt: "Prepare a morning brief.",
@@ -1649,6 +1671,17 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       quietHours: { start: "22:00", end: "07:00" },
       missedPolicy: "skip",
       allowUnattendedActions: true,
+    });
+    const staleRoutine = await app.inject({
+      method: "PUT",
+      url: `/api/routines/${morningId}`,
+      headers: { authorization },
+      payload: createdMorning,
+    });
+    expect(staleRoutine.statusCode).toBe(409);
+    fixtures.set("routine-conflict", {
+      request: `PUT /api/routines/${morningId}`,
+      response: staleRoutine.json(),
     });
     await record("routines", "GET", "/api/routines");
     await record("routine-templates", "GET", "/api/routines/templates");

@@ -407,6 +407,7 @@ export const Composer = memo(function Composer({
       hasContent: Boolean(draft.text.trim() || draft.attachments.length),
       textTooLong: draft.text.length > MAX_MESSAGE_TEXT,
       conflict: draft.otherDraft,
+      awaitingRemote: draft.awaitingRemote,
       attachments: draft.attachments,
       // The transcript shows a message on its way, so the composer reads empty until the server answers.
       // The draft itself keeps the message until then, and is read-only so it stays the sent copy.
@@ -712,6 +713,7 @@ export const Composer = memo(function Composer({
   const livePanel = <TalkPanel talk={talk} name={selected.name} />;
   const canSendState =
     draftReady &&
+    !facts.awaitingRemote &&
     !voicePending &&
     pending === null &&
     !sending &&
@@ -808,6 +810,11 @@ export const Composer = memo(function Composer({
         }}
       >
         <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
+          {draftShown && facts.awaitingRemote && (
+            <div className="notice" role="status">
+              Draft on this device. We'll check for another copy before you can send.
+            </div>
+          )}
           {draftShown && facts.conflict && !handedOff && (
             <DraftChoice
               key={JSON.stringify([facts.userId, botId, facts.conflict.revision])}

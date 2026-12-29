@@ -227,6 +227,7 @@ export const Conversation = memo(function Conversation({
   const [visitAnchor, setVisitAnchor] = useState<{
     botId: string;
     captured: boolean;
+    jumped?: boolean;
     anchor: UnreadAnchor | null;
   }>({ botId, captured: false, anchor: null });
   if (visitAnchor.botId !== botId) {
@@ -262,6 +263,16 @@ export const Conversation = memo(function Conversation({
       ),
     [blocks, activeAnchor, today.at],
   );
+  const firstUnread = blocks[dividers.unreadIndex]?.messages[0]?.id;
+  const savedPlace = activeAnchor?.readMessageId;
+  const resume =
+    savedPlace &&
+    savedPlace !== canonical?.messages.at(-1)?.id &&
+    (history.earlier ||
+      blocks.some((block) => block.messages.some((message) => message.id === savedPlace)))
+      ? savedPlace
+      : undefined;
+  const catchUp = firstUnread ?? resume;
   // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));
@@ -914,6 +925,25 @@ export const Conversation = memo(function Conversation({
               <div className="transcript-end-space flex-none" ref={endSpace} aria-hidden="true" />
             </div>
             <QuoteSelection frame={frame} scroll={scroll} />
+            {selected &&
+              catchUp &&
+              !visitAnchor.jumped &&
+              !finding &&
+              history.atLatest &&
+              !history.atAttention && (
+                <button
+                  type="button"
+                  className="absolute bottom-3.5 left-1/2 z-[2] inline-flex min-h-11 -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-raised px-4 py-2 text-sm font-semibold text-ink shadow-sm hover:enabled:bg-accent-soft phone:bottom-[calc(14px+var(--composer-overlap,0px))]"
+                  aria-label={firstUnread ? "First unread" : "Resume reading"}
+                  onClick={() => {
+                    setVisitAnchor({ ...visitAnchor, jumped: true });
+                    history.openMessage(catchUp);
+                    scroll.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  {firstUnread ? "First unread" : "Resume reading"}
+                </button>
+              )}
             {selected && conversation && !history.atLatest && !history.atAttention && (
               <button
                 type="button"

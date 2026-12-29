@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,7 +11,86 @@ final class AttachmentUploads {
   /// Files from the last attempt to attach that could not be added, each with its reason.
   var notice: [String] = []
   /// An upload is in flight, from this queue or an Apple snapshot.
-  var uploading = false
+  var activeBotId: String?
+  var uploading: Bool { activeBotId != nil }
+  func blocksSend(to botId: String?) -> Bool {
+    guard let botId else { return false }
+    return activeBotId == botId || items.contains { $0.botId == botId }
+  }
+
+  /// Persist only the transfer identity and file metadata. An interrupted transfer always
+  /// requires Retry, including one which may have completed on the server.
+  private struct Entry: Codable {
+    var id: UUID
+    var botId: String
+    var name: String
+    var mime: String
+    var size: Int
+  }
+  @ObservationIgnored private var directory: URL?
+  private static func location(_ scope: String) -> URL {
+    let key = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("PendingUploads", isDirectory: true).appendingPathComponent(key, isDirectory: true)
+  }
+  static func clear(scope: String) { try? FileManager.default.removeItem(at: location(scope)) }
+
+  func open(scope: String?) {
+    let next = scope.map { Self.location($0) }
+    guard next != directory else { return }
+    reset()
+    directory = next
+    guard let next, let data = try? Data(contentsOf: next.appendingPathComponent("queue.json")),
+      let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+    for entry in entries {
+      let url = next.appendingPathComponent(entry.id.uuidString).appendingPathComponent("upload")
+      guard let resource = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+        resource.isRegularFile == true, resource.fileSize == entry.size else {
+        notice.append("\(entry.name) is no longer available on this device. Attach it again.")
+        continue
+      }
+      items.append(AttachmentUpload(id: entry.id, botId: entry.botId, url: url, name: entry.name,
+        mime: entry.mime, size: entry.size, status: .failed, error: "Interrupted upload. Retry when ready."))
+    }
+  }
+
+  private func preserve(_ upload: inout AttachmentUpload) throws {
+    guard var directory else { return }
+    let manager = FileManager.default
+    let folder = directory.appendingPathComponent(upload.id.uuidString, isDirectory: true)
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    do {
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try directory.setResourceValues(values)
+      let source = upload.url.deletingLastPathComponent()
+      let destination = folder.appendingPathComponent("upload")
+      try manager.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: upload.url.path)
+      try manager.moveItem(at: upload.url, to: destination)
+      upload.url = destination
+      try? manager.removeItem(at: source)
+    } catch {
+      try? manager.removeItem(at: folder)
+      throw error
+    }
+  }
+
+  private func saveQueue() {
+    guard let directory else { return }
+    let entries = items.filter { $0.url.deletingLastPathComponent().lastPathComponent == $0.id.uuidString }.map {
+      Entry(id: $0.id, botId: $0.botId, name: $0.name, mime: $0.mime, size: $0.size)
+    }
+    if entries.isEmpty {
+      try? FileManager.default.removeItem(at: directory)
+      return
+    }
+    do {
+      try JSONEncoder().encode(entries).write(to: directory.appendingPathComponent("queue.json"),
+        options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    } catch {
+      notice.append("These uploads may not survive closing the app. Keep it open until they finish.")
+    }
+  }
   @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
 
   /// A file copied into its own private folder, ready to upload.
@@ -81,13 +161,18 @@ final class AttachmentUploads {
     let room = max(0, store.attachmentSlots(id))
     let kept = Array(staging.staged.prefix(room))
     Self.discard(Array(staging.staged.dropFirst(room)))
-    for file in kept { items.append(AttachmentUpload(botId: id, url: file.url, name: file.name, mime: file.mime, size: file.size)) }
+    for file in kept {
+      var upload = AttachmentUpload(botId: id, url: file.url, name: file.name, mime: file.mime, size: file.size)
+      do { try preserve(&upload) }
+      catch { problems.append("\(file.name) can only upload while the app stays open.") }
+      items.append(upload)
+    }
     let over = staging.accepted - kept.count
     if over > 0 {
       problems.append("A message can carry up to \(UploadRules.maxAttachments) attachments, so \(over) of these \(over == 1 ? "wasn't" : "weren't") added.")
     }
     notice = problems
-    if !kept.isEmpty { await drain() }
+    if !kept.isEmpty { saveQueue(); await drain() }
   }
   nonisolated private static func discard(_ files: [Staged]) {
     for file in files { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
@@ -209,13 +294,21 @@ final class AttachmentUploads {
   /// Drops a file's entry and private copy without touching its upload, which may be the caller.
   private func forget(_ id: UUID) {
     guard let upload = items.first(where: { $0.id == id }) else { return }
-    try? FileManager.default.removeItem(at: upload.url.deletingLastPathComponent())
+    let folder = upload.url.deletingLastPathComponent()
+    if folder.lastPathComponent == id.uuidString || folder.lastPathComponent.hasPrefix("upload-") ||
+      folder.lastPathComponent.hasPrefix("image-") {
+      try? FileManager.default.removeItem(at: folder)
+    }
     items.removeAll { $0.id == id }
+    saveQueue()
   }
   /// Another account or a sign-out: nothing of the old one keeps uploading.
   func reset() {
-    uploading = false
+    activeBotId = nil
+    if let directory { try? FileManager.default.removeItem(at: directory) }
+    directory = nil
     for id in items.map(\.id) { remove(id) }
+    notice = []
   }
   func retry(_ uploadId: UUID) async {
     guard let index = items.firstIndex(where: { $0.id == uploadId }), items[index].status == .failed else { return }
@@ -229,9 +322,9 @@ final class AttachmentUploads {
   func drain() async {
     guard let store, !uploading, store.connected, store.api != nil, items.contains(where: { $0.status == .queued }) else { return }
     let currentGeneration = store.generation
-    uploading = true
-    defer { if currentGeneration == store.generation { uploading = false } }
+    defer { if currentGeneration == store.generation { activeBotId = nil } }
     while currentGeneration == store.generation, store.connected, let next = items.first(where: { $0.status == .queued }) {
+      activeBotId = next.botId
       let task = Task { await self.upload(next.id) }
       tasks[next.id] = task
       await task.value
@@ -247,7 +340,7 @@ final class AttachmentUploads {
     let currentGeneration = store.generation
     do {
       // Stream the multipart body from a temporary file so large uploads never sit whole in memory.
-      var file = try await api.upload(botId: upload.botId, name: upload.name, mime: upload.mime, fileURL: upload.url) { [weak self] sent in
+      var file = try await api.upload(botId: upload.botId, name: upload.name, mime: upload.mime, fileURL: upload.url, uploadId: upload.id) { [weak self] sent in
         guard let self, currentGeneration == self.store?.generation, let index = self.items.firstIndex(where: { $0.id == uploadId })
         else { return }
         self.items[index].record(sent: sent)

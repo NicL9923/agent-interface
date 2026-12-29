@@ -142,6 +142,9 @@ absent from held history (then refetch once).
 
 ### Bootstrap, roster, and household SSE (`/api/events`)
 
+- `GET /api/bootstrap?roster=lean&activity=1` includes `widgetActivity`, with active run IDs and
+  pending approval IDs by assistant, plus titles by approval ID. Refresh just those fields with
+  `GET /api/confirmations?activity=1`. Older hosts omit the field and use per-chat reads.
 - `GET /api/bootstrap` and `GET /api/bots` accept `?roster=lean` for home-list fields only
   (`id`, `name`, `description`, `model`, `modelName`, `provider`, `harness`, `capabilities`,
   `shared`, `ownerId`, `avatar`, `voice`, `sessionId`, `activity`, `lastMessage`, `unread`). Fetch
@@ -183,6 +186,9 @@ elsewhere). Private agent exchanges inside shared transcripts are redacted.
   preference references, notifications, submissions, and trials so reused IDs start clean.
 - Reuse the creation UUID `requestId` on identical `POST /api/routines` retries.
   Conflicting reuse returns `409 routine_request_conflict`, a deleted routine `409 routine_request_deleted`.
+- When editing a routine, send the `revision` you opened with on `PUT /api/routines/:id`.
+  A stale edit returns `409 routine_conflict`. Keep the draft and refresh the list for
+  reopening. Older clients can omit the revision. Run progress does not change it.
 - Routine delivery guards (`POST /api/routines`, `PUT /api/routines/:id`,
   `PATCH /api/routines/:id/state`, `POST /api/routines/:id/run`, `DELETE /api/routines/:id`,
   `POST /api/bots`, `PATCH /api/bots/:id`): personal assistants accept only their owner as recipient
@@ -264,6 +270,15 @@ sign-in.
   intervention after two consecutive failures (`failures`) or interruption (`interrupted`).
   Refresh on `?queue=1` event stream connection, notices and every two minutes, or every
   three seconds while disconnected.
+- **Attachments** accept one multipart file up to 20 MiB at `/api/bots/:id/uploads`. A whole
+  `POST` returns a `FileRef`. Send a stable UUID in `Upload-Id` to replay a retry for the same
+  member and assistant. For larger files, `PUT` consecutive 1 MiB chunks with that ID, byte
+  `Upload-Offset`, total `Upload-Length`, and `Upload-Checksums` containing the comma-separated
+  lowercase SHA-256 hex digests of all chunks in order. The final chunk can be shorter.
+  Retry from chunk zero and continue at the returned `offset`. The final response includes
+  `file`. Partial uploads expire after 30 minutes of inactivity or a server restart. Reusing
+  an ID with changed content or metadata returns 409. Only a 404 or 405 on the first chunk
+  permits fallback to a whole POST.
 - **Drafts (`SavedDraft` in `src/shared/types.ts`):** `GET /api/bots/:id/draft` and
   `PUT /api/bots/:id/draft` (`{ text, attachments, baseRevision? }`). Stale `baseRevision` returns
   `409 draft_conflict` with the current `draft`; identical content is idempotent. Sending with

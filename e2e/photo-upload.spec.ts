@@ -263,3 +263,40 @@ test("a HEIC refusal that lands after switching assistants waits in the draft it
   await expect(page.getByRole("list", { name: "Attachments" })).toHaveCount(0);
   expect(await uploadedFiles()).toEqual([]);
 });
+
+test.describe("interrupted attachments", () => {
+  test.use({ serviceWorkers: "block" });
+  test("a reload offers the original file for explicit retry", async ({
+    page,
+    allowConsoleError,
+  }) => {
+    await openAssistant(page);
+    allowConsoleError.push({ text: /status of 507/, url: /\/api\/bots\/ranch\/uploads$/ });
+    const path = "**/api/bots/ranch/uploads";
+    await page.route(path, (route) => route.fulfill({ status: 507, body: "" }), { times: 1 });
+    await picker(page).setInputFiles({
+      name: "notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("gate inspection"),
+    });
+    const retry = page.getByRole("button", { name: "Retry uploading notes.txt" });
+    await expect(retry).toBeVisible();
+    await page.reload();
+    await assistants(page)
+      .getByRole("button", { name: /Ranch Hand/ })
+      .click();
+    await expect(retry).toBeVisible();
+    expect(await uploadedFiles()).toEqual([]);
+    await retry.click();
+    await expect.poll(() => serverDraft(page)).toEqual(["notes.txt"]);
+    expect(
+      (await uploadedFiles()).map((file) => Buffer.from(file.base64, "base64").toString()),
+    ).toEqual(["gate inspection"]);
+    await page.reload();
+    await assistants(page)
+      .getByRole("button", { name: /Ranch Hand/ })
+      .click();
+    await expect(page.getByRole("button", { name: "Remove notes.txt" })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+});

@@ -12,7 +12,7 @@ import SwiftUI
   static let maxVoiceBytes = 8 * 1024 * 1024
   /// Preparing is the request and download, ready is audio that has not started or has finished and
   /// can play again, speaking is playing.
-  enum Phase: Equatable { case preparing, ready, speaking }
+  enum Phase: Equatable { case preparing, ready, speaking, paused }
   struct Current: Equatable { var id: String; var phase: Phase }
   struct Failure: Equatable { var id: String; var text: String }
   private(set) var current: Current?
@@ -35,12 +35,46 @@ import SwiftUI
   /// True only when an audio interruption paused playback, so `.shouldResume` does not override a manual pause.
   @ObservationIgnored private var pausedByInterruption = false
 
-  /// Starts speaking the reply, plays prepared audio again, or stops this reply. Another reply's
-  /// playback stops first.
+  static let speeds: [Float] = [0.75, 1, 1.25, 1.5, 2]
+  private(set) var speed: Float = 1
+  var duration: TimeInterval { player?.duration ?? 0 }
+  private(set) var pausedPosition: TimeInterval = 0
+  var position: TimeInterval { current?.phase == .paused ? pausedPosition : player?.currentTime ?? 0 }
+  func actionTitle(for id: String) -> String {
+    switch current?.id == id ? current?.phase : nil {
+    case .preparing?: "Cancel spoken reply"
+    case .speaking?: "Pause speaking"
+    case .paused?: "Resume speaking"
+    case .ready?: "Play audio"
+    case nil: "Listen to reply"
+    }
+  }
+  func seek(to seconds: TimeInterval) {
+    guard let player, seconds.isFinite, current?.phase == .paused || current?.phase == .speaking else { return }
+    player.currentTime = min(max(0, seconds), max(0, player.duration - 0.01))
+    pausedPosition = player.currentTime
+    refreshPlayback()
+  }
+  func setSpeed(_ value: Float) {
+    guard Self.speeds.contains(value), let player else { return }
+    speed = value
+    player.rate = value
+    refreshPlayback()
+  }
+  private func refreshPlayback() {
+    guard let player else { return }
+    let info = MPNowPlayingInfoCenter.default()
+    info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] = current?.phase == .speaking ? speed : 0
+    info.nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
+  }
   func toggle(_ reply: Message) {
     guard MicrophoneOwnership.shared.owner == nil else { return }
     if let current, current.id == reply.id {
-      if current.phase == .ready { play(reply.id, fromStart: true) } else { cancel() }
+      switch current.phase {
+      case .ready, .paused: play(reply.id, fromStart: current.phase == .ready)
+      case .speaking: pause()
+      case .preparing: cancel()
+      }
       return
     }
     speak(reply)
@@ -97,6 +131,7 @@ import SwiftUI
           failure = Failure(id: reply.id, text: "This device could not play the spoken reply.")
           return
         }
+        value.enableRate = true
         value.delegate = self
         player = value
         play(reply.id, fromStart: true)
@@ -120,6 +155,7 @@ import SwiftUI
     try? session.setActive(true)
     sessionActive = true
     if fromStart { player.currentTime = 0 }
+    player.rate = speed
     if player.play() {
       current = Current(id: id, phase: .speaking)
       showNowPlaying(player)
@@ -155,12 +191,13 @@ import SwiftUI
     deactivateSession()
     hideNowPlaying()
   }
-  /// Pauses where it is, as the Lock Screen's pause does. Play audio in the chat starts over.
+  /// The chat and Lock Screen resume this exact player and position.
   private func pause() {
     pausedByInterruption = false
     guard let player, let current, current.phase == .speaking else { return }
     player.pause()
-    self.current = Current(id: current.id, phase: .ready)
+    pausedPosition = player.currentTime
+    self.current = Current(id: current.id, phase: .paused)
     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
     MPNowPlayingInfoCenter.default().playbackState = .paused
@@ -177,7 +214,7 @@ import SwiftUI
       let resume = pausedByInterruption
       pausedByInterruption = false
       let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-      if resume, options.contains(.shouldResume), let id = current?.id, current?.phase == .ready {
+      if resume, options.contains(.shouldResume), let id = current?.id, current?.phase == .paused {
         play(id, fromStart: false)
       }
     @unknown default:
@@ -195,7 +232,7 @@ import SwiftUI
       MPMediaItemPropertyArtist: "WildBots",
       MPMediaItemPropertyPlaybackDuration: player.duration,
       MPNowPlayingInfoPropertyElapsedPlaybackTime: player.currentTime,
-      MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+      MPNowPlayingInfoPropertyPlaybackRate: speed,
       MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
     ]
     MPNowPlayingInfoCenter.default().playbackState = .playing
@@ -203,10 +240,11 @@ import SwiftUI
     let center = MPRemoteCommandCenter.shared()
     // iOS does not promise which thread calls these, so each hops to the main actor. A command that
     // arrives after the audio was released finds no player and does nothing.
+    let run = generation
     func handle(_ command: MPRemoteCommand, _ action: @escaping @MainActor @Sendable (SpeechController) -> Void) {
       let target = command.addTarget { @Sendable [weak self] _ in
         Task { @MainActor in
-          guard let self, self.player != nil else { return }
+          guard let self, self.generation == run, self.player != nil else { return }
           action(self)
         }
         return .success
@@ -214,6 +252,23 @@ import SwiftUI
       command.isEnabled = true
       remoteTargets.append((command, target))
     }
+    let seek = center.changePlaybackPositionCommand
+    let seekTarget = seek.addTarget { @Sendable [weak self] event in
+      guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
+      Task { @MainActor in if let self, self.generation == run { self.seek(to: seconds) } }
+      return .success
+    }
+    seek.isEnabled = true
+    remoteTargets.append((seek, seekTarget))
+    let rate = center.changePlaybackRateCommand
+    rate.supportedPlaybackRates = Self.speeds.map { NSNumber(value: $0) }
+    let rateTarget = rate.addTarget { @Sendable [weak self] event in
+      guard let value = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate else { return .commandFailed }
+      Task { @MainActor in if let self, self.generation == run { self.setSpeed(value) } }
+      return .success
+    }
+    rate.isEnabled = true
+    remoteTargets.append((rate, rateTarget))
     handle(center.pauseCommand) { $0.pause() }
     handle(center.playCommand) { speech in speech.current.map { speech.play($0.id, fromStart: false) } }
     handle(center.togglePlayPauseCommand) { speech in
@@ -300,6 +355,10 @@ struct MessageMetaRow: View {
       }.foregroundStyle(Palette.messageMetadata).font(.caption2).frame(minHeight: actions ? 44 : 20)
         .sensoryFeedback(.selection, trigger: copied) { _, now in now }
         .sensoryFeedback(.selection, trigger: bookmarkTaps)
+      if let speech, let current = speech.current, current.id == message.id,
+        current.phase == .speaking || current.phase == .paused {
+        SpokenReplyControls(speech: speech)
+      }
       if let speech, let failure = speech.failure, failure.id == message.id {
         Text(failure.text).font(.caption).foregroundStyle(Palette.danger)
           .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading).accessibilityIdentifier("speechError")
@@ -363,16 +422,11 @@ struct MessageMetaRow: View {
   }
   private func listen(_ speech: SpeechController) -> some View {
     let phase = speech.current?.id == message.id ? speech.current?.phase : nil
-    let label = switch phase {
-    case .preparing?: "Preparing spoken reply"
-    case .speaking?: "Stop speaking"
-    case .ready?: "Play audio"
-    case nil: "Listen to reply"
-    }
+    let label = speech.actionTitle(for: message.id)
     return Button { speech.toggle(message) } label: {
       Group {
         if phase == .preparing { ProgressView().controlSize(.small) }
-        else { Image(systemName: phase == .speaking ? "stop.fill" : "speaker.wave.2").font(glyph) }
+        else { Image(systemName: phase == .speaking ? "pause.fill" : phase == .paused ? "play.fill" : "speaker.wave.2").font(glyph) }
       }.frame(width: 44, height: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier("listenToReply")
       // Preparing can be cancelled too, so the button never dead-ends while audio loads.
@@ -391,5 +445,31 @@ struct MessageMetaRow: View {
       try? await Task.sleep(for: .seconds(2))
       copied = false
     }
+  }
+}
+
+private struct SpokenReplyControls: View {
+  var speech: SpeechController
+  var body: some View {
+    HStack(spacing: 12) {
+      TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+        Slider(value: Binding(get: { speech.position }, set: { speech.seek(to: $0) }),
+          in: 0...max(speech.duration, 0.01))
+          .accessibilityLabel("Playback position")
+          .accessibilityValue("\(Int(speech.position)) of \(Int(speech.duration)) seconds")
+      }
+      Menu {
+        Picker("Playback speed", selection: Binding(get: { speech.speed }, set: { speech.setSpeed($0) })) {
+          ForEach(SpeechController.speeds, id: \.self) { rate in
+            Text(rate.formatted() + "×").tag(rate)
+          }
+        }
+      } label: {
+        Text(speech.speed.formatted() + "×").monospacedDigit().frame(minWidth: 44, minHeight: 44)
+      }.accessibilityLabel("Playback speed").accessibilityValue(speech.speed.formatted() + "×")
+      Button(action: speech.cancel) {
+        Image(systemName: "stop.fill").frame(width: 44, height: 44)
+      }.accessibilityLabel("Stop speaking")
+    }.font(.subheadline).foregroundStyle(Palette.messageMetadata)
   }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import Foundation
 import UniformTypeIdentifiers
@@ -6,6 +7,7 @@ import UniformTypeIdentifiers
 enum UploadRules {
   static let mimeTypes = ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain"]
   static let maxBytes = ShareImage.maxUploadBytes
+  static let chunkBytes = 1024 * 1024
   static let maxAttachments = 10
   static let kinds = "PNG, JPEG, WebP or GIF images, PDFs, or plain text"
   /// Common text formats the picker offers, sent as plain text.
@@ -62,6 +64,55 @@ enum UploadRules {
     if mime.hasPrefix("image/") { return "Image" }
     guard name.contains("."), let ext = name.split(separator: ".").last else { return "Text" }
     return String(ext.uppercased().prefix(4))
+  }
+}
+
+struct UploadReceipt: Decodable, Sendable {
+  let offset: Int
+  let file: FileRef?
+}
+
+enum UploadSource: Sendable {
+  case file(URL)
+  case bytes(Data)
+
+  nonisolated func size() throws -> Int {
+    switch self {
+    case .file(let url):
+      guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw CocoaError(.fileReadUnknown) }
+      return size
+    case .bytes(let data): return data.count
+    }
+  }
+
+  nonisolated func read(_ range: Range<Int>) throws -> Data {
+    switch self {
+    case .bytes(let data):
+      return data.subdata(in: (data.startIndex + range.lowerBound)..<(data.startIndex + range.upperBound))
+    case .file(let url):
+      let reader = try FileHandle(forReadingFrom: url)
+      defer { try? reader.close() }
+      try reader.seek(toOffset: UInt64(range.lowerBound))
+      var bytes = Data()
+      while bytes.count < range.count {
+        try Task.checkCancellation()
+        guard let part = try reader.read(upToCount: range.count - bytes.count), !part.isEmpty else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        bytes.append(part)
+      }
+      return bytes
+    }
+  }
+
+  @concurrent nonisolated func checksums(size: Int) async throws -> String {
+    var checksums: [String] = []
+    for start in stride(from: 0, to: size, by: UploadRules.chunkBytes) {
+      try Task.checkCancellation()
+      let bytes = try read(start..<min(start + UploadRules.chunkBytes, size))
+      checksums.append(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+    }
+    return checksums.joined(separator: ",")
   }
 }
 

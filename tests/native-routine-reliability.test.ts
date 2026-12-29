@@ -6,8 +6,10 @@ import {
   createNativeRoutinesService,
   type NativeRoutinesServiceOptions,
 } from "../src/server/harness/native-routines.js";
+import { GroupCoordinator } from "../src/server/group-coordinator.js";
 import { quietLog } from "../src/server/logging.js";
 import { Store } from "../src/server/store.js";
+import { InvalidInput } from "../src/shared/errors.js";
 import { eventHeadline } from "../src/shared/event-copy.js";
 import type { RuntimeEvent } from "../src/shared/types.js";
 
@@ -339,4 +341,162 @@ it("does not run a routine's script when the monthly limit stops the reply that 
   );
   await running.stop();
   expect(existsSync(join(directory, "ran"))).toBe(false);
+});
+
+it("retries only failed rooms after restart and never repeats a committed mention or discussion", async () => {
+  const attempts: string[] = [];
+  const turns: string[] = [];
+  const { store, room, service, events } = setup({
+    runOneShotPrompt: async () => "@helper any updates?",
+    deliverToGroup: (id, input) => {
+      attempts.push(id);
+      if (id === "offline" && attempts.length === 1) throw new Error("busy");
+      coordinator.deliverRoutineMessage(id, input);
+      if (id === "uncertain" && attempts.length === 2) throw new Error("lost receipt");
+    },
+  });
+  const coordinator = new GroupCoordinator({
+    repository: store.nativeGroups,
+    executeTurn: async (turn) => {
+      turns.push(turn.room.id);
+      return { text: "All good." };
+    },
+  });
+  const ids = ["offline", "uncertain", "healthy"];
+  for (const id of ids) room(id, id);
+  const original = service();
+  const routine = await original.saveRoutine({ ...reminder, roomIds: ids });
+  const run = await original.runNow(routine.id);
+  await original.stop();
+  expect(attempts).toEqual(ids);
+  vi.setSystemTime(Date.now() + 2 * minute);
+  const restarted = service();
+  restarted.start();
+  await vi.waitFor(() => expect(turns.sort()).toEqual([...ids].sort()));
+  expect(store.nativeRoutines.roomFailures(run!.id)).toEqual([]);
+  expect(attempts.filter((id) => id === "healthy")).toHaveLength(1);
+  for (const id of ids)
+    expect(
+      store.nativeGroups.listMessages(id).filter((row) => row.senderKind === "system"),
+    ).toHaveLength(1);
+  expect(events()).toHaveLength(1);
+  expect(store.nativeRoutines.listRuns(routine.id)).toHaveLength(1);
+});
+
+it.each(["removed", "archived", "private", "expired"])(
+  "does not replay an unsafe delivery when a destination is %s",
+  async (change) => {
+    const attempts: string[] = [];
+    const { store, room, service } = setup({
+      deliverToGroup: (id) => {
+        attempts.push(id);
+        throw new Error("busy");
+      },
+    });
+    room("crew", "Crew");
+    const original = service();
+    const routine = await original.saveRoutine({
+      ...reminder,
+      schedule: "0 7 * * *",
+      roomIds: ["crew"],
+    });
+    const run = await original.runNow(routine.id);
+    await original.stop();
+    if (change === "removed") await service().saveRoutine({ ...routine, roomIds: [] }, routine.id);
+    if (change === "archived") store.nativeGroups.archiveRoom("crew", Date.now());
+    if (change === "private") {
+      store.managedBots.upsertManagedBot({
+        ...store.managedBots.getManagedBot("helper")!,
+        id: "sage",
+        name: "Sage",
+      });
+      store.nativeGroups.updateRoom("crew", {
+        leadBotId: "helper",
+        memberBotIds: ["helper", "sage"],
+      });
+      store.presentations.savePresentation("scout", { shared: false, ownerId: "one" });
+    }
+    vi.setSystemTime(Date.now() + (change === "expired" ? 24 * 60 * minute + 1 : 2 * minute));
+    service().start();
+    expect(attempts).toEqual(["crew"]);
+    expect(store.nativeRoutines.dueRoomPosts(Date.now() + 60 * minute)).toEqual([]);
+    expect(store.nativeRoutines.roomFailures(run!.id)).toHaveLength(1);
+  },
+);
+
+it("backs off retries, drops permanent failures and retains diagnostics after exhaustion", async () => {
+  const attempts: string[] = [];
+  const { store, room, service } = setup({
+    deliverToGroup: (id) => {
+      attempts.push(id);
+      if (id === "invalid") throw new InvalidInput("Room members changed.");
+      throw new Error("busy");
+    },
+  });
+  room("invalid", "Invalid");
+  room("offline", "Offline");
+  const original = service();
+  const routine = await original.saveRoutine({ ...reminder, roomIds: ["invalid", "offline"] });
+  const run = await original.runNow(routine.id);
+  await original.stop();
+  const poll = async (ms: number) => {
+    vi.setSystemTime(Date.now() + ms);
+    const scheduler = service();
+    scheduler.start();
+    await scheduler.stop();
+  };
+  await poll(29_999);
+  expect(attempts).toEqual(["invalid", "offline"]);
+  await poll(1);
+  expect(attempts).toEqual(["invalid", "offline", "offline"]);
+  await poll(59_999);
+  expect(attempts).toHaveLength(3);
+  await poll(1);
+  for (const delay of [2, 4, 8, 16, 32]) await poll(delay * minute);
+  expect(attempts.filter((id) => id === "offline")).toHaveLength(7);
+  expect(store.nativeRoutines.roomFailures(run!.id).map((room) => room.id)).toEqual([
+    "invalid",
+    "offline",
+  ]);
+  expect(store.nativeRoutines.dueRoomPosts(Date.now())).toEqual([]);
+});
+
+it("retries with the original files and text, and respects a revoked allowance", async () => {
+  const file = { id: "chart", name: "chart.png", mime: "image/png" };
+  const posts: Parameters<NativeRoutinesServiceOptions["deliverToGroup"]>[1][] = [];
+  const { service, room } = setup({
+    runOneShotPrompt: async (...args) => {
+      args[7]?.([file]);
+      return "original";
+    },
+    deliverToGroup: (_, post) => {
+      posts.push(post);
+      if (posts.length === 1) throw new Error("busy");
+    },
+  });
+  room("crew", "Crew");
+  const original = service();
+  const routine = await original.saveRoutine({
+    ...reminder,
+    schedule: "0 7 * * *",
+    roomIds: ["crew"],
+    allowUnattendedActions: true,
+  });
+  await original.runNow(routine.id);
+  await original.stop();
+  const restarted = service();
+  await restarted.saveRoutine(
+    { ...routine, name: "Changed", allowUnattendedActions: false },
+    routine.id,
+  );
+  vi.setSystemTime(Date.now() + minute);
+  restarted.start();
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({
+    files: [file],
+    mayAct: true,
+    text: "original",
+    routineName: reminder.name,
+  });
+  expect(posts[1]).toEqual({ ...posts[0], mayAct: false });
 });

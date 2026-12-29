@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BotSettings } from "../src/BotSettings";
-import { api, write } from "../src/client-api";
+import { api, ApiError, write } from "../src/client-api";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap, Bot } from "../src/shared/types";
 import { bot, bootstrap, createBotSettingsHarness } from "./helpers/bot-settings-harness";
@@ -704,6 +704,34 @@ describe("routines in Automation", () => {
     expect(editor.querySelector<HTMLInputElement>(".routine-schedule")!.value).toBe(schedule);
   });
 
+  it("keeps the draft on a stale save and refreshes the version available to reopen", async () => {
+    await h.open();
+    h.serve("/routines", [{ ...morning, revision: 4 }]);
+    await click("Automation");
+    const card = () => h.container.querySelector(".routine-card")!;
+    await click("Edit", card());
+    const editor = h.container.querySelector(".routine-manager > form")!;
+    const instructions = () => editor.querySelector<HTMLTextAreaElement>("textarea")!;
+    await typeInto(instructions(), "My unsaved edit");
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor);
+    h.serve("/routines", [{ ...morning, revision: 5, prompt: "Newer version" }]);
+    vi.mocked(write).mockRejectedValueOnce(
+      new ApiError("Reopen the routine.", 409, "routine_conflict"),
+    );
+    await click("Save routine", editor);
+    expect(write).toHaveBeenLastCalledWith(
+      "/routines/r1",
+      expect.objectContaining({ revision: 4 }),
+      "PUT",
+    );
+    expect(instructions().value).toBe("My unsaved edit");
+    expect(h.container.textContent).toContain("Reopen the routine.");
+    await click("Edit", card());
+    await click("Discard edits");
+    expect(instructions().value).toBe("Newer version");
+  });
+
   it("returns focus to the edited routine after saving the previewed schedule", async () => {
     await h.open();
     h.serve("/routines", [morning]);
@@ -1042,8 +1070,15 @@ describe("routines in Automation", () => {
       editor().querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent!;
     await click(submitLabel, editor());
     await typeInto(instructions(), "Newer draft typed while saving");
-    await act(async () => resolveSave({ ...morning, prompt: "Saved earlier" }));
+    await act(async () => resolveSave({ ...morning, revision: 6, prompt: "Saved earlier" }));
     expect(instructions().value).toBe("Newer draft typed while saving");
     expect(h.container.textContent).toContain("newer edits are still unsaved");
+    h.serveWrite("PUT /routines/r1", { ...morning, revision: 7 });
+    await click(submitLabel, editor());
+    expect(write).toHaveBeenLastCalledWith(
+      "/routines/r1",
+      expect.objectContaining({ revision: 6, prompt: "Newer draft typed while saving" }),
+      "PUT",
+    );
   });
 });

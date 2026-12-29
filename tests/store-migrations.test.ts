@@ -398,6 +398,14 @@ describe("rollback to the previous release", () => {
         expect(added.tableName).toBe("transcript_messages");
         continue;
       }
+      if (added.type === "trigger" && /^routine_search_(insert|update|delete)$/.test(added.name)) {
+        expect(added.tableName).toBe("native_routine_runs");
+        continue;
+      }
+      if (added.type === "table" && added.name === "routine_search") {
+        expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE routine_search USING fts5\(/);
+        continue;
+      }
       if (added.type === "table" && added.name === "transcript_search") {
         expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE transcript_search USING fts5\(/);
         continue;

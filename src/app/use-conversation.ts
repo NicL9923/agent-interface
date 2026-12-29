@@ -722,7 +722,13 @@ export function useConversation(
   // Brings the opened message into view, a little below the top, and marks it briefly. The message
   // rail asks for a send's gap instead, and a glide when the trip is short.
   const showFound = useCallback(
-    (item: HTMLElement, mark = true, needle?: string, spot?: { gap: number; glide: boolean }) => {
+    (
+      item: HTMLElement,
+      mark = true,
+      needle?: string,
+      spot?: { gap: number; glide: boolean },
+      occurrence = 0,
+    ) => {
       const element = scroll.current!;
       renderTurns(element);
       // Search and saved links can point inside a collapsed run of bot messages.
@@ -733,8 +739,15 @@ export function useConversation(
       ) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
       }
-      const range = needle ? matchRanges(item, needle)[0] : undefined;
-      const top = range?.getBoundingClientRect?.().top ?? item.getBoundingClientRect().top;
+      const range = needle ? matchRanges(item, needle)[occurrence] : undefined;
+      const rect = range?.getBoundingClientRect?.();
+      const pre = range?.startContainer.parentElement?.closest("pre");
+      if (rect && pre) {
+        const bounds = pre.getBoundingClientRect();
+        if (rect.left < bounds.left || rect.right > bounds.right)
+          pre.scrollLeft += rect.left - bounds.left - 12;
+      }
+      const top = rect?.top ?? item.getBoundingClientRect().top;
       const shift =
         top -
         element.getBoundingClientRect().top -
@@ -1010,12 +1023,12 @@ export function useConversation(
   }, []);
   /** Shows a message of this conversation, loading the history window from it when it is not loaded. */
   const openMessage = useCallback(
-    (messageId: string, mark = true, needle?: string) => {
+    (messageId: string, mark = true, needle?: string, occurrence = 0) => {
       setAtAttention(null);
       const element = scroll.current;
       const item = element ? messageElement(element, messageId) : undefined;
       if (item) {
-        showFound(item, mark, needle);
+        showFound(item, mark, needle, undefined, occurrence);
         setAtLatest(distanceToEnd(element!) < LATEST_DISTANCE);
       } else requestStart.current(messageId);
     },

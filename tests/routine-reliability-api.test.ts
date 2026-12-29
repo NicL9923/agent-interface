@@ -369,3 +369,66 @@ it("SRV-07: preserves interval deadline on metadata edits and recomputes on re-e
   expect(reenabled.statusCode).toBe(200);
   expect(store.nativeRoutines.get(id)!.nextRunAt).toBe(Date.now() + 1_800_000);
 });
+
+it("rejects a stale editor atomically but permits runs and older clients between edits", async () => {
+  const { app, routinesService, one, two, store } = await setup();
+  const payload = {
+    botId: "scout",
+    name: "Check",
+    prompt: "Check status",
+    schedule: "0 7 * * *",
+    enabled: true,
+    recipientIds: ["local-one"],
+  };
+  const created = await app.inject({ method: "POST", url: "/api/routines", headers: one, payload });
+  const { id, revision } = created.json();
+  expect(revision).toBe(1);
+  const url = "/api/routines/" + id;
+  await routinesService.runNow(id);
+  const edits = await Promise.all(
+    [one, two].map((headers, index) =>
+      app.inject({
+        method: "PUT",
+        url,
+        headers,
+        payload: {
+          ...payload,
+          revision,
+          name: "Check " + index,
+          recipientIds: [index ? "local-two" : "local-one"],
+        },
+      }),
+    ),
+  );
+  expect(edits.map((result) => result.statusCode).sort((a, b) => a - b)).toEqual([200, 409]);
+  expect(edits.find((result) => result.statusCode === 409)?.json().code).toBe("routine_conflict");
+  const saved = edits.find((result) => result.statusCode === 200)!.json();
+  expect(saved.revision).toBe(2);
+  expect(store.routines.getRoutineRecipients("scout", id)).toEqual(saved.recipientIds);
+  const legacy = await app.inject({ method: "PUT", url, headers: one, payload });
+  expect(legacy.json().revision).toBe(3);
+  const pause = await app.inject({
+    method: "PATCH",
+    url: url + "/state",
+    headers: one,
+    payload: { enabled: false },
+  });
+  expect(pause.statusCode).toBe(200);
+  const stale = await app.inject({
+    method: "PUT",
+    url,
+    headers: two,
+    payload: { ...payload, revision: 3 },
+  });
+  expect(stale.json().code).toBe("routine_conflict");
+  expect(store.nativeRoutines.get(id)?.enabled).toBe(false);
+  for (const bad of [0, -1, 1.5, null, "4"]) {
+    const result = await app.inject({
+      method: "PUT",
+      url,
+      headers: one,
+      payload: { ...payload, revision: bad },
+    });
+    expect(result.statusCode).toBe(400);
+  }
+});

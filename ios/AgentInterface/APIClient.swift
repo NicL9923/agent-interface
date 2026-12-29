@@ -778,134 +778,132 @@ struct RequestLimits: Sendable {
     }
   }
 
-  /// Uploads one staged file by streaming its multipart body from a temporary file next to
-  /// `fileURL`, deleting the temporary file on completion, failure, or cancellation.
   func upload(
-    botId: String, name: String, mime: String, fileURL: URL,
+    botId: String, name: String, mime: String, fileURL: URL, uploadId: UUID? = nil,
     progress: (@MainActor @Sendable (Double) -> Void)? = nil
   ) async throws -> FileRef {
     try await live {
-      try await sendUploadFile(botId: botId, name: name, mime: mime, fileURL: fileURL, progress: progress)
+      try await sendUpload(botId: botId, name: name, mime: mime, source: .file(fileURL), uploadId: uploadId, progress: progress)
     }
   }
 
-  private func sendUploadFile(
-    botId: String, name: String, mime: String, fileURL: URL,
+  func upload(
+    botId: String, name: String, mime: String, data: Data, uploadId: UUID? = nil,
+    progress: (@MainActor @Sendable (Double) -> Void)? = nil
+  ) async throws -> FileRef {
+    try await live {
+      try await sendUpload(botId: botId, name: name, mime: mime, source: .bytes(data), uploadId: uploadId, progress: progress)
+    }
+  }
+
+  private func sendUpload(
+    botId: String, name: String, mime: String, source: UploadSource, uploadId: UUID?,
     progress: (@MainActor @Sendable (Double) -> Void)?
   ) async throws -> FileRef {
     guard UploadRules.mimeTypes.contains(mime) else {
       throw APIError(message: "Use \(UploadRules.kinds).", status: 415)
     }
-    if let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > UploadRules.maxBytes {
-      throw APIError(
-        message: "\(name) is larger than \(UploadRules.formatBytes(UploadRules.maxBytes)).",
-        status: 413)
+    let size = try source.size()
+    guard size <= UploadRules.maxBytes else {
+      throw APIError(message: "\(name) is larger than \(UploadRules.formatBytes(UploadRules.maxBytes)).", status: 413)
     }
-    let boundary = "AgentInterface-\(UUID().uuidString)"
-    let bodyURL = try await Task.detached(priority: .userInitiated) {
-      try Self.writeMultipartBody(from: fileURL, boundary: boundary, name: name, mime: mime)
-    }.value
-    defer { try? FileManager.default.removeItem(at: bodyURL) }
-    try Task.checkCancellation()
     let path = "/api/bots/\(Self.component(botId))/uploads"
-    return try await performFileUpload(path: path, bodyURL: bodyURL, boundary: boundary, progress: progress)
-  }
-
-  private func performFileUpload(
-    path: String, bodyURL: URL, boundary: String,
-    progress: (@MainActor @Sendable (Double) -> Void)?
-  ) async throws -> FileRef {
-    let route = token != nil ? activeRoute : nil
     let sentToken = token
-    let pinning = route.map { DirectTaskDelegate(pin: $0.certificateSha256, report: progress) }
-    let taskDelegate: (any URLSessionTaskDelegate)?
-    if let pinning { taskDelegate = pinning } else { taskDelegate = progress.map { UploadProgressDelegate(report: $0) } }
-    var request = try self.request(
-      path: path, method: "POST", contentType: "multipart/form-data; boundary=\(boundary)", authenticated: true, route: route)
-    #if DEBUG
-      if request.url?.host?.hasSuffix(".native-fixture.invalid") == true,
-        let body = try? Data(contentsOf: bodyURL),
-        let mutable = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest
-      {
-        URLProtocol.setProperty(body, forKey: "fixtureUploadBody", in: mutable)
-        request = mutable as URLRequest
+    var headers: [String: String] = [:]
+    if let uploadId { headers["Upload-Id"] = uploadId.uuidString.lowercased() }
+    if uploadId != nil, size > UploadRules.chunkBytes {
+      var chunkHeaders = headers
+      chunkHeaders["Upload-Length"] = String(size)
+      chunkHeaders["Upload-Checksums"] = try await source.checksums(size: size)
+      var offset = 0
+      while true {
+        let start = offset, end = min(start + UploadRules.chunkBytes, size)
+        chunkHeaders["Upload-Offset"] = String(start)
+        let bytes = try await Self.offMain { try source.read(start..<end) }
+        let body = Self.multipartData(bytes, name: name, mime: mime)
+        try Task.checkCancellation()
+        guard token == sentToken else { throw CancellationError() }
+        let result: Data
+        do {
+          result = try await performUpload(path: path, method: "PUT", body: .bytes(body.data),
+            boundary: body.boundary, headers: chunkHeaders) { sent in
+              progress?((Double(start) + Double(end - start) * sent) / Double(size))
+            }
+        } catch let error as APIError where start == 0 && [404, 405].contains(error.status) {
+          // Older servers accept a whole multipart POST only.
+          break
+        }
+        let receipt: UploadReceipt = try await Self.decoded(result, from: path)
+        if receipt.offset == size, let file = receipt.file, !file.id.isEmpty { return file }
+        guard receipt.file == nil, receipt.offset >= end, receipt.offset < size,
+          receipt.offset.isMultiple(of: UploadRules.chunkBytes)
+        else { throw APIError(message: "The server returned an invalid upload offset.", status: 502) }
+        offset = receipt.offset
+        progress?(Double(offset) / Double(size))
       }
-    #endif
-    let (result, response): (Data, URLResponse)
-    do {
-      (result, response) = try await fileSession.upload(
-        for: request, fromFile: bodyURL, delegate: taskDelegate)
-    } catch {
-      if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: "POST") {
-        return try await performFileUpload(path: path, bodyURL: bodyURL, boundary: boundary, progress: progress)
-      }
-      throw Self.unreachable(error, read: false)
     }
-    guard let response = response as? HTTPURLResponse else {
-      throw APIError(message: "The server returned an invalid response.", status: 502)
+
+    let body: UploadSource
+    let boundary: String
+    switch source {
+    case .file(let url):
+      boundary = "AgentInterface-\(UUID().uuidString)"
+      body = .file(try await Self.offMain {
+        try Self.writeMultipartBody(from: url, boundary: boundary, name: name, mime: mime)
+      })
+    case .bytes(let data):
+      let multipart = Self.multipartData(data, name: name, mime: mime)
+      body = .bytes(multipart.data)
+      boundary = multipart.boundary
     }
-    if let route, Self.refusedByRoute(response.statusCode, result) {
-      _ = directRouteFailed(route, unsent: true, method: "POST")
-      guard token == sentToken else { throw Self.failure(response.statusCode, result) }
-      return try await performFileUpload(path: path, bodyURL: bodyURL, boundary: boundary, progress: progress)
-    }
-    guard (200..<300).contains(response.statusCode) else {
-      let failure = Self.failure(response.statusCode, result)
-      if failure.isSessionExpired { onSessionExpired?(failure, self, sentToken) }
-      throw failure
-    }
+    defer { if case .file(let url) = body { try? FileManager.default.removeItem(at: url) } }
+    try Task.checkCancellation()
+    guard token == sentToken else { throw CancellationError() }
+    let result = try await performUpload(path: path, method: "POST", body: body, boundary: boundary,
+      headers: headers, progress: progress)
     return try await Self.decoded(result, from: path)
   }
 
-  /// Uploads one attachment. `progress` hears the share of the request body sent, from 0 to 1.
-  func upload(
-    botId: String, name: String, mime: String, data: Data,
-    progress: (@MainActor @Sendable (Double) -> Void)? = nil
-  ) async throws -> FileRef {
-    try await live { try await sendUpload(botId: botId, name: name, mime: mime, data: data, progress: progress) }
-  }
-  private func sendUpload(
-    botId: String, name: String, mime: String, data: Data,
-    progress: (@MainActor @Sendable (Double) -> Void)?
-  ) async throws -> FileRef {
-    guard UploadRules.mimeTypes.contains(mime) else {
-      throw APIError(message: "Use \(UploadRules.kinds).", status: 415)
-    }
-    guard data.count <= UploadRules.maxBytes else {
-      throw APIError(message: "\(name) is larger than \(UploadRules.formatBytes(UploadRules.maxBytes)).", status: 413)
-    }
+  nonisolated private static func multipartData(_ data: Data, name: String, mime: String) -> (data: Data, boundary: String) {
     let boundary = "AgentInterface-\(UUID().uuidString)"
-    let (header, footer) = Self.multipartParts(boundary: boundary, name: name, mime: mime)
+    let (header, footer) = multipartParts(boundary: boundary, name: name, mime: mime)
     var body = Data(capacity: header.count + data.count + footer.count)
     body.append(header)
     body.append(data)
     body.append(footer)
-    let path = "/api/bots/\(Self.component(botId))/uploads"
+    return (body, boundary)
+  }
+
+  private func performUpload(
+    path: String, method: String, body: UploadSource, boundary: String, headers: [String: String],
+    progress: (@MainActor @Sendable (Double) -> Void)?
+  ) async throws -> Data {
     let route = token != nil ? activeRoute : nil
     let sentToken = token
     let pinning = route.map { DirectTaskDelegate(pin: $0.certificateSha256, report: progress) }
-    // A direct route's delegate also reports progress; only one delegate fits a task.
     let taskDelegate: (any URLSessionTaskDelegate)?
     if let pinning { taskDelegate = pinning } else { taskDelegate = progress.map { UploadProgressDelegate(report: $0) } }
     var request = try self.request(
-      path: path, method: "POST", contentType: "multipart/form-data; boundary=\(boundary)", authenticated: true, route: route)
+      path: path, method: method, contentType: "multipart/form-data; boundary=\(boundary)", authenticated: true, route: route)
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     #if DEBUG
-      // URLProtocol may not receive an upload task's body. Preserve the exact multipart bytes
-      // only for the invalid-host fixture transport; Release uses the ordinary upload request.
       if request.url?.host?.hasSuffix(".native-fixture.invalid") == true,
+        let bytes = try? body.read(0..<body.size()),
         let mutable = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest
       {
-        URLProtocol.setProperty(body, forKey: "fixtureUploadBody", in: mutable)
+        URLProtocol.setProperty(bytes, forKey: "fixtureUploadBody", in: mutable)
         request = mutable as URLRequest
       }
     #endif
     let (result, response): (Data, URLResponse)
     do {
-      (result, response) = try await fileSession.upload(
-        for: request, from: body, delegate: taskDelegate)
+      switch body {
+      case .file(let url): (result, response) = try await fileSession.upload(for: request, fromFile: url, delegate: taskDelegate)
+      case .bytes(let bytes): (result, response) = try await fileSession.upload(for: request, from: bytes, delegate: taskDelegate)
+      }
     } catch {
-      if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: "POST") {
-        return try await sendUpload(botId: botId, name: name, mime: mime, data: data, progress: progress)
+      if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: method) {
+        return try await performUpload(path: path, method: method, body: body, boundary: boundary, headers: headers, progress: progress)
       }
       throw Self.unreachable(error, read: false)
     }
@@ -913,16 +911,16 @@ struct RequestLimits: Sendable {
       throw APIError(message: "The server returned an invalid response.", status: 502)
     }
     if let route, Self.refusedByRoute(response.statusCode, result) {
-      _ = directRouteFailed(route, unsent: true, method: "POST")
+      _ = directRouteFailed(route, unsent: true, method: method)
       guard token == sentToken else { throw Self.failure(response.statusCode, result) }
-      return try await sendUpload(botId: botId, name: name, mime: mime, data: data, progress: progress)
+      return try await performUpload(path: path, method: method, body: body, boundary: boundary, headers: headers, progress: progress)
     }
     guard (200..<300).contains(response.statusCode) else {
       let failure = Self.failure(response.statusCode, result)
       if failure.isSessionExpired { onSessionExpired?(failure, self, sentToken) }
       throw failure
     }
-    return try await Self.decoded(result, from: path)
+    return result
   }
 }
 

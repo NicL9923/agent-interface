@@ -1,0 +1,13 @@
+{
+  "request": "PUT /api/bots/household/uploads",
+  "response": {
+    "offset": 1048579,
+    "file": {
+      "id": "v2.normalized.upload.1",
+      "name": "large.txt",
+      "mime": "text/plain",
+      "url": "/api/files/v2.normalized.upload.1",
+      "size": 1048579
+    }
+  }
+}

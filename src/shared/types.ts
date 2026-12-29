@@ -6,7 +6,7 @@ import {
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
 import type { ExperienceRequester } from "./experience.js";
-import type { SearchCursor, SearchHit } from "./discovery.js";
+import type { RoutineSearchOptions, SearchCursor, SearchHit } from "./discovery.js";
 import type {
   IntegrationRequest,
   IntegrationCatalog,
@@ -454,6 +454,12 @@ export interface BotInput {
   enabledTools?: string[];
   enabledSkills?: string[];
 }
+export interface AttachmentInput {
+  name: string;
+  mime: string;
+  /** Staged paths are private to the server and valid only until upload resolves. */
+  data: Buffer | { paths: string[]; length: number; retry?: { key: string; fingerprint: string } };
+}
 export interface FileRef {
   id: string;
   name: string;
@@ -636,6 +642,8 @@ export interface Skill {
   enabled: boolean;
 }
 export interface Routine {
+  /** Version of the saved configuration, independent of execution history. */
+  revision?: number;
   id: string;
   botId: string;
   name: string;
@@ -694,7 +702,13 @@ export interface RoutineSaveContext {
   /** Called by a store-backed runtime once it has atomically committed recipients and receipt. */
   onAtomicCommit?: () => void;
 }
+export interface WidgetActivity {
+  activeRuns: Record<string, string>;
+  pendingApprovals: Record<string, string>;
+  approvalTitles: Record<string, string>;
+}
 export interface Bootstrap {
+  widgetActivity?: WidgetActivity;
   user: User;
   household: User[];
   preferences: Preferences;
@@ -781,6 +795,9 @@ export type ConversationListener = (
 
 /** One agent harness behind the app. A refusal the person can act on is a `RuntimeRefusal` (`shared/errors.ts`). */
 export interface Runtime {
+  activeTurn?: (botId: string) => { runId: string; origin?: MessageOrigin } | undefined;
+  /** Milliseconds since epoch, absent until the enabled scheduler has polled successfully. */
+  schedulerLastSuccessfulPollAt?: () => number | undefined;
   setRoutineEnabled?: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   /** Stops the routine's run in flight, leaving its schedule alone. Whether a run was stopped. */
   stopRoutineRun?: (botId: string, routineId: string) => Promise<boolean>;
@@ -806,10 +823,11 @@ export interface Runtime {
     /** Which saved messages the person searching may read. Others never match. */
     readable: (botId: string, seq: number) => boolean,
   ) => Promise<SearchHit[]>;
-  /** One batch read of searchable routine run previews across the caller's visible assistants. */
+  /** One page of retained routine outputs across the caller's visible assistants. */
   searchRoutineRuns?: (
     botIds: readonly string[],
     query: string,
+    options: RoutineSearchOptions,
   ) => Promise<
     {
       id: string;
@@ -891,7 +909,7 @@ export interface Runtime {
    * pause; does nothing while a reply runs.
    */
   sendQueued: (botId: string) => Promise<void>;
-  upload: (botId: string, input: { name: string; mime: string; data: Buffer }) => Promise<FileRef>;
+  upload: (botId: string, input: AttachmentInput) => Promise<FileRef>;
   /**
    * The body never yields more than maxBytes; a larger file is refused with file_too_large. `botId` is the assistant
    * the ID's signature names (see `fileBotId`), when the caller already checked it.
