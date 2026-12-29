@@ -3999,4 +3999,96 @@ describe("reading position and unread pill", () => {
       }
     }
   });
+
+  it("keeps First unread visible when initial layout starts at scrollTop 0 before placement scrolls to the end", async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 500 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 7500 : 0;
+      },
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("transcript")) {
+        return {
+          top: 0,
+          bottom: 500,
+          height: 500,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      if (this.getAttribute("data-message-id") === "u2") {
+        const scroller = this.closest(".transcript") as HTMLElement | null;
+        const top = 100 - (scroller?.scrollTop ?? 0);
+        return {
+          top,
+          bottom: top + 80,
+          height: 80,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    });
+    conversation = Object.assign(
+      {
+        ...conversation,
+        activity: { state: "idle" as const },
+        messages: [
+          {
+            id: "u1",
+            role: "user" as const,
+            text: "Earlier",
+            sender: { id: "one", name: "One" },
+            createdAt: yesterday,
+          },
+          { id: "a1", role: "assistant" as const, text: "Done.", createdAt: yesterday },
+          {
+            id: "u2",
+            role: "user" as const,
+            text: "Unread near top",
+            sender: { id: "one", name: "One" },
+          },
+          { id: "a2", role: "assistant" as const, text: "Long unread reply." },
+        ],
+      },
+      { readPosition: { messageId: "a1" } },
+    );
+    try {
+      await render();
+      const transcript = container.querySelector<HTMLElement>(".transcript")!;
+      expect(transcript.scrollTop).toBeGreaterThan(6000);
+      expect(container.querySelector('button[aria-label="First unread"]')).not.toBeNull();
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
+      if (originalScrollHeight) {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+      }
+    }
+  });
 });

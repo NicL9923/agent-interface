@@ -563,8 +563,21 @@ import Foundation
         server.serveReadAnchor("m1")
         value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
 
-        // 1. After PUT succeeds, the local entry is cleared so a newer server readPosition wins.
-        await value.markRead(try XCTUnwrap(value.readPlace("m1", in: "bot"))).value
+        // 1. After PUT succeeds, open + cached conversations reflect the acknowledged position,
+        // a cold-launch offline copy (nil readPosition) still falls back to it, and a newer
+        // server readPosition from another device still wins.
+        value.conversationCache["bot"] = value.conversation
+        await value.markRead(try XCTUnwrap(value.readPlace("m2", in: "bot"))).value
+        XCTAssertEqual(value.conversation?.readPosition?.messageId, "m2")
+        XCTAssertEqual(value.conversationCache["bot"]?.readPosition?.messageId, "m2")
+
+        // Cold launch from OfflineLibrary strips readPosition; the synced local fallback preserves the anchor.
+        var cachedCopy = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        cachedCopy.readPosition = nil
+        value.conversation = cachedCopy
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m2")
+
+        // Once the network returns a newer server readPosition from another device, it wins.
         server.serveReadAnchor("m3")
         value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
         XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m3")

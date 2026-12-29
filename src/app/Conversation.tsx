@@ -5,7 +5,6 @@ import {
   Suspense,
   useEffect,
   useInsertionEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -295,7 +294,9 @@ export const Conversation = memo(function Conversation({
       ? savedPlace
       : undefined;
   const [seenUnread, setSeenUnread] = useState<{ botId: string; messageId: string } | null>(null);
-  useLayoutEffect(() => {
+  // Run after parent layout effects (useConversation) finish placing scrollTop, so an unread turn
+  // near the top of the page is not marked visible at scrollTop 0 before jumping to the end.
+  useEffect(() => {
     if (!firstUnread) return;
     if (seenUnread?.botId === botId && seenUnread.messageId === firstUnread) return;
     const container = scroll.current;
