@@ -234,6 +234,27 @@ describe("durable native scheduler", () => {
     expect(repository.get(routine.id)?.lastStatus).toBe("interrupted");
   });
 
+  it("leaves due work unclaimed while an assistant deletion can still roll back", async () => {
+    const held = create("deleting");
+    const other = create("available");
+    let deleting = true;
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      canRun: (routine) => !deleting || routine.id !== held.id,
+      onDeliver: vi.fn(),
+      executeRun: () => "done",
+    });
+    now += 1000;
+    await scheduler.tick();
+    expect(repository.listRuns(held.id)).toEqual([]);
+    expect(repository.get(held.id)?.nextRunAt).toBe(now);
+    expect(repository.listRuns(other.id)).toMatchObject([{ status: "completed" }]);
+    deleting = false;
+    await scheduler.tick();
+    expect(repository.listRuns(held.id)).toMatchObject([{ status: "completed" }]);
+  });
+
   it("prevents overlapping scheduled and manual runs and lets another routine proceed", async () => {
     const slow = create("slow");
     const fast = create("fast", { scheduleExpr: "2000" });

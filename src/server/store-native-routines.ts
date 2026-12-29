@@ -558,7 +558,12 @@ export class NativeRoutineRepository {
    * A tick accepts lateness up to `graceMs`. Earlier occurrences apply their missed policy:
    * "run_once" catches up, and "skip" records a missed run, so a routine never vanishes unsaid.
    */
-  claimDue(now: number, graceMs = 0, isQuiet: QuietAt = ownQuietHours): NativeRoutineDue {
+  claimDue(
+    now: number,
+    graceMs = 0,
+    isQuiet: QuietAt = ownQuietHours,
+    canRun?: (routine: NativeRoutine) => boolean,
+  ): NativeRoutineDue {
     return this.database.transaction(() => {
       const due = this.db
         .prepare(`SELECT ${routineColumns} FROM native_routines r
@@ -570,6 +575,7 @@ export class NativeRoutineRepository {
       const missed: NativeRoutineClaim[] = [];
       for (const row of due) {
         const routine = readRoutine(row);
+        if (canRun && !canRun(routine)) continue;
         const dueAt = routine.nextRunAt!;
         const earliest = now - graceMs;
         const { kind, scheduleExpr, timezone } = routine;

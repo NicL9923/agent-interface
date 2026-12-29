@@ -578,11 +578,15 @@ describe("RT-06 bounded stop on stuck or rejected interrupts", () => {
       expect(f.driver.opened).toHaveLength(1);
       expect(order).toEqual(["close:start"]);
 
-      closeGate.resolve();
-      await stop;
-      expect([finished, session.closed]).toEqual([true, true]);
-
+      // A driver that also hangs during close must not leave Stop pending forever.
+      await clock.advanceTimersByTimeAsync(10_000);
+      expect(finished).toBe(true);
+      expect(f.runtime.turn(f.bot.id)).toBeUndefined();
       await f.runtime.sendQueued(f.bot.id);
+      await clock.advanceTimersByTimeAsync(500);
+      expect(f.driver.opened).toHaveLength(1);
+      expect(order).toEqual(["close:start"]);
+      closeGate.resolve();
       const followupSession = await f.driver.session(1);
       expect(followupSession.turns[0]?.text).toContain("follow-up");
       expect(order).toEqual(["close:start", "close:done", "followup:start"]);

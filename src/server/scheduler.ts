@@ -135,8 +135,11 @@ export class NativeScheduler {
   async tick(graceMs = this.tickIntervalMs): Promise<void> {
     if (this.stopped) return;
     for (const retry of [...this.unsettled.values()]) await retry();
-    const { claims } = this.repository.claimDue(this.now(), graceMs, (routine, at) =>
-      this.quietAt(routine, at),
+    const { claims } = this.repository.claimDue(
+      this.now(),
+      graceMs,
+      (routine, at) => this.quietAt(routine, at),
+      this.options.canRun,
     );
     // Missed runs, and any earlier alert that could not be saved.
     void this.announcePending();

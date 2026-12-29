@@ -60,6 +60,21 @@ export interface SubmissionControllerOptions {
   rosterChanged: () => void;
 }
 
+async function waitForShutdown(operation: Promise<unknown>, timeoutMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      operation.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function createSubmissionController({
   store,
   coordinator,
@@ -454,27 +469,16 @@ export function createSubmissionController({
     const session = current.sessionId ? coordinator.session(botId) : undefined;
     try {
       if (session) {
-        const interrupt = Promise.resolve()
-          .then(() => session.interrupt(current.runId))
-          .catch(() => undefined);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            interrupt,
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, 5_000);
-              timer.unref?.();
-            }),
-          ]);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
+        await waitForShutdown(
+          Promise.resolve().then(() => session.interrupt(current.runId)),
+          5_000,
+        );
       }
     } finally {
       // A session.closed event may have settled this run while interrupt was in flight.
-      // Dispose the session before finishing so queued follow-ups wait behind disposal.
+      // Bound the caller’s wait. The closing slot still gates follow-ups until disposal settles.
       if (turnEngine.active(botId) === current) {
-        await coordinator.retireSession(botId).catch(() => undefined);
+        await waitForShutdown(coordinator.retireSession(botId), 10_000);
         if (turnEngine.active(botId) === current) {
           turnEngine.finish(current, "interrupted", "The reply was stopped.");
         }
