@@ -30,6 +30,7 @@ export type ErrorCode =
   | "private_recipients"
   | "reauthentication_required"
   | "routine_ambiguous"
+  | "routine_conflict"
   | "routine_request_conflict"
   | "routine_request_deleted"
   | "group_roster_changed"

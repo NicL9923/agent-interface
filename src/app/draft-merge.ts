@@ -50,6 +50,17 @@ export function mergeDraft(
   server: SavedDraft,
   { authoritative = false, settled = true, ownSave = false } = {},
 ): { draft: Draft; push: boolean } {
+  if (local.awaitingRemote) {
+    local = {
+      ...local,
+      awaitingRemote: undefined,
+      baseRevision: server.revision,
+      baseHash: contentHash(server),
+    };
+    if (local.dirty && (server.text || server.attachments.length) && !sameDraft(local, server)) {
+      return { draft: { ...local, otherDraft: server }, push: false };
+    }
+  }
   const base = local.baseRevision ?? 0;
   if (!authoritative && server.revision < base) return { draft: local, push: false };
   const hash = contentHash(server);

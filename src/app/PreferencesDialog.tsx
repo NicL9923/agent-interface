@@ -11,6 +11,7 @@ import type { Bootstrap, Bot, Preferences } from "../shared/types";
 import { Avatar } from "../components/Avatar";
 import { Icon } from "../components/Icon";
 import type { IconName } from "../components/Icon";
+import { OfflineDictationSetup } from "../components/VoiceControls";
 import { NotificationSettings } from "../components/DeviceNotifications";
 import type { useDeviceNotifications } from "../components/use-device-notifications";
 import { useFinePointer, type InstallEvent } from "./use-browser";
@@ -365,6 +366,7 @@ export function PreferencesDialog({
               />
             </div>
 
+            <OfflineDictationSetup />
             <h3 className="settings-heading">Notifications</h3>
             <div className="settings-group">
               <div className="settings-row settings-notifications block [&_.notification-settings]:m-0 [&_.notification-settings]:border-0 [&_.notification-settings]:bg-transparent [&_.notification-settings]:p-0 [&_.notification-settings-header]:flex [&_.notification-settings-header]:items-center [&_.notification-settings-header]:justify-between [&_.notification-settings-header]:gap-3 [&_.notification-settings-header_h3]:m-0 [&_.notification-settings-header_h3]:text-[0.9375rem] [&_.notification-settings-header_h3]:font-normal [&_.notification-settings_p]:mt-1.5 [&_.notification-settings_p]:mb-0 [&_.notification-settings_p]:text-xs [&_.notification-settings_.notification-toggle]:m-0 [&_.notification-settings_.notification-toggle]:flex-row [&_.notification-settings_.notification-toggle]:items-center [&_.notification-settings_.notification-toggle]:gap-2.5 [&_.notification-settings_.notification-toggle]:text-[0.8125rem] [&_.notification-settings_.notification-toggle]:text-muted-text [&_.notification-settings.is-blocked_.notification-toggle]:text-attention [&_.notification-settings.is-blocked_input:disabled]:opacity-100 [&_.notification-toggle_input]:before:hidden">

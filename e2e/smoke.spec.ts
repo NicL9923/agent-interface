@@ -55,6 +55,15 @@ test("the app opens offline from the service worker, then recovers when the netw
   await page.reload();
   await expect(conversation(page).getByText("Morning. The north fence is fixed.")).toBeVisible();
 
+  await page
+    .getByRole("heading", { name: /Ranch Hand/ })
+    .getByRole("button")
+    .click();
+  await page.getByText("Keep offline", { exact: true }).click();
+  await page.getByRole("button", { name: "Keep this chat offline" }).click();
+  await expect(page.getByRole("button", { name: "Remove offline copy" })).toBeVisible();
+  await page.getByRole("button", { name: "Close details" }).click();
+
   // Losing the network mid-session keeps what is on screen and says so.
   await context.setOffline(true);
   await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
@@ -64,6 +73,11 @@ test("the app opens offline from the service worker, then recovers when the netw
   // handing over the browser's error page.
   await page.reload();
   await expect(page.getByText("Can't reach the app right now")).toBeVisible();
+
+  await page.getByText("Offline copies", { exact: true }).click();
+  await expect(page.getByText("Morning. The north fence is fixed.")).toBeVisible();
+  await page.getByRole("button", { name: "Remove offline copy" }).click();
+  await expect(page.getByText("Morning. The north fence is fixed.")).toHaveCount(0);
 
   await context.setOffline(false);
   await expect(assistants(page).getByRole("button", { name: /Ranch Hand/ })).toBeVisible();

@@ -1,7 +1,10 @@
 import SwiftUI
 
 enum ConfirmationDecision: String, Encodable { case approved, declined }
-struct ConfirmationsResponse: Decodable { var confirmations: [ActionConfirmation] }
+struct ConfirmationsResponse: Decodable {
+  var confirmations: [ActionConfirmation]
+  var widgetActivity: WidgetLiveMetadata?
+}
 
 extension RequestContext {
   /// All external action approvals in Today and chat require a fresh check when enabled.

@@ -240,11 +240,11 @@
   .markdown-code-body {
     position: relative;
   }
-  .markdown-code-body.is-collapsed pre {
+  .markdown-code-body.is-collapsed:not([data-find-expanded]) pre {
     max-height: calc(18 * 1.6em + 28px);
     overflow-y: hidden;
   }
-  .markdown-code-body.is-collapsed::after {
+  .markdown-code-body.is-collapsed:not([data-find-expanded])::after {
     content: "";
     position: absolute;
     right: 0;

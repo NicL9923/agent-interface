@@ -956,6 +956,7 @@ extension AppStore {
               conversationCache[id] = nil; cachedChats.remove(id); conversationCapturedAt[id] = nil
               appliedConversationTags[id] = nil
               removePrefetchedConversation(id)
+              if let url = offlineURL { try? OfflineCopies(library: url, botId: id).remove() }
               if let clip = voiceClipURL(botId: id) { try? FileManager.default.removeItem(at: clip) }
             }
             recentChats.removeAll { removed.contains($0) }

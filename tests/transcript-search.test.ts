@@ -185,12 +185,50 @@ describe("finding what was said", () => {
     expect(snippets).toHaveLength(5);
   });
 
-  it("weighs only the newest matches of a very common word", () => {
+  it("bounds the first read of a common word even with an oversized limit", () => {
     const store = open();
     add(store, ...Array.from({ length: 1500 }, (_, i) => said("m" + i, "hay " + i)));
     const hits = store.transcripts.search([bot], "hay", { limit: 2000 });
     expect(hits).toHaveLength(1000);
     expect(hits[0].messageId).toBe("m1499");
+  });
+
+  it("pages partial matches past a window without reintroducing whole matches", () => {
+    const store = open();
+    add(
+      store,
+      said("whole", "fence post"),
+      ...Array.from({ length: 1004 }, (_, i) => said("post" + i, "post")),
+      ...Array.from({ length: 1004 }, (_, i) => said("fence" + i, "fence")),
+    );
+    const options = { limit: 500, chronological: true } as const;
+    let before: Parameters<typeof store.transcripts.search>[2]["before"];
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const hits = store.transcripts.search([bot], "fence post", { ...options, before });
+      if (!hits.length) break;
+      ids.push(...hits.map((hit) => hit.messageId));
+      const last = hits.at(-1)!;
+      before = { ...last.order, time: "", bot, seq: last.seq };
+    }
+    expect(ids[0]).toBe("whole");
+    expect(ids).toHaveLength(2009);
+    expect(new Set(ids).size).toBe(2009);
+  });
+
+  it("gets past a full window of unreadable tool messages without returning their text", () => {
+    const store = open();
+    add(
+      store,
+      said("readable", "hay"),
+      ...Array.from({ length: 1001 }, (_, i) => said("private" + i, "hay", { role: "tool" })),
+    );
+    const hits = store.transcripts.search([bot], "hay", {
+      limit: 5,
+      chronological: true,
+      readable: () => false,
+    });
+    expect(hits.map((hit) => hit.messageId)).toEqual(["readable"]);
   });
 
   it("still finds a quiet assistant's match behind another's many", () => {

@@ -147,5 +147,12 @@ import XCTest
     XCTAssertEqual(app.staticTexts["connectionDetail"].label, "We'll reconnect when you're back online.")
     XCTAssertFalse(app.buttons["reconnectNow"].exists, "Nothing to retry until the network is back")
     try capture("ios-6-offline")
+    let record = app.buttons["Record voice"]
+    XCTAssertTrue(record.isEnabled)
+    record.tapWhenReady()
+    app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch.tapWhenReady()
+    XCTAssertTrue(app.buttons["Retry transcription"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["sendMessage"].isEnabled)
+    app.buttons["Discard recording"].tapWhenReady()
   }
 }

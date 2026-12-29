@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, createRef } from "react";
+import type { ComponentProps } from "react";
 import { allCapabilities } from "./helpers/bootstrap-fixture";
+import { conversationProps } from "./helpers/chat-props";
 import type { Root } from "react-dom/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
+import { Conversation as ConversationView } from "../src/app/Conversation";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
 import {
   resetStrictClientApi,
@@ -2096,6 +2099,132 @@ describe("conversation state", () => {
       });
     const chips = () => [...container.querySelectorAll<HTMLElement>(".attachment")];
 
+    // jsdom has no IndexedDB. Hold the read until the draft has rendered and track
+    // whether a retry deletes the browser's only recovery copy.
+    function delayedUpload(botId: string) {
+      const removed = vi.fn(() => ({ result: undefined }));
+      let complete!: () => void;
+      const entry = {
+        id: "waiting",
+        userId: "one",
+        botId,
+        file: image("map.png"),
+        prepared: true,
+        order: 1,
+      };
+      vi.stubGlobal("indexedDB", {
+        open(name: string) {
+          if (name !== "wildbots-uploads-one") throw new Error("Storage unavailable");
+          const request = {
+            onsuccess: () => {},
+            result: {
+              close() {},
+              transaction() {
+                let reading = false;
+                const tx = {
+                  oncomplete: () => {},
+                  objectStore: () => ({
+                    getAll: () => {
+                      reading = true;
+                      complete = () => tx.oncomplete();
+                      return { result: [entry] };
+                    },
+                    put: () => ({ result: entry.id }),
+                    delete: removed,
+                  }),
+                };
+                void Promise.resolve().then(() => {
+                  if (reading) return;
+                  tx.oncomplete();
+                });
+                return tx;
+              },
+            },
+          };
+          void Promise.resolve().then(() => request.onsuccess());
+          return request;
+        },
+      });
+      return { restore: () => act(async () => complete()), removed };
+    }
+
+    it("waits for attachment recovery before sending an already loaded draft", async () => {
+      const queue = delayedUpload("shared");
+      await render();
+      expect(container.querySelector("textarea")!.value).toBe(savedDraft.text);
+      expect(sendButton().disabled).toBe(true);
+      await act(async () => sendButton().click());
+      expect(write).not.toHaveBeenCalledWith("/bots/shared/messages", expect.anything());
+      await queue.restore();
+      expect(sendButton().disabled).toBe(true);
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Remove map.png"]')!.click(),
+      );
+      expect(sendButton().disabled).toBe(false);
+    });
+
+    it("keeps a restored upload when a full draft arrives and attaches it after a slot opens", async () => {
+      const queue = delayedUpload("shared");
+      const original = vi.mocked(api).getMockImplementation()!;
+      const attachments = Array.from({ length: 10 }, (_, i) => ({
+        id: "f" + i,
+        name: i + ".txt",
+        mime: "text/plain",
+      }));
+      vi.mocked(api).mockImplementation((path, init) =>
+        path === "/bots/shared/draft"
+          ? (Promise.resolve({ ...savedDraft, attachments }) as never)
+          : original(path, init),
+      );
+      await render();
+      await queue.restore();
+      const retry = () =>
+        act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Retry uploading map.png"]')!
+            .click(),
+        );
+      await retry();
+      await act(async () => uploads[0]!.finish({ id: "map", name: "map.png", mime: "image/png" }));
+      expect(container.querySelector(".attachment-error")?.textContent).toContain(
+        "Remove an attachment",
+      );
+      expect(queue.removed).not.toHaveBeenCalled();
+      expect(sendButton().disabled).toBe(true);
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Remove 0.txt"]')!.click(),
+      );
+      await retry();
+      expect(uploads).toHaveLength(1);
+      expect(chips()).toHaveLength(10);
+      expect(queue.removed).toHaveBeenCalledWith("waiting");
+      expect(sendButton().disabled).toBe(false);
+    });
+
+    it("warns at sign-out about an interrupted upload in another assistant", async () => {
+      const queue = delayedUpload("other");
+      const original = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path, init) =>
+        path === "/usage/accounts"
+          ? (Promise.resolve({ accounts: [], unavailableBots: [] }) as never)
+          : path === "/mac/devices"
+            ? (Promise.resolve({ available: false, reason: "", devices: [] }) as never)
+            : original(path, init),
+      );
+      await render();
+      await queue.restore();
+      expect(chips()).toHaveLength(0);
+      expect(sendButton().disabled).toBe(false);
+      await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
+      await act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+          .find((row) => row.textContent?.startsWith("Sign out"))!
+          .click(),
+      );
+      await loaded();
+      expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Unsynced");
+    });
+
     it("uploads a pasted screenshot with visible progress and keeps it in the saved draft", async () => {
       vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
         path === "/bots/shared/draft" && method === "PUT"
@@ -3680,6 +3809,286 @@ describe("chat style", () => {
       expect(stored).not.toHaveProperty("defaultBotId");
     } finally {
       bootstrap.preferences = before;
+    }
+  });
+});
+
+describe("reading position and unread pill", () => {
+  it("never saves a temporary -inflight ID and ignores stored -inflight Resume reading targets", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
+      path === "/bots/shared/read-position" && method === "PUT"
+        ? (Promise.resolve({}) as never)
+        : unconfiguredClientApi(method, path),
+    );
+    conversation = {
+      ...conversation,
+      activity: { state: "working" },
+      messages: [
+        { id: "u1", role: "user", text: "Question", sender: { id: "one", name: "One" } },
+        { id: "run-1-inflight", role: "assistant", text: "Streaming reply" },
+      ],
+    };
+    await render();
+    expect(container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+
+    const transcript = container.querySelector<HTMLElement>(".transcript")!;
+    Object.defineProperties(transcript, {
+      scrollHeight: { value: 1200, configurable: true },
+      clientHeight: { value: 500, configurable: true },
+    });
+    transcript.scrollTop = 700;
+    await act(async () => transcript.dispatchEvent(new Event("scroll")));
+    await advance(400);
+    const saved = vi
+      .mocked(write)
+      .mock.calls.filter(([path]) => path === "/bots/shared/read-position")
+      .map(([, body]) => body);
+    expect(saved.at(-1)).toMatchObject({ messageId: "u1" });
+
+    // Even when earlier history exists, a stored -inflight readPosition never shows Resume reading.
+    const mount = mountRoot();
+    try {
+      await mount.render(
+        createElement(
+          ConversationView,
+          conversationProps({
+            boot: bootstrap,
+            selected: bootstrap.bots[0],
+            botId: "shared",
+            conversation: {
+              ...conversation,
+              draft: null,
+              earlier: 5,
+              readPosition: { messageId: "run-1-inflight" },
+            },
+            notifications: { prompt: false } as ComponentProps<
+              typeof ConversationView
+            >["notifications"],
+            scroll: createRef<HTMLDivElement>(),
+            endSpace: createRef<HTMLDivElement>(),
+            history: {
+              earlier: true,
+              complete: false,
+              atLatest: true,
+              atAttention: null,
+              unseen: 0,
+              openMessage: vi.fn(),
+            } as unknown as ComponentProps<typeof ConversationView>["history"],
+          }),
+        ),
+      );
+      expect(mount.container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+    } finally {
+      await act(async () => mount.root.unmount());
+    }
+  });
+
+  it("hides First unread when the target message is visible and shows it when off-screen", async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const now = new Date().toISOString();
+    let targetTop = 100;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("transcript")) {
+        return {
+          top: 0,
+          bottom: 500,
+          height: 500,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      if (this.getAttribute("data-message-id") === "u2") {
+        return {
+          top: targetTop,
+          bottom: targetTop + 80,
+          height: 80,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    });
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 500 : 0;
+      },
+    });
+    const convo = {
+      ...conversation,
+      draft: null,
+      readPosition: { messageId: "a1" },
+      messages: [
+        {
+          id: "u1",
+          role: "user" as const,
+          text: "Earlier",
+          sender: { id: "one", name: "One" },
+          createdAt: yesterday,
+        },
+        { id: "a1", role: "assistant" as const, text: "Done.", createdAt: yesterday },
+        {
+          id: "u2",
+          role: "user" as const,
+          text: "New live message",
+          sender: { id: "one", name: "One" },
+          createdAt: now,
+        },
+      ],
+    };
+    const renderView = async () => {
+      const mount = mountRoot();
+      await mount.render(
+        createElement(
+          ConversationView,
+          conversationProps({
+            boot: bootstrap,
+            selected: bootstrap.bots[0],
+            botId: "shared",
+            conversation: convo,
+            notifications: { prompt: false } as ComponentProps<
+              typeof ConversationView
+            >["notifications"],
+            scroll: createRef<HTMLDivElement>(),
+            endSpace: createRef<HTMLDivElement>(),
+            history: {
+              earlier: false,
+              complete: true,
+              atLatest: true,
+              atAttention: null,
+              unseen: 0,
+              openMessage: vi.fn(),
+            } as unknown as ComponentProps<typeof ConversationView>["history"],
+          }),
+        ),
+      );
+      return mount;
+    };
+    try {
+      const visible = await renderView();
+      try {
+        expect(visible.container.querySelector('button[aria-label="First unread"]')).toBeNull();
+        expect(visible.container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+      } finally {
+        await act(async () => visible.root.unmount());
+      }
+
+      // When the unread message sits off-screen above the viewport, First unread shows.
+      targetTop = -300;
+      const offScreen = await renderView();
+      try {
+        expect(
+          offScreen.container.querySelector('button[aria-label="First unread"]'),
+        ).not.toBeNull();
+      } finally {
+        await act(async () => offScreen.root.unmount());
+      }
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
+    }
+  });
+
+  it("keeps First unread visible when initial layout starts at scrollTop 0 before placement scrolls to the end", async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 500 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 7500 : 0;
+      },
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("transcript")) {
+        return {
+          top: 0,
+          bottom: 500,
+          height: 500,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      if (this.getAttribute("data-message-id") === "u2") {
+        const scroller = this.closest(".transcript") as HTMLElement | null;
+        const top = 100 - (scroller?.scrollTop ?? 0);
+        return {
+          top,
+          bottom: top + 80,
+          height: 80,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    });
+    conversation = Object.assign(
+      {
+        ...conversation,
+        activity: { state: "idle" as const },
+        messages: [
+          {
+            id: "u1",
+            role: "user" as const,
+            text: "Earlier",
+            sender: { id: "one", name: "One" },
+            createdAt: yesterday,
+          },
+          { id: "a1", role: "assistant" as const, text: "Done.", createdAt: yesterday },
+          {
+            id: "u2",
+            role: "user" as const,
+            text: "Unread near top",
+            sender: { id: "one", name: "One" },
+          },
+          { id: "a2", role: "assistant" as const, text: "Long unread reply." },
+        ],
+      },
+      { readPosition: { messageId: "a1" } },
+    );
+    try {
+      await render();
+      const transcript = container.querySelector<HTMLElement>(".transcript")!;
+      expect(transcript.scrollTop).toBeGreaterThan(6000);
+      expect(container.querySelector('button[aria-label="First unread"]')).not.toBeNull();
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
+      if (originalScrollHeight) {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+      }
     }
   });
 });

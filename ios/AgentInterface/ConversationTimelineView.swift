@@ -57,13 +57,13 @@ extension ConversationView {
         // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
         .onChange(of: latestTrigger) { _, _ in
           cancelScrollTasks()
-          unreadAnchor = nil
+          catchUpState.clear()
           scroll.beginSend()
         }
-        .onChange(of: findTarget) { _, id in
-          if let id {
+        .onChange(of: findTarget) { _, target in
+          if let id = target?.id {
             jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-            scroll.startReading()
+            if scroll.mode.heldMessageId != id { scroll.startReading() }
             scrollToMessage(id, anchor: .top, proxy: proxy)
           }
         }
@@ -82,10 +82,10 @@ extension ConversationView {
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
         bookkeeping.open(id)
         cancelScrollTasks()
-        unreadAnchor = TranscriptDividers.captureAnchor(
+        catchUpState.open(anchor: TranscriptDividers.captureAnchor(
           messages: store.conversation?.messages ?? [],
-          readPosition: store.conversation?.readPosition,
-          readThroughAt: store.readHere.seenAt(id))
+          readPosition: store.readingPosition(in: id),
+          readThroughAt: store.readHere.seenAt(id)))
         scroll.resetForBot()
         visibleMessage = nil
         highlighted = nil
@@ -157,7 +157,8 @@ extension ConversationView {
         .environment(\.transcriptHasSession, store.conversationSessionId != nil)
         .environment(\.transcriptActionsRelay, actionsRelay)
         .environment(\.openReplyFile, actionsRelay.openReplyFile)
-        .environment(\.foundMessage, findTarget ?? highlighted)
+        .environment(\.foundMessage, findTarget?.id ?? highlighted)
+        .environment(\.findPassageTarget, findTarget)
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
         .environment(\.sentAnchor, anchored)
@@ -250,7 +251,7 @@ extension ConversationView {
       }
       emptyState
       TranscriptTurnsHost(
-        botId: bot.id, advanced: advanced, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor,
+        botId: bot.id, advanced: advanced, inspectedToolCall: inspectedToolCall, unreadAnchor: catchUpState.anchor,
         routineRuns: routineRuns, runPlacement: runPlacement)
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
       if store.activityRowShown {
@@ -375,6 +376,19 @@ extension ConversationView {
     return VStack(alignment: .trailing, spacing: 0) {
       ComputerPeekOverlay(botName: bot.name, dismissedTurn: $peekDismissedTurn)
       if jump { jumpButton(proxy).frame(maxWidth: .infinity) }
+      else if !catchUpState.dismissed, catchUpState.anchor != nil, !findOpen, scroll.mode.isFollowing, store.hasConversation {
+        CatchUpReadingOverlay(anchor: catchUpState.anchor) { place in
+          catchUpState.dismiss()
+          if store.conversation?.messages.contains(where: { $0.id == place.id }) == true {
+            jumpToLatestTask?.cancel(); jumpToLatestTask = nil
+            scroll.startReading()
+            highlight(place.id)
+            scrollToMessage(place.id, anchor: .top, proxy: proxy)
+          } else {
+            Task { await store.openConversation(botId: bot.id, atMessage: place.id) }
+          }
+        }
+      }
       if let toast {
         TranscriptUndoToast(toast: toast, queue: $runUndo) { change in
           undoTaps += 1
@@ -485,7 +499,14 @@ extension ConversationView {
       proxy.scrollTo(id, anchor: anchor)
     }
     if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { jump() } } else { jump() }
-    if let turnId, turnId != id {
+    if let target = findTarget, target.id == id {
+      Task { @MainActor in
+        await Task.yield()
+        guard findTarget == target else { return }
+        jump()
+        proxy.scrollTo(target, anchor: .top)
+      }
+    } else if let turnId, turnId != id {
       Task { @MainActor in
         await Task.yield()
         if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: anchor) } }
@@ -726,6 +747,7 @@ struct MessageView: View {
   @Environment(\.transcriptSharedChat) private var sharedChat
   @Environment(\.transcriptOwnRows) private var ownRows
   @Environment(\.foundMessage) private var foundMessage
+  @Environment(\.findPassageTarget) private var findTarget
   @Environment(\.sentAnchor) private var sentAnchor
   @Environment(\.chatBubbles) private var chatBubbles
   @Environment(\.ownBubbleFill) private var ownBubbleFill
@@ -783,13 +805,42 @@ struct MessageView: View {
       .accessibilityIdentifier("message-" + message.id)
   }
   @ViewBuilder private var content: some View {
+    if let findTarget, findTarget.id == message.id, let passage = selectedPassage(findTarget), let index = passage.block,
+      !message.isAgentExchange && (!message.isReply || ReplyCards.parse(message.text).allSatisfy({ $0.markdown != nil })) {
+      ForEach(Array(FindMatches.blocks(message).enumerated()), id: \.offset) { position, block in
+        if position == index {
+          FindPassageView(passage: passage, target: findTarget, block: block)
+        } else { MarkdownBlockView(block: block, listDepth: 0) }
+      }.markdownLinks()
+    } else if message.isAgentExchange {
+      let exchangePassage = findTarget.flatMap { $0.id == message.id ? selectedPassage($0) : nil }
+      if let findTarget, let exchangePassage, exchangePassage.block == nil {
+        FindPassageView(passage: exchangePassage, target: findTarget, block: nil)
+      }
+      AgentExchangeView(
+        message: message,
+        recipient: recipient,
+        findPassage: exchangePassage?.block != nil ? exchangePassage : nil,
+        findTarget: exchangePassage?.block != nil ? findTarget : nil)
+    } else {
+      if let findTarget, findTarget.id == message.id, let passage = selectedPassage(findTarget) {
+        FindPassageView(passage: passage, target: findTarget, block: nil)
+      }
+      normalContent
+    }
+    ForEach(message.files ?? []) { FileAttachmentView(file: $0) }
+    if let replyFiles, !message.id.hasSuffix("-inflight") { ReplyFilesView(artifacts: replyFiles) }
+  }
+  private func selectedPassage(_ target: FindMatches.Target) -> FindMatches.Passage? {
+    let passages = FindMatches.passages(message, query: target.query)
+    return passages.indices.contains(target.occurrence) ? passages[target.occurrence] : nil
+  }
+  @ViewBuilder private var normalContent: some View {
     if message.isAgentExchange {
       AgentExchangeView(message: message, recipient: recipient)
     } else if !message.isToolActivity {
       ReplyContentView(message: message, bubbles: replyBubbles ? endsRun : nil).modifier(ProgressLineStyle(on: message.isProgressLine))
     }
-    ForEach(message.files ?? []) { FileAttachmentView(file: $0) }
-    if let replyFiles, !message.id.hasSuffix("-inflight") { ReplyFilesView(artifacts: replyFiles) }
   }
   /// Replies and a person's own messages carry a time line. Streaming replies do not until they settle.
   private var showsMeta: Bool {
@@ -877,6 +928,8 @@ struct AgentExchangeView: View {
   var message: Message
   var recipient: String
   var botId: String? = nil
+  var findPassage: FindMatches.Passage? = nil
+  var findTarget: FindMatches.Target? = nil
   @Environment(AppStore.self) private var store
   var body: some View {
     let handoff = AgentHandoff(message: message)
@@ -886,12 +939,16 @@ struct AgentExchangeView: View {
     VStack(alignment: .leading, spacing: 8) {
       AgentExchangeRouteView(route: route)
       Text("Bot message").font(.caption).foregroundStyle(Palette.muted)
-      if let incoming = handoff.incoming {
+      if let findPassage, let findTarget {
+        FindPassageView(passage: findPassage, target: findTarget, block: .paragraph(findPassage.text))
+      } else if let incoming = handoff.incoming {
         Text(incoming.body).textSelection(.enabled)
       } else if message.toolCall == nil {
         Text(message.text).textSelection(.enabled)
       } else {
         if !handoff.body.isEmpty { Text(handoff.body).textSelection(.enabled) }
+      }
+      if handoff.incoming == nil && message.toolCall != nil {
         DisclosureGroup(handoff.summary) {
           VStack(alignment: .leading, spacing: 8) {
             Text(handoff.response).font(.caption.monospaced()).textSelection(.enabled)
@@ -1349,5 +1406,44 @@ enum SendAnchor {
     return messages.last {
       $0.isHumanMessage && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == words && ($0.sender == nil || $0.sender?.id == senderId)
     }?.id
+  }
+}
+
+
+/// A scroll target inside the selected paragraph or code block. Keep the surrounding lines
+/// separate so even a match below a long collapsed preview has its own layout position.
+private struct FindPassageView: View {
+  var passage: FindMatches.Passage
+  var target: FindMatches.Target
+  var block: MarkdownBlock?
+
+  var body: some View {
+    let text = passage.text, range = passage.range
+    let before = text[..<range.lowerBound], after = text[range.upperBound...]
+    let left = before.suffix(60).split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+    let right = after.prefix(100).split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
+    let prefix = before.dropLast(left.count), suffix = after.dropFirst(right.count)
+    VStack(alignment: .leading, spacing: 0) {
+      if block != nil && !prefix.isEmpty {
+        Text(verbatim: String(prefix.last == "\n" ? prefix.dropLast() : prefix))
+      }
+      Text(marked(left, text[range], right)).id(target)
+        .accessibilityIdentifier("findPassage")
+      if block != nil && !suffix.isEmpty {
+        Text(verbatim: String(suffix.first == "\n" ? suffix.dropFirst() : suffix))
+      }
+    }.font(font).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+  }
+
+  private var font: Font {
+    if case .code? = block { return MarkdownCodeBlock.codeFont }
+    return .body
+  }
+
+  private func marked(_ before: Substring, _ match: Substring, _ after: Substring) -> AttributedString {
+    var marked = AttributedString(String(match))
+    marked.backgroundColor = .yellow
+    marked.foregroundColor = .black
+    return AttributedString(String(before)) + marked + AttributedString(String(after))
   }
 }

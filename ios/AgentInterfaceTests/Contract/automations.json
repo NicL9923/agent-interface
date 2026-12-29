@@ -5,6 +5,7 @@
     "routines": [
       {
         "id": "00000000-0000-4000-8000-000000000001",
+        "revision": 2,
         "botId": "garden",
         "name": "Watering reminder",
         "prompt": "Remind me to water.",
@@ -25,6 +26,7 @@
       },
       {
         "id": "00000000-0000-4000-8000-000000000002",
+        "revision": 2,
         "botId": "household",
         "name": "Morning brief",
         "prompt": "Prepare a morning brief.",

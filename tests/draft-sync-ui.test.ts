@@ -182,6 +182,29 @@ const isDraftSave = (path: string, method?: string) =>
   path === "/bots/shared/draft" && method === "PUT";
 
 describe("draft sync across devices", () => {
+  it("keeps a fresh local note through a draft outage and asks about a competing phone edit", async () => {
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (path, init) => {
+      if (path.startsWith("/bots/shared/"))
+        throw new ApiError("Disconnected", 503, "CONNECTION_UNAVAILABLE");
+      return serve(path, init);
+    });
+    await renderApp();
+    expect(textarea().disabled).toBe(false);
+    await type("Here");
+    await advance(500);
+    expect(cached("shared")).toMatchObject({ text: "Here", dirty: true });
+    expect(draftPuts("shared")).toHaveLength(0);
+    phone.edit("shared", "From phone");
+    await refreshDraft();
+    expect(textarea().value).toBe("Here");
+    expect(cached("shared").otherDraft.text).toBe("From phone");
+    await click("Compare drafts");
+    await click("Keep this draft");
+    await advance(500);
+    expect(draft("shared").text).toBe("Here");
+  });
+
   it("keeps a reverted edit unsaved until an older save lands, then saves the revert", async () => {
     phone.edit("shared", "A");
     await renderApp();

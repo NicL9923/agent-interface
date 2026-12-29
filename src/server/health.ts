@@ -20,6 +20,9 @@ export interface Check {
 type Name =
   | "database"
   | "worker"
+  | "scheduler"
+  | "discovery"
+  | "receipts"
   | "webPush"
   | "apns"
   | "backup"
@@ -42,6 +45,9 @@ const required: Name[] = ["database", "worker", "metadataFloor", "isolation"];
 const labels: Record<Name, string> = {
   database: "The app database",
   worker: "The background worker",
+  scheduler: "Scheduled work",
+  discovery: "Event discovery",
+  receipts: "Message receipt recovery",
   webPush: "Browser notification delivery",
   apns: "iPhone and iPad notification delivery",
   backup: "App backups",
@@ -158,6 +164,7 @@ export class HealthMonitor {
     private deps: {
       store: Store;
       worker: BackgroundWorker;
+      schedulerPoll?: () => number | undefined;
       config: Config;
       log?: Log;
       metadataProbe?: MetadataProbe;
@@ -192,6 +199,9 @@ export class HealthMonitor {
     const [
       database,
       worker,
+      scheduler,
+      discovery,
+      receipts,
       webPush,
       apns,
       backup,
@@ -204,6 +214,13 @@ export class HealthMonitor {
     ] = await Promise.all([
       settle(() => this.database()),
       settle(() => this.worker(now)),
+      settle(() =>
+        this.progress(now, this.deps.schedulerPoll !== undefined, this.deps.schedulerPoll?.()),
+      ),
+      settle(() =>
+        this.progress(now, delivery.discoveryEnabled === true, delivery.discovery?.lastSuccessAt),
+      ),
+      settle(() => this.receipts(now)),
       settle(() => this.push("Web Push", config.vapidPublicKey, delivery.webPush, now)),
       settle(() => this.push("APNs", config.apns, delivery.apns, now)),
       settle(() => this.backup(now)),
@@ -217,6 +234,9 @@ export class HealthMonitor {
     const checks = {
       database,
       worker,
+      scheduler,
+      discovery,
+      receipts,
       webPush,
       apns,
       backup,
@@ -233,6 +253,26 @@ export class HealthMonitor {
   private database(): Check {
     this.deps.store.ping();
     return { status: "ok", detail: "Responding" };
+  }
+  private progress(now: number, enabled: boolean, last?: number): Check {
+    if (!enabled) return { status: "unconfigured", detail: "Not running" };
+    if (last === undefined && now - this.deps.worker.createdAt < 2 * minute)
+      return { status: "ok", detail: "Starting" };
+    return {
+      status: last === undefined || now - last >= 2 * minute ? "warn" : "ok",
+      detail:
+        last === undefined
+          ? "No successful poll since start"
+          : `Last successful poll ${ago(now - last)} ago`,
+    };
+  }
+  private receipts(now: number): Check {
+    const oldest = this.deps.store.submissions.oldestUncertain(now - 24 * hour);
+    if (oldest === null) return { status: "ok", detail: "No outstanding receipts" };
+    return {
+      status: now - oldest >= 10 * minute ? "warn" : "ok",
+      detail: `Oldest outstanding receipt ${ago(now - oldest)} old`,
+    };
   }
   private worker(now: number): Check {
     const { loop, createdAt } = this.deps.worker;

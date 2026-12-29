@@ -1,0 +1,8 @@
+{
+  "request": "PUT /api/routines/00000000-0000-4000-8000-000000000001",
+  "response": {
+    "error": "This routine changed since you opened it. Copy any edits you want to keep, then reopen the routine to see the latest version.",
+    "detail": "This routine changed since you opened it. Copy any edits you want to keep, then reopen the routine to see the latest version.",
+    "code": "routine_conflict"
+  }
+}

@@ -48,8 +48,8 @@ extension AppStore {
         prewarmConversation(chat)
       }
       let cachedDraft: Draft? = read(key(.draft, id))
-      draft = cachedDraft ?? Draft()
-      draftReady = cachedDraft != nil
+      draft = cachedDraft ?? Draft(awaitingRemote: true)
+      draftReady = true
     }
     restoredRosterAt = snapshot.savedAt
     offlineSavedAt = snapshot.selected.flatMap { conversationCapturedAt[$0] } ?? snapshot.savedAt
@@ -79,8 +79,8 @@ extension AppStore {
       selectedBotId = id
       conversation = conversationCache[id]
       let cachedDraft: Draft? = read(key(.draft, id))
-      draft = cachedDraft ?? Draft()
-      draftReady = cachedDraft != nil
+      draft = cachedDraft ?? Draft(awaitingRemote: true)
+      draftReady = true
     }
     activityHeld = false
     updateActivity()
@@ -149,6 +149,7 @@ extension AppStore {
           let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(started.baseURL)),
           let expires = ServerDate.parse(expiry), expires > date()
         {
+          Task.detached(priority: .utility) { OfflineCopies.pruneExpired(library: url) }
           offlineLoad = Task { await OfflineLibrary.load(url) }
         }
         // Start live bootstrap immediately in parallel with OfflineLibrary decoding and SSE startup.
@@ -208,6 +209,9 @@ extension AppStore {
     // Chats the notification extension saved while away, read and decoded off the main actor.
     await absorbPrefetchedConversationsInBackground()
     if !sessionExpired {
+      if wasBackgrounded, let url = offlineURL {
+        Task.detached(priority: .utility) { OfflineCopies.pruneExpired(library: url) }
+      }
       let failing = failures > 0 || appUnavailable || chatReadWaits || deviceOffline
       // Rotate URLSession pools so warm-resume never stalls on half-open/blackholed keep-alives.
       if wasBackgrounded || failing { api?.evictConnections() }
@@ -323,6 +327,7 @@ extension AppStore {
         CriticalAlarmManager.shared.cancelAll()
         UserDefaults.standard.set(nextScope, forKey: DeviceDefaults.signedInScope)
         try saveToken(result.token, api.baseURL.absoluteString)
+        if let priorScope { AttachmentUploads.clear(scope: priorScope) }
         leaveAccount(nextToken: result.token)
       } else {
         UserDefaults.standard.set(nextScope, forKey: DeviceDefaults.signedInScope)
@@ -486,6 +491,9 @@ extension AppStore {
       }
       guard self.api === api else { return false }
       let leavingScope = scope
+      if let owner = leavingScope ?? UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope) {
+        AttachmentUploads.clear(scope: owner)
+      }
       clearOfflineLibrary()
       clearNotificationPrefetch()
       SecondaryChatModel.clearAll(forScope: leavingScope)
@@ -555,6 +563,7 @@ extension AppStore {
     openedFile = nil
     searchRequest = nil
     savedRequest = nil
+    savedItemRequest = nil
     automationsRequest = nil
     outputsRequest = nil
     listsRequest = nil

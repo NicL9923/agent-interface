@@ -11,7 +11,8 @@ import type {
 import { applyMergePatch, MERGE_PATCH } from "../shared/merge-patch.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { visible } from "./bot-access.js";
+import { widgetActivity } from "./confirmation-routes.js";
+import { visible, redactAgents, type Roster } from "./bot-access.js";
 import { mainEligible } from "../shared/main-assistant.js";
 import type { BotDirectory } from "./bot-routes.js";
 import { channelsFor } from "./channel-routes.js";
@@ -117,6 +118,7 @@ export function installBootstrapRoutes(
     runtime: Runtime;
     store: Store;
     directory: BotDirectory;
+    roster: Roster;
     snapshot: RuntimeSnapshots;
     /** The native harnesses new assistants can use. */
     probeHarnesses?: () => Promise<HarnessOption[]>;
@@ -143,7 +145,17 @@ export function installBootstrapRoutes(
     ]);
     const preferences = preferencesFor(user.id);
     const channels = channelsFor(store, user.id, preferences.mainBotId, read.bots);
+    const activity =
+      lean && (req.query as { activity?: string }).activity === "1" && read.connection.connected
+        ? widgetActivity(
+            runtime,
+            store,
+            read.bots,
+            await redactAgents(store, collaborators.roster, user.id),
+          )
+        : undefined;
     return {
+      ...(activity && { widgetActivity: activity }),
       user,
       household: store.accounts.users().filter((member) => allowedIdentity(config, member)),
       preferences,

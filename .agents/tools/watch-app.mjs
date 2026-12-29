@@ -19,6 +19,9 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const appChecks = {
   database: "The app database",
   worker: "The background worker",
+  scheduler: "Scheduled work",
+  discovery: "Event discovery",
+  receipts: "Message receipt recovery",
   webPush: "Browser notification delivery",
   apns: "iPhone and iPad notification delivery",
   metadataFloor: "The metadata egress floor",

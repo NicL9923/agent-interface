@@ -110,19 +110,32 @@ and make changes** can only read. Removed and checked items age out with history
 
 ## Drafts and search
 
-Concurrent edits pause sending and sync until you compare drafts and choose one. Search
-includes filenames and routine previews, warns of incomplete results and pages from the
-oldest match.
+Draft offline, then compare conflicting edits before sending. Interrupted attachments wait
+for you to retry. **First unread** and **Resume reading** return to earlier messages.
+**Find** steps through individual matches, including collapsed code. Search covers retained
+messages, filenames and routine results, with older pages and warnings for incomplete results.
+
+## Offline copies
+
+Open an assistant's details, choose **Keep offline**, and save a snapshot of the loaded
+messages. Download the files you need separately. A snapshot holds up to 2 MiB of messages
+and the device allows 100 MiB total including files. Copies last up to seven days and belong
+to the current sign-in. Remove individual files or the whole snapshot from the same screen.
+On a shared browser, anyone using your signed-in profile can open **Offline copies** when
+the app cannot connect. Sign out to clear them.
 
 ## Voice
 
 Web requires HTTPS or localhost, microphone permission and `MediaRecorder`. Record up to
 2 minutes or 8 MiB. **Stop and review** returns to the original draft across web navigation.
 Leaving iOS chat stops recording and keeps the audio. Sending waits for transcription or
-discard. Retry failed recordings.
+discard. On supported browsers, choose **Settings > Set up offline dictation** while
+connected. Offline recordings use on-device transcription where available. Only an explicit
+retry sends a failed recording to the server.
 
 The speaker button on a completed reply plays server-generated speech through a short-lived,
-single-use URL bound to the signed-in account, one reply at a time, with **Stop speaking**.
+single-use URL bound to the signed-in account. Pause or resume the current reply, drag to
+another point, or choose a speed from 0.75× to 2×. **Stop speaking** releases the recording.
 Provider credentials stay on the server.
 
 ### Live Talk

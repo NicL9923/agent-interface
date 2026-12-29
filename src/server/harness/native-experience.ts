@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import {
@@ -31,21 +32,34 @@ import type { Store } from "../store.js";
 
 const MAX_PREVIEW_RUNS = 5;
 
-export function searchNativeTranscripts(
+export async function searchNativeTranscripts(
   store: Store,
   bots: readonly Pick<ManagedBotRecord, "id" | "name">[],
   query: string,
   before: (SearchCursor & { bot: string }) | undefined,
   readable: (botId: string, seq: number) => boolean,
-): SearchHit[] {
+): Promise<SearchHit[]> {
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
-  const hits = store.transcripts.search([...names.keys()], query, {
-    limit: SEARCH_PAGE_SIZE + 1,
-    chronological: true,
-    before,
-    highlight: false,
-    readable,
-  });
+  const hits = [];
+  let cursor = before;
+  do {
+    let next: typeof before;
+    hits.push(
+      ...store.transcripts.search([...names.keys()], query, {
+        limit: SEARCH_PAGE_SIZE + 1 - hits.length,
+        chronological: true,
+        before: cursor,
+        highlight: false,
+        readable,
+        resume: (position) => {
+          next = position;
+        },
+      }),
+    );
+    if (!next) break;
+    await setImmediate();
+    cursor = next;
+  } while (hits.length <= SEARCH_PAGE_SIZE);
   return hits.map((hit) => ({
     botId: hit.botId,
     botName: names.get(hit.botId)!,
@@ -239,7 +253,13 @@ export function createNativeExperienceHandler({
 
       case "search": {
         const before = input.before && { ...input.before, bot: bot.id };
-        const results = searchNativeTranscripts(store, [bot], input.query, before, input.readable);
+        const results = await searchNativeTranscripts(
+          store,
+          [bot],
+          input.query,
+          before,
+          input.readable,
+        );
         return results as ExperienceResult<R["operation"]>;
       }
 

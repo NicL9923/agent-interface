@@ -1,6 +1,7 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { installRoutineSearch } from "./store-search.js";
 import {
   dropLegacyTranscriptFtsIfReady,
   fileNames,
@@ -121,6 +122,10 @@ const additions = `
   -- Idempotency receipts for routine creation, scoped to creator and canonical payload hash.
   -- Written in the same SQLite transaction as the native routine and its recipients.
   CREATE TABLE IF NOT EXISTS routine_create_receipts(request_id TEXT PRIMARY KEY NOT NULL,creator_id TEXT NOT NULL,bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,payload_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS notification_retries(
+    outbox_id TEXT NOT NULL REFERENCES outbox(id) ON DELETE CASCADE, endpoint TEXT NOT NULL,
+    attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL, PRIMARY KEY(outbox_id,endpoint)
+  );
   -- The notification tag actually sent to each endpoint, so digest clears match what iOS displayed.
   CREATE TABLE IF NOT EXISTS notification_delivery_tags(outbox_id TEXT NOT NULL,endpoint TEXT NOT NULL,tag TEXT NOT NULL,PRIMARY KEY(outbox_id,endpoint));
   -- Each assistant's live Talk voice.
@@ -413,6 +418,13 @@ const additions = `
   CREATE TABLE IF NOT EXISTS native_owner_only_runs(run_id TEXT PRIMARY KEY NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE);
   -- Group chats a run could not post to.
   CREATE TABLE IF NOT EXISTS native_run_room_failures(run_id TEXT NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE,room_id TEXT NOT NULL,room_name TEXT NOT NULL,PRIMARY KEY(run_id,room_id));
+  CREATE TABLE IF NOT EXISTS native_run_room_outbox(
+    run_id TEXT NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE,
+    room_id TEXT NOT NULL, message_id TEXT NOT NULL UNIQUE, payload_json TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(run_id,room_id)
+  );
+  CREATE INDEX IF NOT EXISTS native_room_retry_due ON native_run_room_outbox(retry_at);
   -- END native_routines
   -- BEGIN reminders
   -- One alert at an exact time. fired_at is set in the transaction that queues its notification.
@@ -831,11 +843,14 @@ export class StoreDatabase {
     });
     migrateUsageDetail(this.db);
     this.transaction(() => {
+      installRoutineSearch(this.db);
       this.db.exec(transcriptSearchSchema);
       dropLegacyTranscriptFtsIfReady(this);
     });
     migrateTrackedTasks(this.db);
     migrateRoutineReceipts(this.db);
+    addColumn(this.db, "native_routines", "revision", "INTEGER NOT NULL DEFAULT 1");
+    addColumn(this.db, "native_routines", "deferred_due_at", "INTEGER");
     this.transaction(() => migrateRoutineAllowance(this.db));
     // Rollback-safe: older releases neither read nor write it.
     addColumn(this.db, "action_confirmations", "approve_label", "TEXT");

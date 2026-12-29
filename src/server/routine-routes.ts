@@ -28,7 +28,7 @@ import {
 import { allowedIdentity, type Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import { ianaTimezone, id, quietHoursSchema } from "./schemas.js";
-import { assertValidRoutineBody } from "./store-native-routines.js";
+import { assertRoutineRevision, assertValidRoutineBody } from "./store-native-routines.js";
 import type { Store } from "./store.js";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
@@ -314,7 +314,7 @@ export function installRoutineRoutes(
   };
   const saveRoutine = async (
     req: FastifyRequest,
-    rawInput: ApiBody<"POST /routines">,
+    rawInput: ApiBody<"POST /routines"> & { revision?: number },
     routineId?: string,
   ) => {
     const userId = signedIn(req).id;
@@ -349,7 +349,10 @@ export function installRoutineRoutes(
       : undefined;
     if (routineId && (!previous || previous.botId !== input.botId))
       throw httpError(404, "Routine not found");
-    if (previous) assertNotManaged(store, previous);
+    if (previous) {
+      assertNotManaged(store, previous);
+      assertRoutineRevision(previous.revision, input.revision);
+    }
     // Compare against native state before forwarding updates. This also preserves
     // uneditable settings and avoids revalidating an untouched, missing script/source.
     for (const key of [
@@ -442,6 +445,7 @@ export function installRoutineRoutes(
         : undefined;
       if (routineId && (!current || current.botId !== input.botId))
         throw httpError(404, "Routine not found");
+      if (current) assertRoutineRevision(current.revision, input.revision);
       if (routineId) store.routines.adoptLegacyRecipients(all);
       // An omitted script stays, so what decides is whether the saved routine will run one.
       const needsScriptRight =
@@ -505,7 +509,7 @@ export function installRoutineRoutes(
     app,
     "PUT /routines/:id",
     {
-      body: routineSchema,
+      body: routineSchema.extend({ revision: z.number().int().positive().optional() }),
       before: async (req) => {
         await requireCapability("routines", namedBot(req.body));
         await assertRoutineEditable(

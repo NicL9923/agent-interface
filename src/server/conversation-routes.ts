@@ -31,15 +31,8 @@ import {
   type TurnEvent,
 } from "../shared/types.js";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
-import {
-  formatBytes,
-  MAX_ATTACHMENTS,
-  MAX_DOWNLOAD_BYTES,
-  MAX_UPLOAD_BYTES,
-  normalizeMime,
-  UPLOAD_KINDS,
-  UPLOAD_MIME_TYPES,
-} from "../shared/uploads.js";
+import { MAX_ATTACHMENTS, MAX_DOWNLOAD_BYTES, normalizeMime } from "../shared/uploads.js";
+import { installUploadRoutes } from "./attachment-uploads.js";
 import { accountMarker } from "./apns.js";
 import { apiRoute, type ApiRequest } from "./api-route.js";
 import { signedIn, stillSignedIn } from "./auth.js";
@@ -1025,25 +1018,7 @@ export function installConversationRoutes(
     store.notifications.chatPresence(signedIn(req).id, req.params.id, client, state);
     return { ok: true };
   });
-  apiRoute(app, "POST /bots/:id/uploads", {}, async (req) => {
-    await requireCapability("uploads", req.params.id);
-    const file = await req.file();
-    if (!file) throw httpError(400, "No file provided");
-    const mime = normalizeMime(file.mimetype);
-    if (!(UPLOAD_MIME_TYPES as readonly string[]).includes(mime))
-      throw httpError(415, `Use ${UPLOAD_KINDS}.`);
-    const data = await file.toBuffer();
-    if (file.file.truncated)
-      throw httpError(
-        413,
-        `${file.filename || "This file"} is larger than ${formatBytes(MAX_UPLOAD_BYTES)}.`,
-      );
-    return runtime.upload(req.params.id, {
-      name: file.filename,
-      mime,
-      data,
-    });
-  });
+  installUploadRoutes(app, runtime, requireCapability);
   // Stays no-store like every API response. An id is signed over a path, not a version, so an
   // overwritten artifact keeps its URL, and a browser cache is shared by whoever signs in next.
   app.get("/api/files/:id", async (req, reply) => {

@@ -1,22 +1,23 @@
 import type { GroupRoom, RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
-import { NotFound } from "../../shared/errors.js";
+import { NotFound, RuntimeRefusal } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
 import type { UsageSource } from "../../shared/discovery.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { isSilentAnswer } from "../../shared/main-assistant.js";
 import { formatCronDeliveryPrefix, type RoutineRunStatus } from "../../shared/routine-runs.js";
 import type { FileRef, Routine, RoutineSaveContext, RuntimeEvent } from "../../shared/types.js";
-import { roomLeaks } from "../collaboration.js";
+import { isMainAssistant, roomLeaks } from "../collaboration.js";
 import { googleServicesFor } from "../google/connections.js";
 import { safeError, type Log } from "../logging.js";
 import { managedRoutineKind, managedRoutinePrompt, managedRunContext } from "../main-assistant.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
-import { NativeScheduler, RunSkipped } from "../scheduler.js";
+import { NativeScheduler, RunSkipped, isInQuietHours } from "../scheduler.js";
 import {
   assertValidRoutineBody,
   type NativeRoutine,
   type NativeTrial,
   type NativeRoutineRun,
+  type RoutineRoomDelivery,
 } from "../store-native-routines.js";
 import type { Store } from "../store.js";
 import { filterHarnessEnv } from "./process-spawn.js";
@@ -24,6 +25,7 @@ import { runRoutineScript } from "./routine-script.js";
 import type { WorkAccess } from "./turn-engine.js";
 
 export interface NativeRoutinesServiceOptions {
+  maxScheduledRuns?: number;
   log: Log;
   store: Store;
   runtimeId: string;
@@ -54,6 +56,7 @@ export interface NativeRoutinesServiceOptions {
   deliverToGroup: (
     roomId: string,
     input: {
+      messageId: string;
       routineId: string;
       routineName: string;
       text: string;
@@ -82,24 +85,10 @@ export interface NativeRoutinesService {
   stopRoutineRun: (botId: string, routineId: string) => Promise<boolean>;
   stopBotRuns: (botId: string) => Promise<void>;
   routineResults: (botId: string, routineId: string, sinceMs?: number) => Promise<RoutineResult[]>;
-  searchRoutineRuns: (
-    botIds: readonly string[],
-    query: string,
-  ) => Promise<
-    {
-      id: string;
-      routineId: string;
-      botId: string;
-      routineName: string;
-      title: string;
-      preview?: string;
-      startedAt: string;
-      finishedAt?: string;
-    }[]
-  >;
   routineOutput: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   runNow: (routineId: string) => Promise<NativeRoutineRun | undefined>;
   startTrial: (routineId: string, trial: NativeTrial) => void;
+  lastSuccessfulPollAt: () => number | undefined;
   start: () => void;
   stop: () => Promise<void>;
 }
@@ -116,6 +105,7 @@ function mapRoutineRunStatus(status: NativeRoutineRun["status"]): RoutineRunStat
  * and `NativeScheduler`.
  */
 export function createNativeRoutinesService({
+  maxScheduledRuns,
   log,
   store,
   runtimeId,
@@ -144,6 +134,7 @@ export function createNativeRoutinesService({
     const meta = store.nativeRoutines.getMeta(routine.id);
     return {
       id: routine.id,
+      revision: routine.revision,
       botId: routine.botId,
       name: routine.name,
       prompt: routine.prompt,
@@ -242,9 +233,94 @@ export function createNativeRoutinesService({
     return output;
   }
 
+  const presentationFor = (botId: string) => {
+    const managed = getBot(botId);
+    if (!managed) return undefined;
+    const stored = store.presentations.presentation(botId);
+    return {
+      ...stored,
+      shared: stored.shared ?? managed.shared,
+      ownerId: stored.ownerId ?? (managed.ownerId || undefined),
+    };
+  };
+
+  function postToRoom(delivery: RoutineRoomDelivery, now: number) {
+    const roomPostTtlMs = 24 * 60 * 60_000;
+    const { post, roomId, messageId, createdAt } = delivery;
+    const { botId, routineId, privateOwner, ...message } = post;
+    const room = store.nativeGroups.getRoom(roomId);
+    const failed = (retry = false) =>
+      store.nativeRoutines.settleRoomPost(delivery, now, {
+        name: room?.name ?? "a deleted chat",
+        retry,
+      });
+    const live = store.nativeRoutines.get(routineId);
+    const source = presentationFor(botId);
+    if (
+      !live ||
+      live.botId !== botId ||
+      !store.nativeRoutines.getRooms(live).includes(roomId) ||
+      !room ||
+      room.archivedAt !== undefined ||
+      !source ||
+      isMainAssistant(store, botId) ||
+      now - createdAt > roomPostTtlMs ||
+      (privateOwner && (source.shared || source.ownerId !== privateOwner)) ||
+      room.memberBotIds.some((id) => !presentationFor(id))
+    )
+      return failed();
+    const groupRoom: GroupRoom = {
+      room_id: room.id,
+      name: room.name,
+      members: room.memberBotIds.map((profile) => ({
+        member_id: profile,
+        profile,
+        handle: profile,
+        display_name: profile,
+      })),
+    };
+    if (roomLeaks(source, groupRoom, presentationFor)) return failed();
+    if (live.quietHours && isInQuietHours(live.quietHours, live.timezone, now)) {
+      store.nativeRoutines.deferRoomPost(
+        delivery,
+        Math.min(now + 60_000, createdAt + roomPostTtlMs + 1),
+      );
+      return;
+    }
+    try {
+      store.nativeRoutines.assertRoutineGroupDeliveryAllowed(live);
+      deliverToGroup(roomId, {
+        ...message,
+        messageId,
+        routineId,
+        mayAct: message.mayAct && live.allowUnattendedActions,
+      });
+    } catch (error) {
+      log.warn(
+        { routineId, error: safeError(error) },
+        "Could not post a routine result to a group chat",
+      );
+      return failed(!(error instanceof RuntimeRefusal));
+    }
+    store.nativeRoutines.settleRoomPost(delivery, now);
+  }
+
+  function deliverRoomPosts(deliveries: RoutineRoomDelivery[], now: number) {
+    for (const delivery of deliveries) {
+      try {
+        postToRoom(delivery, now);
+      } catch (error) {
+        // Even saving the outcome can fail. The outbox still owns this message ID.
+        log.warn({ error: safeError(error) }, "Could not settle a routine group chat post");
+      }
+    }
+  }
+
   const scheduler = new NativeScheduler(store.nativeRoutines, {
     log,
     tickIntervalMs: 15_000,
+    maxScheduledRuns,
+    retryDeliveries: (now) => deliverRoomPosts(store.nativeRoutines.dueRoomPosts(now), now),
     canRun: (routine) => getBot(routine.botId) !== undefined,
     managedQuietHours: (routine) =>
       store.checkIns.isCheckIn(routine.botId, routine.id) ? { start: "22:00", end: "07:00" } : null,
@@ -319,84 +395,52 @@ export function createNativeRoutinesService({
       const at = new Date().toISOString();
       const prefix = formatCronDeliveryPrefix(routine.name);
       const text = visibleText ? `${prefix}\n\n${visibleText}` : prefix;
-      store.transcripts.appendMessages(
-        routine.botId,
-        [
-          {
-            id: `routine-run-${run.id}`,
-            role: "assistant",
-            text,
-            ...(files?.length ? { files } : {}),
-            createdAt: at,
-            origin: {
-              kind: "scheduled",
-              visibility: "conversation",
-              name: routine.name,
-              title: routine.name,
-              routineId: routine.id,
-              runId: run.id,
-            },
-          },
-        ],
-        runtimeId,
-      );
-      onDelivered(routine.botId);
-      const presentationFor = (botId: string) => {
-        const managed = getBot(botId);
-        if (!managed) return undefined;
-        const stored = store.presentations.presentation(botId);
-        return {
-          ...stored,
-          shared: stored.shared ?? managed.shared,
-          ownerId: stored.ownerId ?? (managed.ownerId || undefined),
-        };
-      };
-      const sourcePresentation = presentationFor(routine.botId);
-      // Where the run was going when it started, less any chat removed since. One added since
-      // gets the next run.
+      // Save the assistant message and its original destinations together. A room
+      // added since the run started must never receive output meant for a private chat.
       const live = store.nativeRoutines.get(routine.id);
       const stillChosen = new Set(live ? store.nativeRoutines.getRooms(live) : []);
       const roomIds = (runRooms.get(run.id) ?? []).filter((id) => stillChosen.has(id));
       runRooms.delete(run.id);
-      for (const roomId of roomIds) {
-        const room = store.nativeGroups.getRoom(roomId);
-        const failed = () =>
-          store.nativeRoutines.recordRoomFailure(run.id, roomId, room?.name ?? "a deleted chat");
-        if (!room || room.archivedAt !== undefined) {
-          failed();
-          continue;
-        }
-        const groupRoom: GroupRoom = {
-          room_id: room.id,
-          name: room.name,
-          members: room.memberBotIds.map((profile) => ({
-            member_id: profile,
-            profile,
-            handle: profile,
-            display_name: profile,
-          })),
-        };
-        if (roomLeaks(sourcePresentation, groupRoom, presentationFor)) {
-          failed();
-          continue;
-        }
-        // One room that cannot take the post never stops the others: the chat already has the result.
-        try {
-          deliverToGroup(roomId, {
+      const deliveries = store.transaction(() => {
+        store.transcripts.appendMessages(
+          routine.botId,
+          [
+            {
+              id: `routine-run-${run.id}`,
+              role: "assistant",
+              text,
+              ...(files?.length ? { files } : {}),
+              createdAt: at,
+              origin: {
+                kind: "scheduled",
+                visibility: "conversation",
+                name: routine.name,
+                title: routine.name,
+                routineId: routine.id,
+                runId: run.id,
+              },
+            },
+          ],
+          runtimeId,
+        );
+        const source = presentationFor(routine.botId);
+        return store.nativeRoutines.queueRoomPosts(
+          run.id,
+          roomIds,
+          {
             routineId: routine.id,
+            botId: routine.botId,
             mayAct: routine.allowUnattendedActions,
             routineName: routine.name,
             text: visibleText,
+            ...(source?.shared === false && { privateOwner: source.ownerId }),
             ...(files?.length ? { files } : {}),
-          });
-        } catch (error) {
-          log.warn(
-            { routineId: routine.id, error: safeError(error) },
-            "Could not post a routine result to a group chat",
-          );
-          failed();
-        }
-      }
+          },
+          Date.now(),
+        );
+      });
+      onDelivered(routine.botId);
+      deliverRoomPosts(deliveries, Date.now());
       return true;
     },
     onSettled: (routine, run) => {
@@ -533,6 +577,7 @@ export function createNativeRoutinesService({
         timestamp,
         {
           rooms: roomIds,
+          expectedRevision: input.revision,
           revokeReaders: context?.revokeReaders,
           meta: {
             provider: input.provider !== undefined ? input.provider : prevMeta.provider,
@@ -593,19 +638,6 @@ export function createNativeRoutinesService({
       }));
     },
 
-    async searchRoutineRuns(botIds, query) {
-      return store.nativeRoutines.listRunHeads(botIds, query).map((run) => ({
-        id: run.id,
-        routineId: run.routineId,
-        botId: run.botId,
-        routineName: run.routineName,
-        title: run.routineName,
-        preview: run.outputHead ? excerpt(run.outputHead) : undefined,
-        startedAt: new Date(run.startedAt).toISOString(),
-        finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
-      }));
-    },
-
     async routineOutput(botId, routineId, resultId) {
       const bot = requireBot(botId);
       const existing = store.nativeRoutines.get(routineId);
@@ -638,6 +670,7 @@ export function createNativeRoutinesService({
       scheduler.startTrial(routineId, trial);
     },
 
+    lastSuccessfulPollAt: () => scheduler.lastSuccessfulPollAt,
     start() {
       scheduler.start();
     },

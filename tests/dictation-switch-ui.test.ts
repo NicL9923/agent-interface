@@ -247,6 +247,34 @@ describe("dictation across a chat switch in the app", () => {
     expect(mount.container.textContent).toContain("Added to your draft");
   });
 
+  it("holds a phone recording started offline through reconnect until an explicit retry", async () => {
+    stubMatchMedia(true);
+    history.replaceState(null, "", "/?bot=ranch");
+    await mount.render(createElement(App));
+    await advance(0);
+    await typeInto(composer(), "Existing draft");
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(buttonNamed("Record voice")!.disabled).toBe(false);
+    await press("Record voice");
+    await press("Back to assistants");
+    await advance(0);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await press("Stop and review");
+    await advance(0);
+    expect(transcribed).toEqual([]);
+    expect(buttonNamed("Retry transcription")!.disabled).toBe(false);
+    expect(buttonNamed("Send message")!.disabled).toBe(true);
+    await press("Retry transcription");
+    expect(transcribed).toEqual(["ranch"]);
+    await act(async () => finishTranscript("new words"));
+    expect(composer().value).toContain("Existing draft");
+    expect(composer().value).toContain("new words");
+  });
+
   it("reads live offline state from the app when stopping cross-chat dictation after VoiceControls unmounts", async () => {
     stubMatchMedia(true);
     history.replaceState(null, "", "/?bot=ranch");

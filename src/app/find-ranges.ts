@@ -1,63 +1,71 @@
 export const readable = ".message-markdown, .message-text";
-/** The words each shown message reads, without names, times or tool output. */
+
+/** Omit the code block's Copy / Wrap buttons. Highlighting can split one word over several spans. */
+function readableText(item: HTMLElement) {
+  let text = "";
+  const nodes: { node: Node; start: number; end: number }[] = [];
+  for (const block of item.querySelectorAll(readable)) {
+    if (text) text += "\n";
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest(".markdown-code-header, .markdown-code-footer")) continue;
+      const value = node.textContent;
+      if (!value) continue;
+      const start = text.length;
+      text += value;
+      nodes.push({ node, start, end: text.length });
+    }
+  }
+  return { text, nodes };
+}
+
 export function shownMessages(container: HTMLElement) {
   return [...container.querySelectorAll<HTMLElement>("article[data-message-id]")].map((item) => ({
     id: item.dataset.messageId!,
-    text: [...item.querySelectorAll(readable)].map((node) => node.textContent ?? "").join("\n"),
+    text: readableText(item).text,
   }));
 }
-function visitMatchSpans(
-  item: HTMLElement,
-  needle: string,
-  visit: (node: Node, start: number, end: number) => void,
-) {
-  // An empty needle matches at every index forever; callers guard it, and so does this.
-  if (!needle) return;
-  for (const block of item.querySelectorAll(readable)) {
-    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = (node.textContent ?? "").toLocaleLowerCase();
-      for (
-        let at = text.indexOf(needle);
-        at >= 0 && at + needle.length <= (node.textContent ?? "").length;
-        at = text.indexOf(needle, at + needle.length)
-      ) {
-        visit(node, at, at + needle.length);
-      }
-    }
+
+/** Match against the original text, so Unicode casing cannot move DOM offsets. */
+export function occurrences(text: string, needle: string) {
+  if (!needle) return [];
+  const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.matchAll(new RegExp(literal, "giu"));
+}
+
+function spans(item: HTMLElement, needle: string) {
+  const { text, nodes } = readableText(item);
+  const result: StaticRangeInit[] = [];
+  let i = 0;
+  for (const match of occurrences(text, needle)) {
+    const start = match.index,
+      end = start + match[0].length;
+    while (nodes[i].end <= start) i++;
+    const first = nodes[i];
+    while (nodes[i].end < end) i++;
+    result.push({
+      startContainer: first.node,
+      startOffset: start - first.start,
+      endContainer: nodes[i].node,
+      endOffset: end - nodes[i].start,
+    });
   }
+  return result;
 }
-/** Live DOM ranges of each match inside a message, for layout queries such as getBoundingClientRect. */
+
+function liveRange(span: StaticRangeInit) {
+  const range = document.createRange();
+  range.setStart(span.startContainer, span.startOffset);
+  range.setEnd(span.endContainer, span.endOffset);
+  return range;
+}
+
 export function matchRanges(item: HTMLElement, needle: string) {
-  const ranges: Range[] = [];
-  visitMatchSpans(item, needle, (node, start, end) => {
-    const range = document.createRange();
-    range.setStart(node, start);
-    range.setEnd(node, end);
-    ranges.push(range);
-  });
-  return ranges;
+  return spans(item, needle).map(liveRange);
 }
-/** Static text ranges of each match inside a message, for the CSS highlight registry. */
+
 export function matchStaticRanges(item: HTMLElement, needle: string): AbstractRange[] {
-  const ranges: AbstractRange[] = [];
-  const hasStatic = typeof StaticRange !== "undefined";
-  visitMatchSpans(item, needle, (node, start, end) => {
-    if (hasStatic) {
-      ranges.push(
-        new StaticRange({
-          startContainer: node,
-          startOffset: start,
-          endContainer: node,
-          endOffset: end,
-        }),
-      );
-    } else {
-      const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, end);
-      ranges.push(range);
-    }
-  });
-  return ranges;
+  return spans(item, needle).map((span) =>
+    typeof StaticRange !== "undefined" ? new StaticRange(span) : liveRange(span),
+  );
 }

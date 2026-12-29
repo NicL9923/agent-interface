@@ -57,7 +57,7 @@ extension ConversationView {
 
   var findBar: some View {
     let matches = matches
-    let position = findTarget.flatMap { id in matches.firstIndex { $0.id == id } }
+    let position = findTarget.flatMap { target in matches.firstIndex { target.identifies($0) } }
     let current = findHits?.query == findQuery ? findHits : nil
     return VStack(spacing: 0) {
       if let current, current.failed || current.partial {
@@ -150,7 +150,7 @@ extension ConversationView {
   func find(_ delta: Int) {
     let matches = matches
     guard !matches.isEmpty else { findTarget = nil; return }
-    let current = findTarget.flatMap { id in matches.firstIndex { $0.id == id } }
+    let current = findTarget.flatMap { target in matches.firstIndex { target.identifies($0) } }
     let index: Int
     if let current { index = (current + delta + matches.count) % matches.count }
     else if delta == 0 { guard let loaded = matches.firstIndex(where: \.loaded) else { return }; index = loaded }
@@ -158,7 +158,7 @@ extension ConversationView {
     let match = matches[index]
     jumpToLatestTask?.cancel(); jumpToLatestTask = nil
     scroll.startReading()
-    findTarget = match.id
+    findTarget = FindMatches.Target(id: match.id, occurrence: match.occurrence, query: findQuery.trimmingCharacters(in: .whitespacesAndNewlines))
     if match.loaded { store.cancelOpeningAtMessage(); highlight(match.id) }
     else { Task { await store.openConversation(botId: bot.id, atMessage: match.id) } }
   }
@@ -607,17 +607,71 @@ enum FindMatches {
   struct Match: Equatable {
     var id: String
     var loaded: Bool
+    var occurrence = 0
+  }
+  /// A remote match still names the first occurrence once its page arrives.
+  struct Target: Hashable {
+    var id: String
+    var occurrence: Int
+    var query: String
+    func identifies(_ match: Match) -> Bool { match.id == id && match.occurrence == occurrence }
+  }
+  struct Passage {
+    var text: String
+    var range: Range<String.Index>
+    var block: Int?
+  }
+  static func ranges(in text: String, query: String) -> [Range<String.Index>] {
+    guard !query.isEmpty else { return [] }
+    var ranges: [Range<String.Index>] = []
+    var start = text.startIndex
+    while start < text.endIndex,
+      let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+        range: start..<text.endIndex, locale: .current), range.upperBound > start {
+      ranges.append(range)
+      start = range.upperBound
+    }
+    return ranges
+  }
+  /// Search the same prose and code the reader sees. In particular, link destinations and
+  /// embedded document markup never become visible as a side effect of searching.
+  static func readable(_ block: MarkdownBlock) -> String {
+    switch block {
+    case .paragraph(let text), .heading(_, let text):
+      return String(MarkdownCache.shared.attributed(text).characters)
+    case .code(_, let code), .math(let code), .mermaid(let code): return code
+    case .quote(let blocks): return blocks.map(readable).joined(separator: "\n")
+    case .list(let list): return list.items.flatMap(\.blocks).map(readable).joined(separator: "\n")
+    case .table(let table):
+      return (table.header + table.rows.flatMap { $0 }).map { String(MarkdownCache.shared.attributed($0).characters) }.joined(separator: "\n")
+    case .rule: return ""
+    }
+  }
+  static func blocks(_ message: Message) -> [MarkdownBlock] {
+    if message.isAgentExchange {
+      let handoff = AgentHandoff(message: message)
+      return [.paragraph(handoff.incoming?.body ?? (message.toolCall == nil ? message.text : handoff.body))]
+    }
+    let text = message.isReply ? ReplyCards.spokenText(message.text) : message.text
+    return MarkdownCache.shared.blocks(text, softBreaks: !message.isReply)
+  }
+  static func passages(_ message: Message, query: String) -> [Passage] {
+    var results: [Passage] = []
+    func append(_ text: String, block: Int?) {
+      for range in ranges(in: text, query: query) {
+        results.append(Passage(text: text, range: range, block: block))
+      }
+    }
+    for (index, block) in blocks(message).enumerated() { append(readable(block), block: index) }
+    for file in message.files ?? [] { append(file.name, block: nil) }
+    return results
   }
   static func merge(loaded messages: [Message], query: String, hits: [SearchHit], botId: String, sessionId: String?) -> [Match] {
-    guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-    let local = AgentHandoff.displayMessages(messages).filter { $0.isConversationVisible || $0.isAgentExchange }.filter {
-      let text: String
-      if $0.isAgentExchange {
-        let handoff = AgentHandoff(message: $0)
-        text = handoff.incoming?.body ?? ($0.toolCall == nil ? $0.text : handoff.body)
-      } else { text = $0.text }
-      return text.localizedStandardContains(query) || ($0.files ?? []).contains { $0.name.localizedStandardContains(query) }
-    }.map { Match(id: $0.id, loaded: true) }
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    let local = AgentHandoff.displayMessages(messages).filter { $0.isConversationVisible || $0.isAgentExchange }.flatMap { message in
+      passages(message, query: trimmed).indices.map { Match(id: message.id, loaded: true, occurrence: $0) }
+    }
     // Only the canonical session's hits open the live chat; other sessions keep their history views.
     guard let sessionId else { return local }
     let known = Set(messages.map(\.id))

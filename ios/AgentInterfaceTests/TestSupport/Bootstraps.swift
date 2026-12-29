@@ -30,6 +30,7 @@ func minimalBootstrap(
     $0.nativeApp = nil
     $0.harnesses = nil
     $0.channels = nil
+    $0.widgetActivity = nil
     change(&$0)
   }
 }

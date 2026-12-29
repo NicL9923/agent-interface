@@ -167,7 +167,18 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
       readPosition: { messageId: "a1" },
     };
 
-    await renderConversation(convo);
+    const openMessage = vi.fn();
+    await renderConversation(convo, {
+      history: { atLatest: true, complete: true, openMessage } as unknown as Props["history"],
+    });
+    const unread = mount.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="First unread"]',
+    )!;
+    expect(unread).not.toBeNull();
+    expect(openMessage).not.toHaveBeenCalled();
+    await act(async () => unread.click());
+    expect(openMessage).toHaveBeenCalledWith("u2");
+    expect(mount.container.querySelector('button[aria-label="First unread"]')).toBeNull();
     const dayDividers = [
       ...mount.container.querySelectorAll('[role="separator"].transcript-day-divider'),
     ];

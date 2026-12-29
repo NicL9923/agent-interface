@@ -1,5 +1,6 @@
 import {
   Activity,
+  lazy,
   useCallback,
   useEffect,
   useInsertionEffect,
@@ -158,6 +159,8 @@ export function App() {
   return <AccountApp key={shown.generation} start={shown.start.start} />;
 }
 
+const OfflineCopies = lazy(() => import("./app/OfflineCopies"));
+
 function Connecting({ unavailable = false, retry }: { unavailable?: boolean; retry?: () => void }) {
   return (
     <main className="welcome m-0 flex min-h-dvh w-full flex-col justify-center [padding:max(35px,env(safe-area-inset-top))_max(35px,env(safe-area-inset-right))_max(35px,env(safe-area-inset-bottom))_max(35px,env(safe-area-inset-left))] phone:[padding:max(28px,env(safe-area-inset-top))_max(28px,env(safe-area-inset-right))_max(28px,env(safe-area-inset-bottom))_max(28px,env(safe-area-inset-left))] [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[500px] [&_form]:mt-[25px] [&_h1]:mt-8 [&_h1]:text-[2.625rem] [&_h1]:leading-[1.12] [&_h1]:tracking-[-1px] phone:[&_h1]:text-4xl [&_p]:text-[0.9375rem] [&_p]:text-muted-text">
@@ -174,6 +177,11 @@ function Connecting({ unavailable = false, retry }: { unavailable?: boolean; ret
           : "Connecting to your household…"}
       </p>
       {unavailable && retry && <button onClick={retry}>Try again</button>}
+      {unavailable && (
+        <Loading loadingFallback={false} errorFallback={false}>
+          <OfflineCopies />
+        </Loading>
+      )}
     </main>
   );
 }
@@ -306,6 +314,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     dismissRefusals,
     previews,
     uploading,
+    hasPendingUploads,
     upload,
     retryUpload,
     cancelUpload,
@@ -399,7 +408,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     identityEpoch,
     readDraft: draftSource.get,
     setDraft,
-    draftReady,
+    draftReady: draftReady && !uploading,
     reviewed,
     connectionLost,
     setError,
@@ -1447,7 +1456,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onClose={() => sheetClosed("preferences")}
             closer={panelClose}
             onSignOut={signOut}
-            unsynced={!!draftSource.get().dirty || !!pending || uploads.length > 0}
+            unsynced={!!draftSource.get().dirty || !!pending || hasPendingUploads}
             onComputer={() => open({ kind: "computer" })}
             onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
             onChooseMain={() => {

@@ -77,17 +77,69 @@ extension AppStore {
   }
   /// Where the person has read to in `botId`'s chat, with the client it was read under. Nil unless that chat is
   /// the one open now, so a message and a client from two accounts, or two chats, never meet in one place.
+  /// Temporary `-inflight` streaming IDs are never recorded as a reading position.
   func readPlace(_ messageId: String, in botId: String) -> ReadPlace? {
-    guard let api, selectedBotId == botId, conversation?.botId == botId else { return nil }
-    return ReadPlace(messageId: messageId, botId: botId, client: api)
+    guard let id = TranscriptDividers.settledMessageId(messageId),
+          let api, selectedBotId == botId, conversation?.botId == botId else { return nil }
+    return ReadPlace(messageId: id, botId: botId, client: api, sessionId: conversationSessionId)
+  }
+  /// Keep only an ID, scoped to the server, member, assistant and conversation. While its `PUT` is
+  /// unacknowledged it wins over older server responses; once acknowledged, the server's
+  /// `readPosition` wins (including newer reads on other devices), with the synced local entry as
+  /// fallback when a cached offline copy carries no server `readPosition`.
+  func readingPosition(in botId: String) -> ReadPosition? {
+    guard let chat = conversation, chat.botId == botId else { return nil }
+    let local: ReadingPlace? = read(key(.readingPlace, botId))
+    let validLocal: ReadPosition? = {
+      guard let local, local.sessionId == chat.sessionId, local.savedAt.timeIntervalSinceNow > -7 * 86400,
+            let messageId = TranscriptDividers.settledMessageId(local.messageId),
+            chat.messages.contains(where: { $0.id == messageId }) || (chat.earlier ?? 0) > 0
+      else { return nil }
+      return ReadPosition(messageId: messageId)
+    }()
+    if let validLocal, local?.synced != true { return validLocal }
+    if let serverId = TranscriptDividers.settledMessageId(chat.readPosition?.messageId) {
+      return ReadPosition(messageId: serverId, scrollTop: chat.readPosition?.scrollTop)
+    }
+    return validLocal
   }
   /// Saves a place in its own chat, through its own client, whatever is open or signed in by now. The task ends
   /// once the position was saved or refused.
   @discardableResult func markRead(_ place: ReadPlace) -> Task<Void, Never> {
-    // A reading position is a hint, so a failed save stays quiet, as on the web.
-    Task {
-      let _: ReadPosition? = try? await place.client.write(
-        "/bots/\(APIClient.component(place.botId))/read-position", ReadPosition(messageId: place.messageId), method: "PUT")
+    guard let messageId = TranscriptDividers.settledMessageId(place.messageId) else { return Task {} }
+    let storageKey = place.client === api ? key(.readingPlace, place.botId) : nil
+    let saved: ReadingPlace?
+    if let storageKey {
+      let entry = ReadingPlace(sessionId: place.sessionId, messageId: messageId, savedAt: Date(), synced: false)
+      save(entry, storageKey)
+      saved = entry
+    } else {
+      saved = nil
+    }
+    return Task {
+      let acknowledged: ReadPosition? = try? await place.client.write(
+        "/bots/\(APIClient.component(place.botId))/read-position", ReadPosition(messageId: messageId), method: "PUT")
+      // Acknowledge only the exact entry this request saved, and only for the same sign-in.
+      guard let acknowledged, let storageKey, let saved,
+            place.client === api, key(.readingPlace, place.botId) == storageKey,
+            var current: ReadingPlace = read(storageKey),
+            current.sessionId == saved.sessionId,
+            current.messageId == saved.messageId,
+            current.savedAt == saved.savedAt
+      else { return }
+      let next = ReadPosition(
+        messageId: TranscriptDividers.settledMessageId(acknowledged.messageId) ?? messageId,
+        scrollTop: acknowledged.scrollTop)
+      if conversation?.botId == place.botId, conversation?.sessionId == place.sessionId,
+         conversation?.readPosition != next {
+        conversation?.readPosition = next
+      }
+      if conversationCache[place.botId]?.sessionId == place.sessionId,
+         conversationCache[place.botId]?.readPosition != next {
+        conversationCache[place.botId]?.readPosition = next
+      }
+      current.synced = true
+      save(current, storageKey)
     }
   }
   /// `markRead` once the reader pauses. Cancelling it while it waits saves nothing.
@@ -105,4 +157,11 @@ struct ReadPlace {
   var messageId: String
   var botId: String
   var client: APIClient
+  var sessionId: String? = nil
+}
+private struct ReadingPlace: Codable {
+  var sessionId: String?
+  var messageId: String
+  var savedAt: Date
+  var synced: Bool?
 }

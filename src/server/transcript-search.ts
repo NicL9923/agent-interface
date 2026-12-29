@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { SearchCursor } from "../shared/discovery.js";
+import type { SearchCursor, SearchOrder } from "../shared/discovery.js";
 import type { Message } from "../shared/types.js";
 import { safeError, type Log } from "./logging.js";
 import type { StoreDatabase } from "./store-database.js";
@@ -7,14 +7,9 @@ import type { StoreDatabase } from "./store-database.js";
 /**
  * Transcript search, newest and most relevant first.
  *
- * Every SQLite call blocks the server, so each query reads at most {@link MATCH_WINDOW} of the
- * newest matches, and snippets are built only for the rows returned.
- *
- * The order never uses corpus statistics that drift as messages arrive: all a page needs to
- * continue is its last hit's position and `upTo`, the newest row the first page could see.
+ * Rank bounded windows of whole matches before considering partial matches. A cursor remembers
+ * both the first page's high water mark and the current window, so new arrivals cannot move it.
  */
-
-/** How many of the newest matches one query weighs. Older matches of a commoner word are not listed. */
 export const MATCH_WINDOW = 1_000;
 const MAX_WORDS = 16;
 /** A partial match carries at least this share of the words' weight, so "the" alone is not one. */
@@ -141,7 +136,7 @@ export type TranscriptSearchHit = {
   role: Message["role"];
   createdAt: string | null;
   snippet: string;
-  order: { rank: number; upTo: number };
+  order: SearchOrder & { upTo: number };
 };
 export type TranscriptSearchOptions = {
   limit: number;
@@ -150,6 +145,8 @@ export type TranscriptSearchOptions = {
   /** Break ties by when it was said rather than when it was saved. */
   chronological?: boolean;
   before?: TranscriptSearchCursor;
+  /** Yield between batches if private or weak matches leave a page short. */
+  resume?: (cursor: TranscriptSearchCursor) => void;
   /**
    * Which messages the reader may see. It is asked only about ones another assistant could have
    * made private, and one it refuses neither matches nor weighs on the order.
@@ -187,7 +184,16 @@ export function searchTime(createdAt: string | null | undefined) {
 }
 
 type Match = { row: number; bot: string; seq: number; role: Message["role"]; at: string | null };
-type Ranked = Match & { rank: number; time: string };
+type Ranked = Match & SearchOrder & { time: string };
+
+const partial = (order: SearchOrder) => order.rank < fullRank(false, false);
+export function compareSearchOrder(a: SearchOrder, b: SearchOrder) {
+  return (
+    Number(partial(a)) - Number(partial(b)) ||
+    (b.window ?? Number.MAX_SAFE_INTEGER) - (a.window ?? Number.MAX_SAFE_INTEGER) ||
+    b.rank - a.rank
+  );
+}
 
 export function searchTranscriptRows(
   database: StoreDatabase,
@@ -200,6 +206,7 @@ export function searchTranscriptRows(
     chronological = false,
     before,
     readable,
+    resume,
   }: TranscriptSearchOptions,
 ): TranscriptSearchHit[] {
   const written = queryWords(query);
@@ -224,87 +231,137 @@ export function searchTranscriptRows(
     ).id;
   const bots = JSON.stringify(botIds);
   const asked = new Map<number, boolean>();
-  // Only a hand-off's rows, tool output and old hand-off envelopes can be private.
+  // Older routine deliveries may have only their message ID, without a saved origin.
   const shown = (match: Match & { guarded: number }) => {
     if (!readable || !match.guarded) return true;
     let answer = asked.get(match.row);
     if (answer === undefined) asked.set(match.row, (answer = readable(match.bot, match.seq)));
     return answer;
   };
-  const window = (expression: string, from = 0): Match[] => {
+  const window = (expression: string, high: number, from = 0) => {
     const rows = db
       .prepare(
         // CROSS JOIN keeps the index outermost, so it stops after the newest matches.
         // FTS5 silently ignores a rowid bound that is not an integer, as a JS number binds.
         `SELECT f.rowid AS row, m.bot_id AS bot, m.seq, m.role, m.created_at AS at,
-           (m.origin_json IS NOT NULL OR m.role='tool' OR m.text LIKE 'Message from %') AS guarded
+           (m.origin_json IS NOT NULL OR m.message_id GLOB 'routine-run-*'
+             OR m.role='tool' OR m.text LIKE 'Message from %') AS guarded
          FROM ${index} f CROSS JOIN transcript_messages m ON m.row_id=f.rowid
          WHERE ${index} MATCH ? AND f.rowid BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) AND m.bot_id IN (SELECT value FROM json_each(?))
-         ORDER BY f.rowid DESC LIMIT ${MATCH_WINDOW}`,
+         ORDER BY f.rowid DESC LIMIT ${MATCH_WINDOW + 1}`,
       )
-      .all(`${scope}${wordColumns} : (${expression})`, from, upTo, bots) as (Match & {
+      .all(`${scope}${wordColumns} : (${expression})`, from, high, bots) as (Match & {
       guarded: number;
     })[];
-    return rows.filter(shown);
+    // Advance by raw rows, even when none may be shown. Never rank or build snippets for those.
+    const next = rows.length > MATCH_WINDOW ? rows.pop()!.row : undefined;
+    return { matches: rows.filter(shown), next };
   };
 
   const compare = chronological
     ? (a: Ranked, b: Ranked) =>
-        b.rank - a.rank ||
+        compareSearchOrder(a, b) ||
         (a.time === b.time ? 0 : a.time < b.time ? 1 : -1) ||
         (a.bot === b.bot ? 0 : a.bot < b.bot ? 1 : -1) ||
         b.seq - a.seq
-    : (a: Ranked, b: Ranked) => b.rank - a.rank || b.row - a.row;
+    : (a: Ranked, b: Ranked) => compareSearchOrder(a, b) || b.row - a.row;
   const cursor = before && { ...before, row: 0, role: "user" as const, at: null };
   const ranked: Ranked[] = [];
+  const allWords = words.map(quoted).join(" ");
+  const anyWord = words.map(quoted).join(" OR ");
+  const target = Math.min(offset + limit, MATCH_WINDOW);
+  let high = Math.min(before?.window ?? upTo, upTo);
+  let some = before ? partial(before) : false;
   const add = (match: Match, rank: number) => {
-    const row = { ...match, rank, time: chronological ? searchTime(match.at) : "" };
+    const row = {
+      ...match,
+      rank,
+      time: chronological ? searchTime(match.at) : "",
+      ...(high < upTo ? { window: high } : {}),
+    };
     if (!cursor || compare(row, cursor) > 0) ranked.push(row);
   };
 
-  const full = window(words.map(quoted).join(" "));
-  const together =
-    written.length > 1 && full.length
-      ? new Set(
-          // Only rows already holding every word can hold them side by side.
-          window(quoted(written.slice(0, MAX_WORDS).join(" ")), full.at(-1)!.row).map(
-            (match) => match.row,
-          ),
-        )
-      : new Set<number>();
-  for (const match of full) add(match, fullRank(match.role !== "tool", together.has(match.row)));
-
-  if (words.length > 1 && ranked.length < offset + limit) {
-    const whole = new Set(full.map((match) => match.row));
+  // Estimate word frequency at the snapshot. Cap both the sample and the population count so
+  // a common word does not make every page walk the entire transcript.
+  const weights = () => {
     const { total } = db
       .prepare(
-        `SELECT count(*) AS total FROM transcript_messages
-         WHERE bot_id IN (SELECT value FROM json_each(?)) AND row_id<=?`,
+        `SELECT count(*) AS total FROM (SELECT 1 FROM transcript_messages
+       WHERE bot_id IN (SELECT value FROM json_each(?)) AND row_id<=? LIMIT ${2 * MATCH_WINDOW})`,
       )
       .get(bots, upTo) as { total: number };
-    const some = new Map<number, { match: Match; weight: number }>();
-    let possible = 0;
-    for (const word of words) {
-      const matches = window(quoted(word));
-      // A word found nowhere should not make every other match look incomplete.
-      if (!matches.length) continue;
-      // A full window covers only the newest rows; scale its density up to all of them.
-      const holding =
-        matches.length < MATCH_WINDOW
-          ? matches.length
-          : Math.min(total, (MATCH_WINDOW * upTo) / (upTo - matches.at(-1)!.row + 1));
-      const weight = Math.log(1 + (total - holding + 0.5) / (holding + 0.5));
-      possible += weight;
+    const weight = (n: number) => Math.log(1 + (total - n + 0.5) / (n + 0.5));
+    return words.map((word) => {
+      const { matches, next } = window(quoted(word), upTo);
+      return { word, matches, next, weight: weight(Math.max(1, matches.length)) };
+    });
+  };
+
+  let samples: ReturnType<typeof weights> | undefined;
+  for (let batch = 0; ranked.length < target; batch++) {
+    if (some && words.length < 2) break;
+    if (batch === 2) {
+      // A continuation just above this window's best possible rank starts at its first hit.
+      resume?.({
+        upTo,
+        window: high < upTo ? high : undefined,
+        rank: some ? 2 : 8,
+        time: "",
+        bot: "",
+        seq: 0,
+      });
+      break;
+    }
+    if (!some) {
+      const { matches, next } = window(allWords, high);
+      const together =
+        written.length > 1 && matches.length
+          ? new Set(
+              window(
+                quoted(written.slice(0, MAX_WORDS).join(" ")),
+                high,
+                matches.at(-1)!.row,
+              ).matches.map((match) => match.row),
+            )
+          : new Set<number>();
+      for (const match of matches)
+        add(match, fullRank(match.role !== "tool", together.has(match.row)));
+      if (next !== undefined) high = next;
+      else {
+        some = true;
+        high = upTo;
+      }
+      continue;
+    }
+
+    // Exclude whole matches in FTS, including ones in windows we already passed.
+    const { matches, next } = window(`(${anyWord}) NOT (${allWords})`, high);
+    if (matches.length) {
+      samples ??= weights();
+      const coverage = new Map<number, number>();
+      let possible = 0;
+      const low = matches.at(-1)!.row;
+      for (const sample of samples) {
+        const rows =
+          sample.next !== undefined && sample.next >= low
+            ? window(`${quoted(sample.word)} NOT (${allWords})`, high, low).matches
+            : sample.matches;
+        // An unreadable sample tells us nothing about older hits. Give a word first seen
+        // here the weight of one occurrence. Absent words never dilute another match.
+        if (!sample.matches.length && !rows.length) continue;
+        possible += sample.weight;
+        for (const match of rows)
+          coverage.set(match.row, (coverage.get(match.row) ?? 0) + sample.weight);
+      }
       for (const match of matches) {
-        if (whole.has(match.row)) continue;
-        const found = some.get(match.row);
-        if (found) found.weight += weight;
-        else some.set(match.row, { match, weight });
+        const weight = coverage.get(match.row) ?? 0;
+        if (weight && weight >= possible * MIN_COVERAGE)
+          add(match, partialRank(match.role !== "tool", weight / possible));
       }
     }
-    for (const { match, weight } of some.values())
-      if (weight >= possible * MIN_COVERAGE)
-        add(match, partialRank(match.role !== "tool", weight / possible));
+    if (next === undefined) break;
+    high = next;
   }
 
   const snippet = db.prepare(
@@ -312,10 +369,10 @@ export function searchTranscriptRows(
      FROM ${index} CROSS JOIN transcript_messages m ON m.row_id=${index}.rowid
      WHERE ${index} MATCH ? AND ${index}.rowid=CAST(? AS INTEGER)`,
   );
-  const any = `${wordColumns} : (${words.map(quoted).join(" OR ")})`;
+  const any = `${wordColumns} : (${anyWord})`;
   return ranked
     .sort(compare)
-    .slice(offset, offset + limit)
+    .slice(offset, target)
     .map((match) => {
       const found = snippet.get(highlight ? "[" : "", highlight ? "]" : "", any, match.row) as {
         messageId: string;
@@ -328,7 +385,11 @@ export function searchTranscriptRows(
         role: match.role,
         createdAt: match.at,
         snippet: found.snippet,
-        order: { rank: match.rank, upTo },
+        order: {
+          rank: match.rank,
+          upTo,
+          ...(match.window === undefined ? {} : { window: match.window }),
+        },
       };
     });
 }

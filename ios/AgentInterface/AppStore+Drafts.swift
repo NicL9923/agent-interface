@@ -15,7 +15,7 @@ extension AppStore {
     persistDraftSoon()
     draftTask?.cancel()
     scheduledDraftSave = nil
-    guard draftReady, draft.otherDraft == nil, let botId = selectedBotId else { return }
+    guard draftReady, draft.awaitingRemote != true, draft.otherDraft == nil, let botId = selectedBotId else { return }
     let token = UUID()
     scheduledDraftSave = token
     draftTask = Task {
@@ -31,7 +31,7 @@ extension AppStore {
     scheduledDraftSave = nil
     if !force, !settled(botId) { return nil }
     let snapshot = draft
-    guard snapshot.otherDraft == nil else { return nil }
+    guard snapshot.awaitingRemote != true, snapshot.otherDraft == nil else { return nil }
     let sent = pendings[botId]
     guard sent == nil || !snapshot.isSentCopy || sent?.text != snapshot.text || sent?.attachments != snapshot.attachments
     else { return nil }
@@ -84,7 +84,7 @@ extension AppStore {
   /// Saves a draft on its base revision, then merges the response into the open and cached copies.
   /// `client` is the one the save was queued under, when it was queued before this runs.
   func saveDraft(_ snapshot: Draft, botId: String, retries: Int = 3, via client: APIClient? = nil) async throws {
-    guard snapshot.otherDraft == nil, let api = client ?? self.api, let localKey = key(.draft, botId) else { return }
+    guard snapshot.awaitingRemote != true, snapshot.otherDraft == nil, let api = client ?? self.api, let localKey = key(.draft, botId) else { return }
     let currentGeneration = generation
     draftSavesInFlight[localKey, default: []].append(snapshot)
     let server: SavedDraft

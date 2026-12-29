@@ -622,3 +622,65 @@ it("resolves distinct reminder people once per GET /reminders request while keep
   expect(lookupsForOne).toBeLessThanOrEqual(1);
   expect(lookupsForFormer).toBe(1);
 });
+
+it("clears endpoint retry counts when restoring a reminder after repeated failures", async () => {
+  const { store, call } = await server();
+  const { id } = (
+    await call("one", "POST", "/reminders", { text: "Check pump", at: iso(minute) })
+  ).json().reminder;
+  let shouldFail = true;
+  let sendCalls = 0;
+  const delivered: string[] = [];
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      listBots: async () => [],
+      capabilities: async () =>
+        ({ durableEvents: { supported: false }, idempotency: { supported: false } }) as never,
+    }),
+    config,
+    async (_sub, payload) => {
+      sendCalls++;
+      if (shouldFail) throw Object.assign(new Error("Temporary 503"), { statusCode: 503 });
+      delivered.push(JSON.parse(payload).body);
+    },
+  );
+  cleanups.push(() => worker.stop());
+
+  // Fail 11 times so notification_retries records attempts=11 on the endpoint.
+  let now = T + minute;
+  for (let i = 0; i < 11; i++) {
+    vi.setSystemTime(now);
+    await worker.tick();
+    const row = store.db.prepare("SELECT attempts,retry_at FROM notification_retries").get() as {
+      attempts: number;
+      retry_at: number;
+    };
+    expect(row.attempts).toBe(i + 1);
+    now = row.retry_at;
+  }
+  expect(sendCalls).toBe(11);
+
+  expect((await call("one", "POST", `/reminders/${id}/done`)).statusCode).toBe(200);
+  vi.setSystemTime(now);
+  const restored = await call("one", "POST", `/reminders/${id}/restore`);
+  expect(restored.statusCode).toBe(200);
+  expect(store.db.prepare("SELECT * FROM notification_retries").all()).toEqual([]);
+
+  // Restored reminder gets a fresh retry budget: 2 more failures do not exhaust it, and attempt 3 delivers.
+  for (let i = 0; i < 2; i++) {
+    vi.setSystemTime(now);
+    await worker.tick();
+    const row = store.db.prepare("SELECT attempts,retry_at FROM notification_retries").get() as {
+      attempts: number;
+      retry_at: number;
+    };
+    expect(row.attempts).toBe(i + 1);
+    now = row.retry_at;
+  }
+  shouldFail = false;
+  vi.setSystemTime(now);
+  await worker.tick();
+  expect(delivered).toEqual(["Check pump"]);
+  expect(sendCalls).toBe(14);
+});

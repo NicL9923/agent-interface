@@ -116,6 +116,29 @@ import XCTest
     XCTAssertTrue(composer.wait(until: "value == %@", "My note\n\nIs the north gate closed?"), String(describing: composer.value))
   }
 
+  func testJumpToFirstUnreadTurn() {
+    let app = launch(["LONG_HISTORY": "1", "READ_THROUGH": "reply-44"])
+    let button = app.buttons["catchUpReading"]
+    XCTAssertTrue(button.waitForExistence(timeout: 15))
+    button.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Fixture question 45"].waitUntilHittable(timeout: 10))
+  }
+
+  func testFindStepsBetweenOccurrencesInCollapsedCode() {
+    let app = launch(["CODE_FIGURES": "1"])
+    XCTAssertTrue(app.buttons["codeCollapseToggle"].waitForExistence(timeout: 15))
+    app.openBotProfile("Ranch hand")
+    app.buttons["profileFind"].tapWhenReady()
+    app.textFields["findConversation"].typeWhenFocused("checkGate")
+    let status = app.staticTexts["findStatus"]
+    XCTAssertTrue(status.wait(until: "label == %@", "1 of 25"))
+    app.buttons["Previous match"].tapWhenReady()
+    XCTAssertTrue(status.wait(until: "label == %@", "25 of 25"))
+    let passage = app.staticTexts["findPassage"]
+    XCTAssertTrue(passage.waitUntilHittable(timeout: 10))
+    XCTAssertTrue(passage.label.contains("step25"))
+  }
+
   func testFindCountsUnloadedHistoryAndOpensTheChatThere() throws {
     let app = launch(["LONG_HISTORY": "1"])
     XCTAssertTrue(app.staticTexts["Fixture answer 60."].waitForExistence(timeout: 15))

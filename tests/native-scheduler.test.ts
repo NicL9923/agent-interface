@@ -189,6 +189,122 @@ describe("durable native scheduler", () => {
     database.close();
   });
 
+  it("admits a fair scheduled batch, keeps overdue work eligible and lets people run now", async () => {
+    create("a");
+    create("b", { kind: "once", scheduleExpr: new Date(start + 1000).toISOString() });
+    create("z", { botId: "other" });
+    create("manual", { enabled: false });
+    const gate = pendingOutput();
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      maxScheduledRuns: 2,
+      executeRun: (_, run) => (run.trigger === "manual" ? "manual" : gate.promise),
+      onDeliver: () => true,
+    });
+    now += 1000;
+    const first = scheduler.tick();
+    try {
+      expect(repository.listRuns("b")).toEqual([]);
+      expect(repository.listRuns("z")[0]?.status).toBe("running");
+      now += 2500;
+      await scheduler.tick();
+      expect(scheduler.lastSuccessfulPollAt).toBe(now);
+      expect(repository.get("b")?.nextRunAt).toBe(start + 1000);
+      await expect(scheduler.runNow("manual")).resolves.toMatchObject({ status: "completed" });
+    } finally {
+      gate.resolve("done");
+      await first;
+    }
+    await scheduler.tick();
+    expect(repository.listRuns("b")).toMatchObject([{ status: "completed", trigger: "scheduled" }]);
+    expect(repository.get("b")?.enabled).toBe(false);
+    expect(repository.get("a")?.nextRunAt).toBe(start + 4000);
+  });
+
+  it("rotates assistants across single-slot polls and keeps deferred jobs eligible past grace", () => {
+    const dueAt = start + 1000;
+    for (const id of ["a1", "a2", "a3", "z1"]) {
+      create(id, {
+        botId: id.startsWith("a") ? "alpha" : "zulu",
+        kind: "once",
+        scheduleExpr: new Date(dueAt).toISOString(),
+      });
+    }
+    const order: string[] = [];
+    for (const at of [dueAt, dueAt + 1000, dueAt + 2000, dueAt + 3000]) {
+      const restarted = new NativeRoutineRepository(database);
+      const { claims, missed } = restarted.claimDue(at, 0, undefined, undefined, 1);
+      expect(missed).toEqual([]);
+      expect(claims).toMatchObject([{ dueAt, run: { trigger: "scheduled" } }]);
+      if (at > dueAt) expect(claims[0]!.deferred).toBe(true);
+      const { run } = claims[0]!;
+      order.push(run.routineId);
+      restarted.recordCompletion(run.id, at, "done", false);
+    }
+    expect(order).toEqual(["a1", "z1", "a2", "a3"]);
+  });
+
+  it("distinguishes genuine misses, catch-up and quiet occurrences while at capacity", async () => {
+    const once = (offset: number) => ({
+      kind: "once" as const,
+      scheduleExpr: new Date(start + offset).toISOString(),
+    });
+    create("first", once(1000));
+    create("missed", once(2000));
+    create("catchup", { ...once(2000), missedPolicy: "run_once" });
+    create("quiet", {
+      ...once(5000),
+      quietHours: { start: "12:00", end: "12:01" },
+      timezone: "UTC",
+    });
+    const pending = pendingOutput();
+    const launched: string[] = [];
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      maxScheduledRuns: 1,
+      executeRun: (routine) => {
+        launched.push(routine.id);
+        return pending.promise;
+      },
+      onDeliver: () => true,
+    });
+    now += 1000;
+    const first = scheduler.tick();
+    now = start + 5000;
+    await scheduler.tick();
+    pending.resolve("done");
+    await first;
+    expect(repository.listRuns("missed")).toMatchObject([{ status: "missed" }]);
+    expect(launched).toEqual(["first"]);
+    now = start + 61_000;
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(repository.listRuns("catchup")).toMatchObject([
+      { status: "completed", trigger: "catchup" },
+    ]);
+    expect(repository.listRuns("quiet")).toMatchObject([{ status: "suppressed" }]);
+    expect(launched).toEqual(["first", "catchup"]);
+  });
+
+  it("only advances the poll timestamp after a successful scan", async () => {
+    create("a");
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => "done",
+      onDeliver: () => true,
+    });
+    await scheduler.tick();
+    now += 1000;
+    database.db.exec(
+      "CREATE TRIGGER fail_claim BEFORE INSERT ON native_routine_runs BEGIN SELECT RAISE(ABORT,'fault'); END",
+    );
+    await expect(scheduler.tick()).rejects.toThrow("fault");
+    expect(scheduler.lastSuccessfulPollAt).toBe(start);
+  });
+
   it("a manual run consumes a one-time schedule and preserves active and paused weekly schedules", () => {
     const weekly = {
       kind: "cron",
@@ -317,8 +433,12 @@ describe("durable native scheduler", () => {
     ]);
     expect(executeRun).toHaveBeenCalledTimes(1);
     expect(repository.listRuns(catchup.id)).toMatchObject([{ trigger: "catchup", startedAt: now }]);
-    expect(repository.get(skip.id)?.nextRunAt).toBe(start + 4000);
-    expect(repository.get(catchup.id)?.nextRunAt).toBe(start + 4000);
+    for (const routine of [skip, catchup]) {
+      expect(repository.get(routine.id)).toMatchObject({
+        revision: routine.revision,
+        nextRunAt: start + 4000,
+      });
+    }
 
     now = start + 4050;
     await scheduler.tick(100);
@@ -519,14 +639,20 @@ describe("durable native scheduler", () => {
   it("disables scheduled once and try-once jobs as part of the claim", () => {
     const once = create("once", { kind: "once", scheduleExpr: "2026-11-23T06:00:01-06:00" });
     const tryOnce = create("try", { tryOnce: true });
-    expect(repository.claimDue(start + 1000).claims.map(({ routine }) => routine)).toMatchObject([
-      { id: once.id, enabled: false, nextRunAt: null, lastStatus: "running" },
-      { id: tryOnce.id, enabled: false, nextRunAt: null, lastStatus: "running" },
-    ]);
+    expect(repository.claimDue(start + 1000).claims.map(({ routine }) => routine)).toMatchObject(
+      [once, tryOnce].map(({ id, revision }) => ({
+        id,
+        revision: revision + 1,
+        enabled: false,
+        nextRunAt: null,
+        lastStatus: "running",
+      })),
+    );
     for (const routine of [once, tryOnce]) {
       const [run] = repository.listRuns(routine.id);
       repository.recordCompletion(run.id, start + 1100, "done", false);
       expect(repository.get(routine.id)).toMatchObject({
+        revision: routine.revision + 1,
         enabled: false,
         nextRunAt: null,
         lastStatus: "completed",
@@ -804,6 +930,10 @@ describe("durable native scheduler", () => {
     expect(() => new NativeScheduler(repository, { ...options, tickIntervalMs: 0 })).toThrow(
       "valid scheduler polling interval",
     );
+    for (const maxScheduledRuns of [0, -1, 1.5, Infinity])
+      expect(() => new NativeScheduler(repository, { ...options, maxScheduledRuns })).toThrow(
+        "positive scheduled run limit",
+      );
     const scheduler = new NativeScheduler(repository, options);
     await expect(scheduler.runNow("missing")).rejects.toThrow("Routine not found.");
     const running = scheduler.runNow(routine.id);

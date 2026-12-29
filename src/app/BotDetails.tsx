@@ -1,3 +1,4 @@
+import OfflineCopies from "./OfflineCopies";
 import { UNATTENDED_HELP, UNATTENDED_LABEL } from "./unattended";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ActivityState, Bootstrap, Bot } from "../shared/types";
@@ -271,6 +272,12 @@ export function BotDetails({
               Settings
             </Button>
           </div>
+          <OfflineCopies
+            key={bot.id}
+            bot={bot}
+            conversation={ownConversation}
+            connected={!connectionLost}
+          />
           <dl className="settings-group bot-details-facts m-0 mb-[22px] [&_.settings-row]:grid [&_.settings-row]:min-h-12 [&_.settings-row]:items-start [&_.settings-row]:gap-1.5 [&_.settings-row]:border-b [&_.settings-row]:border-line [&_.settings-row:last-child]:border-b-0 [&_dt]:text-sm [&_dt]:font-semibold [&_dd]:m-0 [&_dd]:grid [&_dd]:min-w-0 [&_dd]:justify-items-start [&_dd]:gap-1 [&_dd]:text-start [&_dd]:text-sm [&_dd]:leading-[1.55] [&_dd]:text-muted-text [&_dd]:[overflow-wrap:anywhere] [&_dd_small]:max-w-full [&_dd_small]:text-sm [&_dd_small]:leading-[1.55] [&_.bot-activity]:!flex [&_.bot-activity]:items-center [&_.bot-activity]:gap-1.5 [&_.bot-activity]:!text-brand [&_.bot-activity]:before:mr-0 [&_.bot-activity.state-failed]:!text-danger [&_.bot-activity.state-blocked]:!text-attention [&_.bot-activity.state-waiting]:!text-muted-text [&_.bot-activity.state-interrupted]:!text-muted-text">
             <div className="settings-row">
               <dt className="row-label">Model</dt>

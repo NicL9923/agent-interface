@@ -67,6 +67,32 @@ import CryptoKit
         XCTAssertNil(UserDefaults.standard.data(forKey: value.key(.recovered, "bot")!), "The recovery mark clears once the server has the draft")
     }
 
+    func testNewOfflineDraftIsLocallyEditableAndConflictsBeforeFirstSync() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        value.draft = Draft()
+        value.draftReady = false
+        server.versionDrafts("bot", text: "Desktop text", revision: 3)
+        server.setOffline(true)
+        await value.select("bot")
+        XCTAssertTrue(value.draftReady)
+        value.editComposer { $0.text = "Phone text" }
+        value.persistDraft()
+        value.flushDraft()
+        XCTAssertFalse(value.canSend)
+        let saved: Draft? = value.read(value.key(.draft, "bot"))
+        XCTAssertEqual(saved?.text, "Phone text")
+        XCTAssertEqual(saved?.awaitingRemote, true)
+        server.setOffline(false)
+        await value.select("bot")
+        XCTAssertEqual(value.draft.text, "Phone text")
+        XCTAssertEqual(value.draft.otherDraft?.text, "Desktop text")
+        XCTAssertFalse(value.canSend)
+        XCTAssertTrue(server.draftSaves().isEmpty)
+        value.chooseDraft(value.draft, useOther: false, botId: "bot", scope: value.scope)
+        try await until { !server.draftSaves().isEmpty }
+        XCTAssertEqual(server.draftSaves(), [.init(text: "Phone text", baseRevision: 3)])
+    }
+
     func testALeftoverDirtyDraftSavesOnItsBaseOnceLoaded() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.versionDrafts(text: "Server copy", revision: 1)
@@ -532,6 +558,8 @@ import CryptoKit
         let upload = Task { await value.uploads.attach(urls: [file]) }
         try await server.waitForHeld(uploadPath)
         await value.select("other")
+        value.editComposer { $0.text = "No attachment here" }
+        XCTAssertTrue(value.canSend, "An upload elsewhere cannot block a separate message")
         server.holdNext(draftPath)
         let returning = Task { await value.select("bot") }
         try await server.waitForHeld(draftPath)
@@ -704,8 +732,18 @@ import CryptoKit
         XCTAssertEqual(speech.current, .init(id: "reply-2", phase: .preparing))
         try await until { speech.current?.phase != .preparing }
         XCTAssertEqual(speech.current, .init(id: "reply-2", phase: .speaking), speech.failure?.text ?? "")
-        // Choosing the playing reply again stops it.
+        // Choosing the playing reply again pauses without discarding the prepared audio.
         speech.toggle(Message(id: "reply-2", role: "assistant", text: "The latch is open."))
+        XCTAssertEqual(speech.current?.phase, .paused)
+        XCTAssertEqual(speech.actionTitle(for: "reply-2"), "Resume speaking")
+        speech.seek(to: speech.duration / 2)
+        speech.setSpeed(1.5)
+        XCTAssertEqual(speech.speed, 1.5)
+        XCTAssertEqual(speech.position, speech.duration / 2, accuracy: 0.01)
+        speech.toggle(Message(id: "reply-2", role: "assistant", text: "The latch is open."))
+        XCTAssertGreaterThan(speech.position, speech.duration / 3)
+        XCTAssertEqual(speech.actionTitle(for: "reply-2"), "Pause speaking")
+        speech.cancel()
         XCTAssertNil(speech.current)
     }
     func testSpokenReplyPausesForAudioInterruptionsAndRouteChanges() async throws {
@@ -724,7 +762,7 @@ import CryptoKit
             object: AVAudioSession.sharedInstance(),
             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
         )
-        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+        try await until { speech.current == .init(id: "reply-1", phase: .paused) }
 
         // Ending the interruption with shouldResume resumes the kept player without another request.
         NotificationCenter.default.post(
@@ -744,7 +782,7 @@ import CryptoKit
             object: AVAudioSession.sharedInstance(),
             userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
         )
-        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+        try await until { speech.current == .init(id: "reply-1", phase: .paused) }
 
         // An interruption ending with shouldResume does not resume audio paused by route change.
         NotificationCenter.default.post(
@@ -757,9 +795,9 @@ import CryptoKit
         )
         // Absence: confirm the ended interruption does not resume playback.
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .ready))
+        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .paused))
 
-        // Tapping Play replays the kept audio without requesting speech from the server again.
+        // Tapping Resume continues the kept audio without requesting speech from the server again.
         speech.toggle(reply)
         XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .speaking))
         XCTAssertEqual(server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count, 1)

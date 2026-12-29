@@ -1,4 +1,4 @@
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -35,6 +35,37 @@ const text = async (download: { body: ReadableStream<Uint8Array> }) =>
   await new Response(download.body).text();
 
 describe("files after the workspace moved", () => {
+  it("publishes complete staged chunks once, including retries after reopening the workspace", async () => {
+    const root = await temporary();
+    const paths = [join(root, "first"), join(root, "last")];
+    await writeFile(paths[0]!, "north ");
+    await writeFile(paths[1]!, "gate");
+    const retry = { key: "a".repeat(64), fingerprint: "b".repeat(64) };
+    const input = { name: "gate.txt", mime: "text/plain", data: { paths, length: 10, retry } };
+    const store = fileStore(root);
+    await expect(store.upload("ranch", { ...input, data: { paths, length: 9 } })).rejects.toThrow(
+      "size",
+    );
+    expect(await readdir(join(root, "uploads", "ranch"))).toEqual([]);
+    const [first, concurrent] = await Promise.all([
+      store.upload("ranch", input),
+      fileStore(root).upload("ranch", input),
+    ]);
+    expect(concurrent).toEqual(first);
+    expect(await text(await store.download(first.id, 10, "ranch"))).toBe("north gate");
+    const reopened = fileStore(root);
+    expect(await reopened.upload("ranch", input)).toEqual(first);
+    await expect(
+      reopened.upload("ranch", {
+        ...input,
+        data: { ...input.data, retry: { ...retry, fingerprint: "c".repeat(64) } },
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    expect(
+      (await readdir(join(root, "uploads", "ranch"))).filter((entry) => entry.endsWith(".txt")),
+    ).toHaveLength(1);
+  });
+
   it("reads links signed at the old path from the restored workspace, only from its own folders", async () => {
     const original = await temporary();
     const uploaded = await fileStore(original).upload("ranch", {

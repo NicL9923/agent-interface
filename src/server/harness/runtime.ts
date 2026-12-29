@@ -104,6 +104,7 @@ export interface HarnessRuntimeOptions {
   grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
   /** Starts the background native routine scheduler. Default false. */
   startScheduler?: boolean;
+  maxScheduledRuns?: number;
   /** Runs crash-recovery queue sweep, initial drain, and optional scheduler on construction. Default true. */
   autoStart?: boolean;
   /** Enables background checkpointing, pre-rotation memory flush, and periodic consolidation. Defaults to `startScheduler`. */
@@ -149,6 +150,7 @@ export function createHarnessRuntime({
   groupSessionIdleTtlMs = DEFAULT_GROUP_SESSION_IDLE_TTL_MS,
   grantAcl,
   startScheduler = false,
+  maxScheduledRuns,
   autoStart = true,
   backgroundMaintenance = startScheduler,
   fallback,
@@ -427,6 +429,7 @@ export function createHarnessRuntime({
   });
 
   const nativeRoutines = createNativeRoutinesService({
+    maxScheduledRuns,
     log: log ?? quietLog,
     store,
     runtimeId,
@@ -589,6 +592,10 @@ export function createHarnessRuntime({
         liveVoice: !closed && voice ? await voice.liveVoice() : supported(false),
       };
     },
+    activeTurn(botId) {
+      const turn = turnEngine.active(botId);
+      return turn && { runId: turn.runId, origin: turn.handoffOrigin };
+    },
     listBots: botManager.listBots,
     botDetail: botManager.botDetail,
     saveBot: botManager.saveBot,
@@ -697,6 +704,7 @@ export function createHarnessRuntime({
     inferenceSettings: modelCatalog.inferenceSettings,
     skills: botManager.skills,
     setSkills: botManager.setSkills,
+    ...(startScheduler && { schedulerLastSuccessfulPollAt: nativeRoutines.lastSuccessfulPollAt }),
     routines: nativeRoutines.routines,
     saveRoutine: nativeRoutines.saveRoutine,
     deleteRoutine: nativeRoutines.deleteRoutine,
@@ -727,17 +735,14 @@ export function createHarnessRuntime({
       if (bots.length !== scope.size) throw missingBot();
       return searchNativeTranscripts(store, bots, query, before, readable);
     },
-    async searchRoutineRuns(botIds, query) {
+    async searchRoutineRuns(botIds, query, options) {
       assertOpen();
       const scope = new Set(botIds);
       const bots = store.managedBots
         .listRosterBots()
         .filter((bot) => scope.has(bot.id) && availableBot(bot));
       if (bots.length !== scope.size) throw missingBot();
-      return nativeRoutines.searchRoutineRuns(
-        bots.map((bot) => bot.id),
-        query,
-      );
+      return store.search.routineRuns(botIds, query, options);
     },
     requestSecret,
     requestLogin,

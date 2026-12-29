@@ -250,7 +250,7 @@ import Foundation
         value.leftBotId = "family"; value.deletedBotId = "family"
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
-        value.searchRequest = UUID(); value.savedRequest = UUID(); value.openGroupRoomId = "room-one"
+        value.searchRequest = UUID(); value.savedRequest = UUID(); value.savedItemRequest = "saved-one"; value.openGroupRoomId = "room-one"
         value.automationsRequest = UUID(); value.outputsRequest = UUID(); value.listsRequest = UUID()
         value.todayRequest = UUID(); value.homeRequest = UUID()
         value.modelAccountsRequested = true
@@ -357,7 +357,7 @@ import Foundation
         presenceReports presenceScope queuedChoices queuedPreferences readFailedFor readFailures readHere readRetry
         readRetryPause receipt receipts recentChats removeDeliveredChats renewalAttemptedAt replyAnnouncement replyFiles
         replyWatch requestedWindow restoredRosterAt restoring resyncPause retryAttempt retryCheckDelays retryCheckKey
-        retryChecks revokeWait rosterFromCache rosterTask routineResult savedRequest scheduledDraftSave scope searchFocusPending searchRequest
+        retryChecks revokeWait rosterFromCache rosterTask routineResult savedRequest savedItemRequest scheduledDraftSave scope searchFocusPending searchRequest
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
@@ -555,6 +555,67 @@ import Foundation
         let saved = server.requests.filter { $0.url?.path.hasSuffix("/read-position") == true }
         XCTAssertEqual(saved.map { "\($0.url?.path ?? "") \($0.value(forHTTPHeaderField: "Authorization") ?? "none")" },
                        ["/api/bots/bot/read-position Bearer replacement-session"], "In the chat it was read in")
+    }
+
+    func testNewerServerReadPositionWinsAfterSyncWhileUnsyncedSurvivesAndInflightIsIgnored() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        server.serveHistory(["m1", "m2", "m3"])
+        server.serveReadAnchor("m1")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+
+        // 1. After PUT succeeds, open + cached conversations reflect the acknowledged position,
+        // a cold-launch offline copy (nil readPosition) still falls back to it, and a newer
+        // server readPosition from another device still wins.
+        value.conversationCache["bot"] = value.conversation
+        await value.markRead(try XCTUnwrap(value.readPlace("m2", in: "bot"))).value
+        XCTAssertEqual(value.conversation?.readPosition?.messageId, "m2")
+        XCTAssertEqual(value.conversationCache["bot"]?.readPosition?.messageId, "m2")
+
+        // Cold launch from OfflineLibrary strips readPosition; the synced local fallback preserves the anchor.
+        var cachedCopy = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        cachedCopy.readPosition = nil
+        value.conversation = cachedCopy
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m2")
+
+        // Once the network returns a newer server readPosition from another device, it wins.
+        server.serveReadAnchor("m3")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m3")
+
+        // 2. When PUT fails (offline/error), the unacknowledged local position survives over older server state.
+        let path = "/api/bots/bot/read-position"
+        server.hold(path)
+        let failed = value.markRead(try XCTUnwrap(value.readPlace("m2", in: "bot")))
+        try await server.waitForHeld(path)
+        server.failHeld(path)
+        await failed.value
+        server.serveReadAnchor("m1")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m2")
+
+        // 3. A stale PUT finishing after a newer local save does not clear the newer unacknowledged position.
+        server.holdNext(path)
+        let earlier = value.markRead(try XCTUnwrap(value.readPlace("m1", in: "bot")))
+        try await server.waitForHeld(path)
+        server.setOffline(true)
+        let newer = value.markRead(try XCTUnwrap(value.readPlace("m3", in: "bot")))
+        await newer.value
+        server.setOffline(false)
+        server.release(path)
+        await earlier.value
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m3")
+
+        // 4. Temporary -inflight IDs are never accepted by readPlace, persisted by markRead, or returned by readingPosition.
+        let requestsBefore = server.requestCount(path)
+        XCTAssertNil(value.readPlace("run-1-inflight", in: "bot"))
+        await value.markRead(ReadPlace(messageId: "run-1-inflight", botId: "bot", client: try XCTUnwrap(value.api), sessionId: value.conversationSessionId)).value
+        XCTAssertEqual(server.requestCount(path), requestsBefore)
+        let storageKey = try XCTUnwrap(value.key(.readingPlace, "bot"))
+        let inflightEntry = try JSONSerialization.data(withJSONObject: ["messageId": "run-1-inflight", "savedAt": Date().timeIntervalSinceReferenceDate])
+        UserDefaults.standard.set(inflightEntry, forKey: storageKey)
+        server.serveReadAnchor("run-2-inflight")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertNil(value.readingPosition(in: "bot"))
     }
 
     /// The same member signing in again cuts off an upload on its way. Its file stays, ready for Retry, which

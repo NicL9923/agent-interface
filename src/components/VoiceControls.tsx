@@ -5,13 +5,51 @@ import { Icon } from "./Icon.js";
 import type { VoiceState } from "../shared/voice.js";
 import { takesLostFocus } from "../app/keep-focus";
 import { createDictation, useDictationSession, useVoiceSlot, type Dictation } from "./dictation";
+import { canInstallDictation, installDictation } from "./local-dictation";
+
+export function OfflineDictationSetup() {
+  const [state, setState] = useState<"idle" | "busy" | "ready" | "failed">("idle");
+  if (!canInstallDictation()) return null;
+  return (
+    <>
+      <h3 className="settings-heading">Offline dictation</h3>
+      <div className="settings-group">
+        <div className="settings-row">
+          <span className="row-text" role="status">
+            <strong>{navigator.language}</strong>
+            <small>
+              {state === "ready"
+                ? "Offline dictation is ready on this browser."
+                : state === "failed"
+                  ? "Couldn’t set up this language. Try again when connected."
+                  : "Your browser may download a language pack to transcribe speech on this device."}
+            </small>
+          </span>
+          {state !== "ready" && (
+            <button
+              type="button"
+              disabled={state === "busy"}
+              className="min-h-11 text-brand"
+              onClick={() => {
+                setState("busy");
+                void installDictation().then((ok) => setState(ok ? "ready" : "failed"));
+              }}
+            >
+              {state === "busy" ? "Setting up…" : "Set up offline dictation"}
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
 
 export interface VoiceControlsProps {
   avatar?: AvatarConfig;
   name?: string;
   botId: string;
   disabled?: boolean;
-  /** Transient connection loss prevents starting/submitting, but never discards an active local recording. */
+  /** Offline recordings stay on this device until the person explicitly retries. */
   connectionLost?: boolean;
   /**
    * The app's dictation, which outlives this chat's controls: a recording keeps going when the person
@@ -81,7 +119,7 @@ export function VoiceControls({
   }, [notice, store, botId]);
   const who = { name, avatar };
   const startRecording = () => {
-    if (state !== "idle" || disabled || connectionLost || elsewhere) return;
+    if (state !== "idle" || disabled || elsewhere) return;
     void store.start(botId, who);
   };
   const stopRecording = () => store.stop();
@@ -113,13 +151,15 @@ export function VoiceControls({
             key="record"
             type="button"
             aria-label="Record voice"
-            disabled={disabled || connectionLost || busy || !!recording || !!elsewhere}
+            disabled={disabled || busy || !!recording || !!elsewhere}
             title={
               !supported
                 ? "Microphone recording is unavailable in this browser. You can still type."
                 : elsewhere
                   ? `Finish dictating for ${elsewhere.name || "the other chat"} first.`
-                  : "Record up to two minutes. Review the transcript before sending."
+                  : connectionLost
+                    ? "Record offline. If on-device transcription is unavailable, retry when connected."
+                    : "Record up to two minutes. Review the transcript before sending."
             }
             onClick={startRecording}
           >

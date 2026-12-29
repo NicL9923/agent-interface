@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import os
 import UIKit
@@ -229,6 +230,57 @@ final class AttachmentStagingTests: XCTestCase {
     XCTAssertFalse(AttachmentUploads.isImporterCopy(URL(string: "https://example.test/app-Inbox/a.pdf")!, temporary: temporary))
   }
 
+  @MainActor func testResumableFileUploadSkipsConfirmedChunksAndKeepsItsIdentity() async throws {
+    let url = directory.appendingPathComponent("notes.txt")
+    let chunk = UploadRules.chunkBytes
+    var payload = Data(count: 2 * chunk)
+    payload.append(contentsOf: "last".utf8)
+    try payload.write(to: url)
+    let server = FakeServer { request in
+      switch request.value(forHTTPHeaderField: "Upload-Offset") {
+      case "0": return .init(body: #"{"offset":2097152}"#)
+      case "2097152":
+        return .init(body: #"{"offset":2097156,"file":{"id":"done","name":"notes.txt","mime":"text/plain","size":2097156}}"#)
+      default: return .init(status: 400, body: #"{"error":"Unexpected offset"}"#)
+      }
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let id = UUID()
+    let file = try await server.api().upload(botId: "ranch", name: "notes.txt", mime: "text/plain", fileURL: url, uploadId: id)
+    XCTAssertEqual(file.id, "done")
+    XCTAssertEqual(server.requests.map(\.httpMethod), ["PUT", "PUT"])
+    for request in server.requests {
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Id"), id.uuidString.lowercased())
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Length"), String(payload.count))
+      XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Checksums")?.split(separator: ",").count, 3)
+    }
+    let tail = try XCTUnwrap(server.lastBody)
+    XCTAssertNotNil(tail.range(of: Data("\r\n\r\nlast\r\n".utf8)))
+    XCTAssertLessThan(tail.count, 1024)
+  }
+
+  @MainActor func testRejectedChunkDoesNotRetryAsAWholeFileUnlessServerLacksPut() async throws {
+    let bytes = Data(count: UploadRules.chunkBytes + 1)
+    for status in [409, 405] {
+      let server = FakeServer { request in
+        if request.httpMethod == "PUT" { return .init(status: status, body: #"{"error":"Rejected chunk"}"#) }
+        return .init(body: #"{"id":"old","name":"notes.txt","mime":"text/plain"}"#)
+      }
+      defer { FakeExchange.remove(host: server.origin.host!) }
+      do {
+        let file = try await server.api().upload(botId: "ranch", name: "notes.txt", mime: "text/plain", data: bytes, uploadId: UUID())
+        XCTAssertEqual(status, 405)
+        XCTAssertEqual(file.id, "old")
+        XCTAssertEqual(server.requests.map(\.httpMethod), ["PUT", "POST"])
+        XCTAssertGreaterThan(try XCTUnwrap(server.lastBody).count, bytes.count)
+      } catch let error as APIError {
+        XCTAssertEqual(status, 409)
+        XCTAssertEqual(error.status, 409)
+        XCTAssertEqual(server.requests.map(\.httpMethod), ["PUT"])
+      }
+    }
+  }
+
   @MainActor func testFileUploadProducesIdenticalMultipartBytesAndCleansUpTemporaryBody() async throws {
     let folder = directory.appendingPathComponent("upload-stream-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -277,6 +329,60 @@ final class AttachmentStagingTests: XCTestCase {
 
 /// Files staged for a chat or a session that is gone by the time they are ready.
 @MainActor final class AttachmentFinishTests: NativeContractTestCase {
+  func testStagedFilesSurviveRelaunchInOrderAndWaitForRetryUntilSignOut() async throws {
+    let server = NativeMockServer(), value = try store(server)
+    defer { clean(server, value) }
+    value.bootstrap?.connection.connected = false
+    let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    let files = ["a.txt", "b.txt"].map { source.appendingPathComponent($0) }
+    for file in files { try Data(file.lastPathComponent.utf8).write(to: file) }
+    await value.uploads.attach(urls: files)
+    try FileManager.default.removeItem(at: source)
+    let ids = value.uploads.items.map(\.id)
+    XCTAssertEqual(ids.count, 2)
+
+    let other = AttachmentUploads()
+    other.open(scope: AppStore.scope(server: server.origin, userId: "two"))
+    XCTAssertTrue(other.items.isEmpty)
+    let resumed = try store(server)
+    let queue = resumed.uploads
+    XCTAssertEqual(queue.items.map(\.id), ids)
+    XCTAssertEqual(queue.items.map(\.name), ["a.txt", "b.txt"])
+    XCTAssertTrue(queue.items.allSatisfy { $0.botId == "bot" && $0.status == .failed })
+    let pending = try XCTUnwrap(queue.items.last)
+    XCTAssertEqual(try Data(contentsOf: pending.url), Data("b.txt".utf8))
+    await queue.drain()
+    XCTAssertEqual(server.requestCount("/api/bots/bot/uploads"), 0)
+    await queue.retry(try XCTUnwrap(ids.first))
+    XCTAssertEqual(resumed.draft.attachments.count, 1)
+    XCTAssertEqual(queue.items.map(\.id), [pending.id])
+    XCTAssertEqual(server.requestCount("/api/bots/bot/messages"), 0)
+    let signedOut = await resumed.signOut(localOnly: true)
+    XCTAssertTrue(signedOut)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: pending.url.path))
+    let reopened = AttachmentUploads()
+    reopened.open(scope: value.scope)
+    XCTAssertTrue(reopened.items.isEmpty)
+  }
+
+  func testSnapshotOnlyHoldsSendForTheOwningChat() async throws {
+    let server = NativeMockServer(), value = try store(server)
+    defer { clean(server, value) }
+    let path = "/api/bots/bot/uploads"
+    server.hold(path)
+    let sharing = Task { try await value.attachAppleSnapshot(Data("Today".utf8), botId: "bot") }
+    try await server.waitForHeld(path)
+    XCTAssertFalse(value.canSend)
+    await value.select("other")
+    value.editComposer { $0.text = "Now" }
+    XCTAssertTrue(value.canSend)
+    server.release(path)
+    try await sharing.value
+    XCTAssertTrue(value.draft.attachments.isEmpty)
+    XCTAssertEqual(value.draft.text, "Now")
+  }
+
   func testAttachmentFinishDiscardsStagedFilesWhenChatOrSessionChanged() async throws {
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("staged-guard-\(UUID().uuidString)", isDirectory: true)
@@ -306,5 +412,54 @@ final class AttachmentStagingTests: XCTestCase {
     await value.uploads.finish(staging2, botId: "other-bot", problems: [], generation: value.generation)
     XCTAssertTrue(value.uploads.items.isEmpty, "Switched chat must reject staged uploads for the prior bot")
     XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
+  }
+
+  func testOpenDropsMissingAndWrongSizeEntriesAndPersistsQueue() throws {
+    let scope = "queue-prune-\(UUID().uuidString)"
+    defer { AttachmentUploads.clear(scope: scope) }
+    let digest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    let queueDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("PendingUploads", isDirectory: true)
+      .appendingPathComponent(digest, isDirectory: true)
+    let fm = FileManager.default
+    try fm.createDirectory(at: queueDir, withIntermediateDirectories: true)
+
+    let validId = UUID(), missingId = UUID(), wrongSizeId = UUID()
+    let validDir = queueDir.appendingPathComponent(validId.uuidString, isDirectory: true)
+    let wrongSizeDir = queueDir.appendingPathComponent(wrongSizeId.uuidString, isDirectory: true)
+    try fm.createDirectory(at: validDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: wrongSizeDir, withIntermediateDirectories: true)
+    try Data("12345".utf8).write(to: validDir.appendingPathComponent("upload"))
+    try Data("12".utf8).write(to: wrongSizeDir.appendingPathComponent("upload"))
+
+    let entries: [[String: Any]] = [
+      ["id": validId.uuidString, "botId": "bot", "name": "ok.txt", "mime": "text/plain", "size": 5],
+      ["id": missingId.uuidString, "botId": "bot", "name": "gone.txt", "mime": "text/plain", "size": 5],
+      ["id": wrongSizeId.uuidString, "botId": "bot", "name": "short.txt", "mime": "text/plain", "size": 5],
+    ]
+    let queueFile = queueDir.appendingPathComponent("queue.json")
+    try JSONSerialization.data(withJSONObject: entries).write(to: queueFile)
+
+    let first = AttachmentUploads()
+    first.open(scope: scope)
+    XCTAssertEqual(first.items.map(\.name), ["ok.txt"])
+    XCTAssertEqual(first.notice.count, 2)
+
+    let second = AttachmentUploads()
+    second.open(scope: scope)
+    XCTAssertEqual(second.items.map(\.name), ["ok.txt"])
+    XCTAssertTrue(second.notice.isEmpty, "Dropped entries must not re-announce on next launch")
+
+    try fm.removeItem(at: validDir)
+    let third = AttachmentUploads()
+    third.open(scope: scope)
+    XCTAssertTrue(third.items.isEmpty)
+    XCTAssertEqual(third.notice.count, 1)
+    XCTAssertFalse(fm.fileExists(atPath: queueFile.path), "Empty queue removes queue.json")
+
+    let fourth = AttachmentUploads()
+    fourth.open(scope: scope)
+    XCTAssertTrue(fourth.items.isEmpty)
+    XCTAssertTrue(fourth.notice.isEmpty)
   }
 }

@@ -3,15 +3,6 @@ import UIKit
 import WatchConnectivity
 import WidgetKit
 
-/// Active run IDs and pending approval/confirmation IDs fetched from existing server endpoints
-/// to enrich lean bootstrap snapshots without altering server schemas.
-struct WidgetLiveMetadata: Equatable, Sendable {
-  var activeRuns: [String: String] = [:]
-  var pendingApprovals: [String: String] = [:]
-  /// What each pending approval asks for, by approval ID.
-  var approvalTitles: [String: String] = [:]
-}
-
 /// Keeps the widgets' snapshot current while the app is closed. The server wakes the app with a
 /// background push when what the widgets show changes, and iOS runs a refresh task now and then.
 /// Either way the app reads the household with its own sign-in and rewrites the snapshot; the
@@ -125,7 +116,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     let started = now()
     let startEpoch = alarmManager.currentEpoch
     do {
-      let bootstrap: Bootstrap = try await api.get("/bootstrap?roster=lean")
+      let bootstrap: Bootstrap = try await api.get("/bootstrap?roster=lean&activity=1")
       guard !Task.isCancelled else { return false }
       // Signed out or into another account while this read was out: it is not theirs to show.
       guard let current = client(), current.baseURL == api.baseURL, current.token == token else { return false }
@@ -141,9 +132,6 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         }
         return false
       }
-      // Fetch active runIds (`GET /bots/:id/conversation?turns=0&compactTools=1&livePreviews=1`) for working bots
-      // and pending confirmation IDs (`GET /confirmations`) for waiting/blocked bots.
-      // `GET /native/live-activity` omits both fields, so we read the existing endpoints that carry them.
       let priorForScope = stored?.scope == scope ? stored : nil
       let fetched = await fetchLiveMetadata(for: bootstrap, using: api, prior: priorForScope, scope: scope)
       guard !Task.isCancelled else { return false }
@@ -203,8 +191,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     }
   }
 
-  /// Fetches active `runId` values for working bots and pending `action_confirmations` IDs for
-  /// waiting/blocked bots using existing server endpoints (no schema changes).
+  /// Prefer the compact response. Older hosts still need one conversation read per working assistant.
   /// Falls back to same-scope `prior` snapshot IDs ONLY on transient fetch failures — a successful
   /// response with no runId/confirmation clears any stale ID. `runKnown` names the assistant whose run
   /// ID the caller already has, so its conversation is not read.
@@ -216,6 +203,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     maxWorkingFetches: Int = 6,
     runKnown: String? = nil
   ) async -> (metadata: WidgetLiveMetadata, sessionExpired: APIError?) {
+    if let activity = bootstrap.widgetActivity { return (activity, nil) }
     let pinnedIds = Set(bootstrap.preferences.pinnedAssistants(bootstrap.bots).map(\.id))
     let workingBots = bootstrap.bots
       .filter { ($0.activity == .thinking || $0.activity == .working) && $0.id != runKnown }
@@ -249,7 +237,8 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     }
     var expiredError: APIError?
     do {
-      let response: ConfirmationsResponse = try await api.get("/confirmations")
+      let response: ConfirmationsResponse = try await api.get("/confirmations?activity=1")
+      if let activity = response.widgetActivity { return (activity, nil) }
       for item in response.confirmations where item.status == "pending" && !item.id.isEmpty {
         metadata.approvalTitles[item.id] = item.title
         if metadata.pendingApprovals[item.botId] == nil {

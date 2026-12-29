@@ -7,11 +7,26 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  forgetTransfer,
+  holdTransfer,
+  interruptedTransfers,
+  keepTransfer,
+  subscribeTransferUpdates,
+} from "./pending-uploads";
 import { chatStream, LIVE_POLL_MS, streamUp } from "./stream-health";
 import type { RefObject } from "react";
 import type { FileRef, SavedDraft } from "../shared/types";
 import { routeUrl, type ApiResponse } from "../shared/api";
-import { ApiError, pollWhileVisible, request, uploadFile, write } from "../client-api";
+import { MAX_ATTACHMENTS } from "../shared/uploads";
+import {
+  ApiError,
+  connectionLost,
+  pollWhileVisible,
+  request,
+  uploadFile,
+  write,
+} from "../client-api";
 import { contentHash, mergeDraft, nextSeq, savedDraft } from "./draft-merge";
 import { needsPreparation, optimizeImage } from "../image-upload";
 import { useStableCallback } from "./use-stable-callback";
@@ -225,7 +240,7 @@ async function saveDraft(
   retries = 3,
 ): Promise<void> {
   const { userId, botId, draft, setDraft, live, shown, keepalive } = options;
-  if (!live() || draft.otherDraft) return;
+  if (!live() || draft.otherDraft || draft.awaitingRemote) return;
   const key = draftKey(userId, botId);
   const seq = draft.seq ?? 0;
   const body = {
@@ -535,6 +550,10 @@ export function useDraft({
       } catch (e) {
         // Unsaved text on screen is already the person's draft, and a loaded draft stays usable;
         // keep retrying quietly.
+        if (live && !draftLoaded && !cached && connectionLost(e)) {
+          setDraft((current) => ({ ...current, awaitingRemote: true }));
+          setReadyFor(currentScope);
+        }
         if (live && !draftLoaded && !cached?.dirty)
           setErrorRef.current(
             `Your saved draft could not be loaded. Retrying. ${(e as Error).message}`,
@@ -589,6 +608,67 @@ export function useDraft({
   }, [botId, userId, setDraft]);
 
   const [uploads, setUploads] = useState<LocalUpload[]>([]);
+  // A cached draft may render before IndexedDB tells us which chats have interrupted files.
+  const [recoveredFor, setRecoveredFor] = useState<string>();
+  const recovering = !!userId && recoveredFor !== userId;
+  useEffect(() => {
+    if (!userId) return;
+    const epoch = identityEpoch.current;
+    let stopped = false;
+    let cleared = false;
+    const removedIds = new Set<string>();
+    const unsubscribe = subscribeTransferUpdates(userId, (notice) => {
+      if (stopped || epoch !== identityEpoch.current) return;
+      if (notice.type === "cleared") {
+        cleared = true;
+        removedIds.clear();
+        setUploads((current) => {
+          const next = current.filter(
+            (item) => item.userId !== userId || controllers.current.has(item.id),
+          );
+          if (next.length === current.length) return current;
+          for (const item of current) {
+            if (item.userId === userId && !controllers.current.has(item.id) && item.preview) {
+              URL.revokeObjectURL(item.preview);
+            }
+          }
+          return next;
+        });
+        return;
+      }
+      removedIds.add(notice.id);
+      setUploads((current) => {
+        const match = current.find(
+          (item) =>
+            item.id === notice.id && item.userId === userId && !controllers.current.has(item.id),
+        );
+        if (!match) return current;
+        if (match.preview) URL.revokeObjectURL(match.preview);
+        return current.filter((item) => item.id !== notice.id);
+      });
+    });
+    void interruptedTransfers(userId)
+      .then((files) => {
+        if (stopped || cleared || epoch !== identityEpoch.current || !files.length) return;
+        const fresh = files.filter((item) => !removedIds.has(item.id));
+        if (!fresh.length) return;
+        setUploads((current) => [
+          ...fresh.filter((item) => !current.some((other) => other.id === item.id)),
+          ...current,
+        ]);
+      })
+      .catch(() => {
+        if (!stopped && epoch === identityEpoch.current)
+          setErrorRef.current("Couldn't read pending uploads on this device.");
+      })
+      .finally(() => {
+        if (!stopped && epoch === identityEpoch.current) setRecoveredFor(userId);
+      });
+    return () => {
+      stopped = true;
+      unsubscribe();
+    };
+  }, [userId, identityEpoch]);
   // Object URLs for attachments uploaded from this device, so chips show the image without a download.
   const [previews, setPreviews] = useState<Record<string, { url: string; botId: string }>>({});
   const revokedUrlsRef = useRef(new Set<string>());
@@ -598,6 +678,27 @@ export function useDraft({
     [],
   );
   const controllers = useRef(new Map<string, AbortController>());
+  const transferLocks = useRef(
+    new Map<string, { controller: AbortController; release: () => void }>(),
+  );
+  const acquireTransferLock = (item: LocalUpload, controller: AbortController) => {
+    const previous = transferLocks.current.get(item.id);
+    if (previous) {
+      transferLocks.current.delete(item.id);
+      previous.release();
+    }
+    transferLocks.current.set(item.id, {
+      controller,
+      release: holdTransfer(item.userId, item.id),
+    });
+  };
+  const releaseTransferLock = (id: string, controller?: AbortController) => {
+    const entry = transferLocks.current.get(id);
+    if (!entry) return;
+    if (controller && entry.controller !== controller) return;
+    transferLocks.current.delete(id);
+    entry.release();
+  };
   // Per-bot upload queues so an unready draft or slow upload for Bot A never blocks Bot B.
   const queues = useRef(new Map<string, Promise<void>>());
   const preparing = useRef(Promise.resolve());
@@ -644,17 +745,20 @@ export function useDraft({
       return open.botId === item.botId && open.userId === item.userId;
     };
 
+    // Another device can use the last slot while a file is interrupted or in flight.
+    // A completed transfer may already be attached if the browser closed during cleanup.
+    const withAttachment = (draft: Draft): Draft => {
+      if (draft.attachments.some((existing) => existing.id === fileRef.id)) return draft;
+      if (draft.attachments.length >= MAX_ATTACHMENTS)
+        throw new Error("This draft is full. Remove an attachment before retrying.");
+      return { ...draft, attachments: [...draft.attachments, fileRef], dirty: true };
+    };
+
     const attachVisible = () => {
       if (!live() || !shown() || !readyRef.current) return false;
       setDraft((previous) =>
         previous.botId === item.botId && previous.userId === item.userId
-          ? {
-              ...previous,
-              attachments: previous.attachments.some((existing) => existing.id === fileRef.id)
-                ? previous.attachments
-                : [...previous.attachments, fileRef],
-              dirty: true,
-            }
+          ? withAttachment(previous)
           : previous,
       );
       return true;
@@ -716,13 +820,7 @@ export function useDraft({
             baseHash: contentHash(loaded),
           };
         }
-        const target = {
-          ...saved,
-          attachments: saved.attachments.some((existing) => existing.id === fileRef.id)
-            ? saved.attachments
-            : [...saved.attachments, fileRef],
-          dirty: true,
-        };
+        const target = withAttachment(saved);
         if (!live()) return;
         if (!saveDraftLocal(key, target)) setErrorRef.current(DRAFT_STORAGE_WARNING);
         void saveDraft({
@@ -744,6 +842,7 @@ export function useDraft({
   };
 
   const finishAttached = (item: LocalUpload, fileRef: FileRef) => {
+    forgetTransfer(item);
     if (item.preview)
       setPreviews((current) => ({
         ...current,
@@ -757,10 +856,11 @@ export function useDraft({
     stepPhase(item.id, { type: "start_upload" });
     try {
       // Multipart, so the mapped route is posted through uploadFile.
-      const result = await uploadFile<ApiResponse<"POST /bots/:id/uploads">>(
+      const result = await uploadFile(
         routeUrl("POST /bots/:id/uploads", { id: item.botId }),
         item.file,
         {
+          uploadId: item.id,
           signal: controller.signal,
           onProgress: (sent) => stepPhase(item.id, { type: "progress", progress: sent }),
         },
@@ -787,6 +887,7 @@ export function useDraft({
       await attachUploaded(item, fileRef, controller, epoch);
     } finally {
       if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      releaseTransferLock(item.id, controller);
     }
   };
 
@@ -798,7 +899,9 @@ export function useDraft({
     const result = await optimizeImage(item.file);
     if (controller.signal.aborted || epoch !== identityEpoch.current) return;
     if ("error" in result) {
-      controllers.current.delete(item.id);
+      forgetTransfer(item);
+      if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      releaseTransferLock(item.id, controller);
       setUploads((current) => current.filter((entry) => entry.id !== item.id));
       setRefusals((current) =>
         current.some(
@@ -835,7 +938,17 @@ export function useDraft({
   const start = (item: LocalUpload) => {
     const controller = new AbortController();
     controllers.current.set(item.id, controller);
+    acquireTransferLock(item, controller);
     const epoch = identityEpoch.current;
+    const order = nextSeq();
+    const keep = (file: LocalUpload) =>
+      keepTransfer(file, order).catch(() => {
+        if (!controller.signal.aborted && epoch === identityEpoch.current)
+          setErrorRef.current(
+            "Keep this tab open until uploads finish. This browser couldn't save a recovery copy.",
+          );
+      });
+    const storing = typeof indexedDB === "undefined" ? undefined : keep(item);
     // Photos shrink one at a time, so ten of them never sit decoded together, and the next shrinks while the last uploads.
     const shrunk =
       !item.prepared && needsPreparation(item.file)
@@ -844,9 +957,22 @@ export function useDraft({
     if (shrunk) preparing.current = shrunk.then(() => {});
     // Per-bot queue keeps a bot's batch ordered without blocking uploads for other bots.
     enqueueForBot(item.botId, async () => {
-      const next = shrunk ? await shrunk : item;
-      if (next) await runUpload(next, controller, epoch);
-      else if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      try {
+        const next = shrunk ? await shrunk : item;
+        if (storing) await storing;
+        if (
+          next &&
+          next !== item &&
+          storing &&
+          !controller.signal.aborted &&
+          epoch === identityEpoch.current
+        )
+          await keep(next);
+        if (next) await runUpload(next, controller, epoch);
+      } finally {
+        if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+        releaseTransferLock(item.id, controller);
+      }
     });
   };
 
@@ -879,6 +1005,7 @@ export function useDraft({
       const fileRef = item.phase.fileRef;
       const controller = new AbortController();
       controllers.current.set(item.id, controller);
+      acquireTransferLock(item, controller);
       const epoch = identityEpoch.current;
       stepPhase(id, { type: "retry" });
       enqueueForBot(item.botId, () => runAttachOnly(item, fileRef, controller, epoch));
@@ -890,8 +1017,11 @@ export function useDraft({
   };
 
   const cancelUpload = (id: string) => {
+    const removed = latestRef.current.uploads.find((entry) => entry.id === id);
+    if (removed) forgetTransfer(removed);
     controllers.current.get(id)?.abort();
     controllers.current.delete(id);
+    releaseTransferLock(id);
     setUploads((current) => {
       const item = current.find((entry) => entry.id === id);
       if (item?.preview) URL.revokeObjectURL(item.preview);
@@ -908,6 +1038,8 @@ export function useDraft({
     () => () => {
       controllers.current.forEach((controller) => controller.abort());
       controllers.current.clear();
+      transferLocks.current.forEach((entry) => entry.release());
+      transferLocks.current.clear();
       latestRef.current.uploads.forEach(
         (item) => item.preview && URL.revokeObjectURL(item.preview),
       );
@@ -982,11 +1114,11 @@ export function useDraft({
   );
 
   // A failed file still blocks sending, so a message never goes out quietly missing it.
-  const uploading = uploads.some((item) => item.botId === botId);
+  const hasPendingUploads = recovering || uploads.some((item) => item.userId === userId);
   // One array per change, so the composer is not handed a new list every render.
   const shownUploads = useMemo(
-    () => uploads.filter((item) => item.botId === botId),
-    [uploads, botId],
+    () => uploads.filter((item) => item.botId === botId && item.userId === userId),
+    [uploads, botId, userId],
   );
   const shownRefusals = useMemo(
     () =>
@@ -1004,7 +1136,8 @@ export function useDraft({
     refusals: shownRefusals,
     dismissRefusals,
     previews: shownPreviews,
-    uploading,
+    uploading: recovering || shownUploads.length > 0,
+    hasPendingUploads,
     upload,
     retryUpload,
     cancelUpload,
@@ -1082,6 +1215,7 @@ export function useDraftPersistence({
       }
       if (
         !draft.dirty ||
+        draft.awaitingRemote ||
         draft.otherDraft ||
         offline ||
         appUnavailable ||

@@ -505,7 +505,7 @@ it("lets only a household admin set the monthly background limit", async () => {
   expect(admin.store.usage.backgroundLimit()).toBeNull();
 });
 
-it("searches routine previews in one query with bounded statements and matches fallback for names, previews, saved runs, and non-ASCII text", async () => {
+it("searches full routine output with bounded statements and preserves names, saved runs, and non-ASCII matches", async () => {
   const s = await setup();
   const bots = Array.from({ length: 6 }, (_, i) =>
     botFixture({ id: `bot-${i}`, name: `Bot ${i}` }),
@@ -593,22 +593,13 @@ it("searches routine previews in one query with bounded statements and matches f
       await s.app.inject({ url: `/api/search?q=${encodeURIComponent(q)}`, headers: s.headers })
     ).json();
 
-  const queries = ["zzz", "café", "NAÏVE", "über", "tailonlymarker", "savedrunmarker", "Routine 5"];
+  const queries = ["zzz", "café", "NAÏVE", "über", "savedrunmarker", "Routine 5"];
   const fallbackResults = new Map<string, unknown>();
   for (const q of queries) fallbackResults.set(q, (await search(q)).hits);
 
   // Enable the single-query batch path and verify statement count and exact hit parity.
-  s.runtime.searchRoutineRuns = async (botIds, query) =>
-    s.store.nativeRoutines.listRunHeads(botIds, query).map((run) => ({
-      id: run.id,
-      routineId: run.routineId,
-      botId: run.botId,
-      routineName: run.routineName,
-      title: run.routineName,
-      preview: run.outputHead ? excerpt(run.outputHead) : undefined,
-      startedAt: new Date(run.startedAt).toISOString(),
-      finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
-    }));
+  s.runtime.searchRoutineRuns = async (botIds, query, options) =>
+    s.store.search.routineRuns(botIds, query, options);
 
   let statements = 0;
   const origPrepare = s.store.db.prepare.bind(s.store.db);
@@ -634,7 +625,9 @@ it("searches routine previews in one query with bounded statements and matches f
   );
   expect((await search("NAÏVE")).hits.length).toBeGreaterThan(0);
   expect((await search("über")).hits.length).toBe(1);
-  expect((await search("tailonlymarker")).hits).toEqual([]);
+  expect((await search("tailonlymarker")).hits).toMatchObject([
+    { resultId: "r-3-109", snippet: expect.stringContaining("tailonlymarker") },
+  ]);
   expect(
     (await search("savedrunmarker")).hits.map((h: { resultId: string }) => h.resultId),
   ).toEqual(["r-4-2"]);
@@ -768,4 +761,106 @@ it("finds managed chat bookmarks across provider session changes and excludes ma
     headers: s.headers,
   });
   expect(result.json()).toEqual([{ id: entry.id, messageId: "actual" }]);
+});
+
+it("redacts hidden group chat room references in routine error search hits", async () => {
+  const s = await setup();
+  let groupCatalogUnavailable = false;
+  s.runtime.listBots = async () => [
+    botFixture({ id: "shared", name: "Shared" }),
+    botFixture({ id: "helper", name: "Helper" }),
+    botFixture({ id: "private", name: "Private", shared: false, ownerId: "two" }),
+  ];
+  s.runtime.groupRequest = async () => {
+    if (groupCatalogUnavailable) throw new Error("groups offline");
+    return {
+      supported: true,
+      routineDelivery: true,
+      rooms: [
+        {
+          room_id: "open-room",
+          name: "Open room",
+          members: [
+            { member_id: "shared", profile: "shared", handle: "shared", display_name: "Shared" },
+            { member_id: "helper", profile: "helper", handle: "helper", display_name: "Helper" },
+          ],
+        },
+        {
+          room_id: "hidden-room",
+          name: "Hidden room",
+          members: [
+            { member_id: "shared", profile: "shared", handle: "shared", display_name: "Shared" },
+            {
+              member_id: "private",
+              profile: "private",
+              handle: "private",
+              display_name: "Private",
+            },
+          ],
+        },
+      ],
+    } as never;
+  };
+  s.runtime.searchRoutineRuns = async (botIds, query, options) =>
+    s.store.search.routineRuns(botIds, query, options);
+
+  const base = Date.parse("2026-12-29T12:00:00Z");
+  const rt = s.store.nativeRoutines.create(
+    {
+      botId: "shared",
+      name: "Morning check",
+      kind: "cron",
+      scheduleExpr: "0 9 * * *",
+      prompt: "p",
+    },
+    base,
+  );
+  const insert = s.store.db.prepare(
+    `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text,error,delivered)
+     VALUES(?,?,?,'scheduled','failed',?,?,NULL,?,0)`,
+  );
+  insert.run(
+    "hidden-long",
+    rt.id,
+    "shared",
+    base + 1000,
+    base + 2000,
+    `room:hidden-room: ${"x".repeat(200)} timeout`,
+  );
+  insert.run("open-err", rt.id, "shared", base + 3000, base + 4000, "room:open-room: timeout");
+
+  const search = async (q: string) =>
+    (
+      await s.app.inject({ url: `/api/search?q=${encodeURIComponent(q)}`, headers: s.headers })
+    ).json() as { hits: { resultId?: string; snippet: string }[] };
+
+  // Searching the hidden room token never returns its run.
+  expect((await search("hidden-room")).hits.filter((h) => h.resultId)).toEqual([]);
+
+  // Searching a term past the preview clip still hides the hidden-room run and keeps the open-room run.
+  expect((await search("timeout")).hits.filter((h) => h.resultId)).toEqual([
+    expect.objectContaining({ resultId: "open-err", snippet: "room:open-room: timeout" }),
+  ]);
+
+  // Searching by routine name redacts the hidden room error to the shared message.
+  expect((await search("Morning check")).hits.filter((h) => h.resultId)).toEqual([
+    expect.objectContaining({ resultId: "open-err", snippet: "room:open-room: timeout" }),
+    expect.objectContaining({
+      resultId: "hidden-long",
+      snippet: "Couldn't post in a group chat you can't open.",
+    }),
+  ]);
+
+  // If the room catalog fails, room errors fail closed and redact even open-room errors.
+  groupCatalogUnavailable = true;
+  expect((await search("Morning check")).hits.filter((h) => h.resultId)).toEqual([
+    expect.objectContaining({
+      resultId: "open-err",
+      snippet: "Couldn't post in a group chat you can't open.",
+    }),
+    expect.objectContaining({
+      resultId: "hidden-long",
+      snippet: "Couldn't post in a group chat you can't open.",
+    }),
+  ]);
 });

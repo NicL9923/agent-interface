@@ -57,19 +57,22 @@ struct Routine: Codable, Identifiable {
   var missedPolicy: String? = nil
   /// Lets unattended runs fill saved logins and use tools that change things. Older servers omit it.
   var allowUnattendedActions: Bool? = nil
+  /// The saved configuration this editor opened. Older servers omit it.
+  var revision: Int? = nil
   var isCheckIn: Bool { managed == "check-in" }
   var isMorningBrief: Bool { managed == "morning-brief" }
   var isManaged: Bool { managed != nil }
   enum CodingKeys: String, CodingKey {
     case id, botId, name, prompt, schedule, enabled, recipientIds, roomIds, skills, model, provider
     case script, noAgent, contextFrom, nextRunAt, lastRunAt, lastStatus, lastError, lastDeliveryError, running, managed
-    case timezone, quietHours, missedPolicy, allowUnattendedActions, scriptOwner
+    case timezone, quietHours, missedPolicy, allowUnattendedActions, scriptOwner, revision
   }
   // Explicit null releases an override; synthesized encodeIfPresent would omit it
   // and native PUT would retain the old value. Unknown native fields stay server-side.
   func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(id, forKey: .id)
+    if !id.isEmpty { try c.encodeIfPresent(revision, forKey: .revision) }
     try c.encode(botId, forKey: .botId)
     try c.encode(name, forKey: .name)
     try c.encode(prompt, forKey: .prompt)

@@ -31,7 +31,14 @@ struct BotProfileView: View {
       List {
         Section { header; actions }.listRowBackground(Color.clear).listRowSeparator(.hidden)
           .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
-        Section { details }
+        Section {
+          details
+          if store.offlineURL != nil {
+            NavigationLink { OfflineCopyView(bot: bot) } label: {
+              Label("Keep offline", systemImage: "arrow.down.circle")
+            }.accessibilityIdentifier("offlineCopies")
+          }
+        }
         // Only your own personal assistant can be your main one, and a topic channel cannot be chosen.
         if MainAssistant.eligible(bot, userId: store.bootstrap?.user.id ?? "") && (isMain || bot.topicChannel != true) {
           MainAssistantSection(bot: bot)

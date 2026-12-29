@@ -8,6 +8,7 @@ export const UPLOAD_MIME_TYPES = [
   "text/plain",
 ] as const;
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const UPLOAD_CHUNK_BYTES = 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
 export const MAX_MIME_LENGTH = 128;
 const BIDI_CONTROL_CHARS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;

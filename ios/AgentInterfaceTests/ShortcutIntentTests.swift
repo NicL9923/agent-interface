@@ -5,6 +5,10 @@ import XCTest
 /// The Shortcuts that act on the server: run a routine once and send a message.
 @MainActor final class ShortcutIntentTests: DeviceTestCase {
   func testTryOnceIntentUsesScopedEntityIdAndRejectsCrossAccountOrUnscopedParameters() async throws {
+    let defaults = isolatedDefaults()
+    let originalSession = RoutineCatalog.session
+    RoutineCatalog.session = { nil }
+    defer { RoutineCatalog.session = originalSession }
     let dir = temporaryDirectory()
     let routinesURL = dir.appendingPathComponent("routines.json")
     RoutineEntityQuery.snapshotURL = routinesURL
@@ -25,14 +29,14 @@ import XCTest
     // Rejects unscoped legacy bare ID, cross-account persisted ID, and missing routine.
     for badId in ["r-morning", "scope-2|r-morning"] {
       do {
-        _ = try await TryOnceIntent.execute(scopedRoutineId: badId, routineName: "Morning brief", snapshot: routineSnap, signedInScope: "scope-1", client: client)
+        _ = try await TryOnceIntent.execute(scopedRoutineId: badId, routineName: "Morning brief", snapshot: routineSnap, signedInScope: "scope-1", client: client, defaults: defaults)
         XCTFail("Expected signedOut for \(badId)")
       } catch let error as AssistantIntentError {
         XCTAssertEqual(String(describing: error), String(describing: AssistantIntentError.signedOut))
       }
     }
     do {
-      _ = try await TryOnceIntent.execute(scopedRoutineId: "scope-1|missing", routineName: "Missing", snapshot: routineSnap, signedInScope: "scope-1", client: client)
+      _ = try await TryOnceIntent.execute(scopedRoutineId: "scope-1|missing", routineName: "Missing", snapshot: routineSnap, signedInScope: "scope-1", client: client, defaults: defaults)
       XCTFail("Expected missing")
     } catch let error as AssistantIntentError {
       XCTAssertEqual(String(describing: error), String(describing: AssistantIntentError.missing))
@@ -40,7 +44,7 @@ import XCTest
     XCTAssertNil(server.lastRequest)
 
     // Valid scoped run posts to /api/routines/r-morning/run with a requestId.
-    let dialog = try await TryOnceIntent.execute(scopedRoutineId: "scope-1|r-morning", routineName: "Morning brief", snapshot: routineSnap, signedInScope: "scope-1", client: client)
+    let dialog = try await TryOnceIntent.execute(scopedRoutineId: "scope-1|r-morning", routineName: "Morning brief", snapshot: routineSnap, signedInScope: "scope-1", client: client, defaults: defaults)
     XCTAssertEqual(dialog, "Started Morning brief.")
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/routines/r-morning/run")
 

@@ -6,6 +6,7 @@ private struct TranscriptConnectedKey: EnvironmentKey { static let defaultValue 
 /// The open assistant's name, for agent exchanges. An environment value, so a roster change that
 /// keeps the name renders no message again.
 private struct TranscriptRecipientKey: EnvironmentKey { static let defaultValue = "Assistant" }
+private struct FindTargetKey: EnvironmentKey { static let defaultValue: FindMatches.Target? = nil }
 private struct FoundMessageKey: EnvironmentKey { static let defaultValue: String? = nil }
 private struct TranscriptUserKey: EnvironmentKey { static let defaultValue: String? = nil }
 private struct SharedChatKey: EnvironmentKey { static let defaultValue = false }
@@ -27,6 +28,10 @@ extension EnvironmentValues {
   var transcriptOwnRows: Set<String> {
     get { self[OwnRowsKey.self] }
     set { self[OwnRowsKey.self] = newValue }
+  }
+  var findPassageTarget: FindMatches.Target? {
+    get { self[FindTargetKey.self] }
+    set { self[FindTargetKey.self] = newValue }
   }
   var foundMessage: String? {
     get { self[FoundMessageKey.self] }

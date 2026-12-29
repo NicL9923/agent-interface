@@ -259,6 +259,28 @@ import XCTest
     XCTAssertEqual(composer.value as? String, "Fixture transcript: check the north gate.")
     XCTAssertTrue(app.buttons["Record voice"].exists)
   }
+  func testStaleRoutineEditKeepsDraftAndRefreshesList() {
+    let app = XCUIApplication.fixture(["EXPERIENCE", "ROUTINE_CONFLICT"])
+    XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
+    app.openAssistantSettings("Ranch hand"); tab("Routines", app: app)
+    let list = app.collectionViews["settings.automation"]
+    let edit = list.buttons["Edit"].firstMatch
+    for _ in 0..<5 { if edit.canTap { break }; list.swipeUp() }
+    edit.tapWhenReady()
+    let form = app.collectionViews["routineEditorForm"]
+    let name = form.textFields.firstMatch
+    name.typeWhenFocused(" edited")
+    let save = app.buttons["Save paused routine"]
+    XCTAssertTrue(save.wait(until: "enabled == true"))
+    save.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Reopen this routine to see the latest version."].waitForExistence(timeout: 5))
+    XCTAssertTrue((name.value as? String)?.contains("edited") == true)
+    app.buttons["Cancel"].tapWhenReady()
+    app.buttons["Discard changes"].tapWhenReady()
+    edit.tapWhenReady()
+    XCTAssertTrue(name.wait(until: "value == %@", "Changed elsewhere"))
+  }
+
   func testUncertainRoutineTrialChecksReceiptBeforeFreshRun() {
     let app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
@@ -283,6 +305,10 @@ import XCTest
     attach("Native reply action row", of: app)
     listen.element(boundBy: listen.count - 1).tapWhenReady()
     XCTAssertTrue(app.buttons["Stop speaking"].waitForExistence(timeout: 3))
+    app.buttons["Pause speaking"].firstMatch.tapWhenReady()
+    XCTAssertTrue(app.buttons["Resume speaking"].firstMatch.waitForExistence(timeout: 3))
+    XCTAssertTrue(app.sliders["Playback position"].firstMatch.exists)
+    app.buttons["Resume speaking"].firstMatch.tapWhenReady()
     attach("Native reply speaking", of: app)
     app.buttons["Stop speaking"].tapWhenReady()
     XCTAssertTrue(app.buttons["Listen to reply"].firstMatch.waitForExistence(timeout: 3))

@@ -321,7 +321,7 @@ export async function openableRooms(
 }
 
 /** One person's view of routine and run errors: none that name a room they cannot open or an assistant they cannot see. */
-async function errorRedactor(
+export async function errorRedactor(
   runtime: Pick<Runtime, "groupRequest" | "listBots">,
   store: Store,
   roster: Roster,

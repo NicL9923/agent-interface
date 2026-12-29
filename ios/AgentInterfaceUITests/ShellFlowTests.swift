@@ -555,6 +555,18 @@ import XCTest
     XCTAssertTrue(app.buttons["Mark caught up"].waitForExistence(timeout: 10) || app.navigationBars["Today"].exists, app.debugDescription)
   }
 
+  func testKeepOfflineAndRemoveChatSnapshot() {
+    let app = XCUIApplication.fixture()
+    app.openBotProfile("Ranch hand")
+    app.buttons["offlineCopies"].tapWhenReady()
+    let remove = app.buttons["removeOfflineCopy"]
+    if remove.waitForExistence(timeout: 1) { remove.tapWhenReady() }
+    app.buttons["saveOfflineCopy"].tapWhenReady()
+    XCTAssertTrue(remove.waitForExistence(timeout: 5))
+    remove.tapWhenReady()
+    XCTAssertTrue(app.buttons["saveOfflineCopy"].waitForExistence(timeout: 5))
+  }
+
   func testAssistantCardShowsRoleModelAndLastActivity() throws {
     let app = XCUIApplication.fixture()
     app.openBotProfile("Ranch hand")

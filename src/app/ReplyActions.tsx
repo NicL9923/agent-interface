@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import type { Message, SubmissionReceipt } from "../shared/types";
 import { Icon } from "../components/Icon";
 import { When } from "../components/When";
-import type { ReplySpeech } from "./use-reply-speech";
+import type { ReplySpeech, SpeechControls as PlaybackControls } from "./use-reply-speech";
 
 /** What reply actions need from the conversation around them. Kept in context so the memoized transcript never re-renders for it. */
 export type TranscriptTools = {
@@ -95,6 +95,9 @@ export function MessageMeta({
         )}
         {actions && <MessageActions message={message} />}
       </div>
+      {!pending && tools?.speech.current?.id === message.id && tools.speech.current.controls && (
+        <SpeechControls {...tools.speech.current.controls} />
+      )}
       {speechError && (
         <p
           className="speech-error mt-0 mb-1 text-xs text-danger [overflow-wrap:anywhere]"
@@ -142,10 +145,12 @@ function MessageActions({ message }: { message: Message }) {
     spoken === "preparing"
       ? "Preparing spoken reply"
       : spoken === "speaking"
-        ? "Stop speaking"
-        : spoken === "ready"
-          ? "Play audio"
-          : "Listen to reply";
+        ? "Pause speaking"
+        : spoken === "paused"
+          ? "Resume speaking"
+          : spoken === "ready"
+            ? "Play audio"
+            : "Listen to reply";
   return (
     <div
       className={messageActionsClass}
@@ -191,7 +196,9 @@ function MessageActions({ message }: { message: Message }) {
             }
           >
             <Icon
-              name={spoken === "preparing" ? "spinner" : spoken === "speaking" ? "stop" : "speaker"}
+              name={
+                spoken === "preparing" ? "spinner" : spoken === "speaking" ? "pause" : "speaker"
+              }
               className={spoken === "preparing" ? "spin" : undefined}
               size={16}
             />
@@ -341,5 +348,66 @@ export function QuoteSelection({
     >
       <Icon name="quote" size={14} /> Quote
     </button>
+  );
+}
+
+function SpeechControls({ audio, seek, setSpeed, stop }: PlaybackControls) {
+  const [time, setTime] = useState(audio.currentTime);
+  const [duration, setDuration] = useState(audio.duration);
+  const [rate, setRate] = useState(audio.playbackRate);
+  useEffect(() => {
+    const update = () => {
+      setTime(audio.currentTime);
+      setDuration(audio.duration);
+      setRate(audio.playbackRate);
+    };
+    const events = ["timeupdate", "durationchange", "ratechange", "seeked"];
+    events.forEach((name) => audio.addEventListener(name, update));
+    update();
+    return () => events.forEach((name) => audio.removeEventListener(name, update));
+  }, [audio]);
+  return (
+    <div
+      className="flex items-center gap-3 text-xs text-message-meta"
+      role="group"
+      aria-label="Spoken reply"
+    >
+      <input
+        className="min-w-0 flex-1 accent-brand"
+        type="range"
+        min={0}
+        max={Number.isFinite(duration) ? duration : 0}
+        step={0.1}
+        value={time}
+        aria-label="Playback position"
+        aria-valuetext={Math.round(time) + " seconds"}
+        onChange={(event) => {
+          seek(event.target.valueAsNumber);
+          setTime(audio.currentTime);
+        }}
+      />
+      <select
+        aria-label="Playback speed"
+        value={rate}
+        onChange={(event) => {
+          setSpeed(Number(event.target.value));
+          setRate(audio.playbackRate);
+        }}
+      >
+        {[0.75, 1, 1.25, 1.5, 2].map((speed) => (
+          <option key={speed} value={speed}>
+            {speed}×
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className={messageActionClass}
+        onClick={stop}
+        aria-label="Stop speaking"
+      >
+        <Icon name="stop" size={16} />
+      </button>
+    </div>
   );
 }

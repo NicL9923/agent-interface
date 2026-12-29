@@ -108,6 +108,28 @@ export class ConfirmationRepository {
     return row ? this.read(row) : undefined;
   }
 
+  /** A long queue for one assistant must not push another assistant off the widget. */
+  firstPendingActions(botIds: readonly string[], mayNotRead: (origin?: MessageOrigin) => boolean) {
+    const actions = new Map<string, { id: string; title: string }>();
+    if (!botIds.length) return actions;
+    const rows = this.db
+      .prepare(`
+      SELECT id,bot_id,title,origin_json FROM action_confirmations
+      WHERE status='pending' AND bot_id IN (SELECT value FROM json_each(?))
+      ORDER BY created_at ASC,id ASC
+    `)
+      .iterate(JSON.stringify(botIds)) as Iterable<
+      Pick<ConfirmationRow, "id" | "bot_id" | "title" | "origin_json">
+    >;
+    for (const { id, bot_id, title, origin_json } of rows) {
+      if (actions.has(bot_id)) continue;
+      if (origin_json && mayNotRead(readOrigin(origin_json, this.privateOwner(bot_id)))) continue;
+      actions.set(bot_id, { id, title });
+      if (actions.size === botIds.length) break;
+    }
+    return actions;
+  }
+
   listPendingForBots(botIds: readonly string[], limit = 100): StoredConfirmation[] {
     if (!botIds.length) return [];
     const placeholders = botIds.map(() => "?").join(",");

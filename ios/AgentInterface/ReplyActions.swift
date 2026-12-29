@@ -265,38 +265,38 @@ struct ReplyActions: ViewModifier {
         .accessibilityAction(named: "Select text") { actions?.selectMessageText(message) }
     } else if eligible {
       let saveTitle = isSaving ? (isSaved ? "Removing…" : "Saving…") : isSaved ? "Remove from saved" : "Save reply"
+      let canSave = savedReplies != nil && !isSaving && connected && hasSession
+      let canRetry = canTryAgain && regenerate?.busy != true && connected
+      let canListen = MicrophoneOwnership.shared.owner == nil && (connected || speech?.current?.id == message.id)
       content.contextMenu {
         Button("Copy answer", systemImage: "doc.on.doc", action: copy)
         Button("Select text", systemImage: "character.cursor.ibeam") { actions?.selectMessageText(message) }
         if let speech {
-          Button(listenTitle(speech), systemImage: "speaker.wave.2") { speech.toggle(message) }
-            .disabled(!connected && speech.current?.id != message.id)
+          Button(speech.actionTitle(for: message.id), systemImage: "speaker.wave.2") { speech.toggle(message) }
+            .disabled(!canListen)
         }
         Button("Quote in reply", systemImage: "text.quote", action: quote)
         Button("Quote a passage", systemImage: "quote.opening") { actions?.selectMessageText(message) }
         ShareLink(item: message.text) { Label("Share answer", systemImage: "square.and.arrow.up") }
         Button(saveTitle, systemImage: isSaved ? "bookmark.fill" : "bookmark", action: toggleSave)
-          .disabled(isSaving || !connected || !hasSession)
+          .disabled(!canSave)
         if canTryAgain {
           Button(regenerate?.busy == true ? "Trying again…" : "Try again", systemImage: "arrow.clockwise", action: tryAgain)
-            .disabled(regenerate?.busy == true || !connected)
+            .disabled(!canRetry)
         }
       }
       .accessibilityAction(named: "Copy answer", copy)
-      .accessibilityAction(named: speech?.current?.id == message.id ? "Stop speaking" : "Listen to reply") { speech?.toggle(message) }
-      .accessibilityAction(named: "Quote in reply", quote)
-      .accessibilityAction(named: "Quote a passage") { actions?.selectMessageText(message) }
-      .accessibilityAction(named: isSaved ? "Remove from saved" : "Save reply", toggleSave)
-      .accessibilityAction(named: "Try again") { if canTryAgain { tryAgain() } }
-      .accessibilityAction(named: "Select text") { actions?.selectMessageText(message) }
+      .accessibilityActions {
+        if let speech, canListen {
+          Button(speech.actionTitle(for: message.id)) { speech.toggle(message) }
+        }
+        Button("Quote in reply", action: quote)
+        Button("Quote a passage") { actions?.selectMessageText(message) }
+        if canSave { Button(saveTitle, action: toggleSave) }
+        if canRetry { Button("Try again", action: tryAgain) }
+        Button("Select text") { actions?.selectMessageText(message) }
+      }
     } else { content }
-  }
-  private func listenTitle(_ speech: SpeechController) -> String {
-    switch speech.current?.id == message.id ? speech.current?.phase : nil {
-    case .preparing?, .speaking?: "Stop speaking"
-    case .ready?: "Play audio"
-    case nil: "Listen to reply"
-    }
   }
   private func copy() {
     UIPasteboard.general.string = message.text

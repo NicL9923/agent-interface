@@ -31,6 +31,22 @@ import XCTest
     XCTAssertEqual(written.assistants.map(\.activity), ["waiting"])
   }
 
+  func testWidgetActivityArrivesWithTheRosterInOneRead() async throws {
+    let fake = FakeServer()
+    var bootstrap = try minimalBootstrap(bots: (0...6).map { fixtureBot("bot-\($0)", activity: .working) })
+    bootstrap.widgetActivity = WidgetLiveMetadata(activeRuns: ["bot-6": "seventh"], pendingApprovals: ["bot-6": "question"], approvalTitles: ["question": "Send?"])
+    fake.reply = .init(body: String(decoding: try JSONEncoder().encode(bootstrap), as: UTF8.self))
+    let api = fake.api()
+    let url = refreshing(with: fake) { api }
+    let refreshed = await BackgroundRefresh.refreshWidgets()
+    XCTAssertTrue(refreshed)
+    XCTAssertEqual(fake.requests.count, 1)
+    XCTAssertTrue(fake.requests.first?.url?.query?.contains("activity=1") == true)
+    let seventh = try XCTUnwrap(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "bot-6" })
+    XCTAssertEqual(seventh.runId, "seventh")
+    XCTAssertEqual(seventh.approvalTitle, "Send?")
+  }
+
   func testAnOutageOrAChangedSignInLeavesTheSnapshotAlone() async {
     let fake = FakeServer()
     fake.reply = .init(body: bootstrapJSON(connected: false))
