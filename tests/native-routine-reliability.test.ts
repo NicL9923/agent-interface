@@ -516,3 +516,70 @@ it("retries with the original files and text, and respects a revoked allowance",
   });
   expect(posts[1]).toEqual({ ...posts[0], mayAct: false });
 });
+
+it("defers group posts during quiet hours without consuming retry attempts, and still expires after 24 hours", async () => {
+  const attempts: number[] = [];
+  const { store, room, service } = setup({
+    deliverToGroup: (_roomId, post) => {
+      attempts.push(Date.now());
+      if (post.routineName === "Always quiet" || attempts.length === 1) throw new Error("busy");
+    },
+  });
+  room("crew", "Crew");
+  const start = Date.parse("2026-12-22T12:59:30Z");
+  vi.setSystemTime(start);
+  const original = service();
+  const routine = await original.saveRoutine({
+    ...reminder,
+    schedule: "0 12 * * *",
+    timezone: "UTC",
+    quietHours: { start: "13:00", end: "15:00" },
+    roomIds: ["crew"],
+  });
+  const run = await original.runNow(routine.id);
+  await original.stop();
+  expect(attempts).toHaveLength(1);
+
+  const poll = async (at: number) => {
+    vi.setSystemTime(at);
+    const scheduler = service();
+    scheduler.start();
+    await scheduler.stop();
+  };
+  // Poll repeatedly during quiet hours — more than the 6 delivery retries and past 32 minutes.
+  for (let i = 0; i < 10; i++) await poll(Date.parse("2026-12-22T13:00:00Z") + i * 10 * minute);
+  expect(attempts).toHaveLength(1);
+  const deferred = store.nativeRoutines.dueRoomPosts(Date.parse("2026-12-22T15:00:00Z"));
+  expect(deferred).toHaveLength(1);
+  expect(deferred[0]!.attempts).toBe(1);
+
+  // Once quiet hours end, the post delivers cleanly.
+  await poll(Date.parse("2026-12-22T15:00:00Z"));
+  expect(attempts).toHaveLength(2);
+  expect(store.nativeRoutines.dueRoomPosts(Date.parse("2026-12-23T00:00:00Z"))).toEqual([]);
+  expect(store.nativeRoutines.roomFailures(run!.id)).toEqual([]);
+
+  // A post still in quiet hours past the 24-hour ceiling expires and records the failure.
+  const quietAlways = await service().saveRoutine({
+    ...reminder,
+    name: "Always quiet",
+    schedule: "0 12 * * *",
+    timezone: "UTC",
+    quietHours: { start: "16:00", end: "15:59" },
+    roomIds: ["crew"],
+  });
+  vi.setSystemTime(Date.parse("2026-12-22T15:59:30Z"));
+  const expiredRun = await service().runNow(quietAlways.id);
+  // Still quiet and not yet expired: deferring keeps the row and does not spend attempts.
+  await poll(Date.parse("2026-12-22T16:00:00Z"));
+  await poll(Date.parse("2026-12-23T15:58:00Z"));
+  const stillWaiting = store.nativeRoutines.dueRoomPosts(Date.parse("2026-12-23T16:00:00Z"));
+  expect(stillWaiting).toHaveLength(1);
+  expect(stillWaiting[0]!.attempts).toBe(1);
+  // Past 24 hours while still in quiet hours: expires and drops the outbox row.
+  await poll(Date.parse("2026-12-23T16:00:00Z"));
+  expect(store.nativeRoutines.dueRoomPosts(Date.parse("2026-12-24T00:00:00Z"))).toEqual([]);
+  expect(store.nativeRoutines.roomFailures(expiredRun!.id).map((entry) => entry.id)).toEqual([
+    "crew",
+  ]);
+});

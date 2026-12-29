@@ -152,12 +152,12 @@ export class SubmissionRepository {
     for (const { messageId, id, name } of rows) senders.set(messageId, { id, name });
     return senders;
   }
-  oldestUncertain() {
+  oldestUncertain(since: number) {
     return this.db
       .prepare(
-        "SELECT min(created_at) AS oldest FROM submissions WHERE json_extract(receipt,'$.status')='uncertain'",
+        "SELECT min(created_at) AS oldest FROM submissions WHERE json_extract(receipt,'$.status')='uncertain' AND created_at>?",
       )
-      .get()!.oldest as number | null;
+      .get(since)!.oldest as number | null;
   }
   pending() {
     // Matches the submissions_status expression index; settled history is never scanned.

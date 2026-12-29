@@ -68,6 +68,18 @@ struct OfflineCopies: Sendable {
     }
     return try await stage(data)
   }
+  static func pruneExpired(library: URL, now: Date = Date()) {
+    let fm = FileManager.default
+    let root = library.deletingPathExtension().appendingPathExtension("kept")
+    guard let directories = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+    for directory in directories {
+      let manifest = directory.appendingPathComponent("chat.json")
+      if let modified = try? manifest.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+        now.timeIntervalSince(modified) >= BootSnapshot.maximumAge {
+        try? fm.removeItem(at: directory)
+      }
+    }
+  }
   func usage(now: Date = Date()) throws -> Int {
     let fm = FileManager.default
     if !fm.fileExists(atPath: root.path) { return 0 }

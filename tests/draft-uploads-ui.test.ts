@@ -2,7 +2,8 @@
 import { act, createElement, useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_READY_TIMEOUT_MS, transitionUploadPhase, useDraft } from "../src/app/use-draft";
-import { draftKey, localRead, type UploadPhase } from "../src/app/storage";
+import * as pendingUploads from "../src/app/pending-uploads";
+import { draftKey, localRead, type LocalUpload, type UploadPhase } from "../src/app/storage";
 import { request, uploadFile } from "../src/client-api";
 import type { FileRef, SavedDraft } from "../src/shared/types";
 import { advance, mountRoot } from "./ui-harness";
@@ -286,5 +287,170 @@ describe("useDraft per-bot upload queue and retry guards", () => {
 
     expect(writes).toEqual([]);
     expect(localRead(draftKey("one", "a"))).toBeFalsy();
+  });
+
+  it("holds a Web Lock while uploading and drops stale recovered chips on BroadcastChannel removal or clear", async () => {
+    const emptyDraft: SavedDraft = {
+      text: "",
+      attachments: [],
+      revision: 1,
+      reason: "edit",
+      sentRevision: 0,
+    };
+    vi.mocked(request).mockImplementation(async (route) => {
+      if (route === "GET /bots/:id/draft") return emptyDraft as never;
+      throw new Error(`Unexpected request: ${String(route)}`);
+    });
+
+    const originalLocks = globalThis.navigator.locks;
+    const originalChannel = globalThis.BroadcastChannel;
+    const heldLocks = new Set<string>();
+    const fakeLocks = {
+      request: vi.fn(
+        async (
+          name: string,
+          optionsOrCallback: LockOptions | ((lock: Lock | null) => unknown),
+          maybeCallback?: (lock: Lock | null) => unknown,
+        ) => {
+          const options = typeof optionsOrCallback === "function" ? {} : optionsOrCallback;
+          const callback =
+            typeof optionsOrCallback === "function" ? optionsOrCallback : maybeCallback!;
+          if (heldLocks.has(name)) {
+            if (options.ifAvailable) return callback(null);
+            throw new Error(`Unexpected wait on ${name}`);
+          }
+          heldLocks.add(name);
+          try {
+            return await callback({ name, mode: "exclusive" } as Lock);
+          } finally {
+            heldLocks.delete(name);
+          }
+        },
+      ),
+    };
+    class FakeBroadcastChannel {
+      static peers = new Map<string, Set<FakeBroadcastChannel>>();
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(public name: string) {
+        let group = FakeBroadcastChannel.peers.get(name);
+        if (!group) FakeBroadcastChannel.peers.set(name, (group = new Set()));
+        group.add(this);
+      }
+      postMessage(data: unknown) {
+        for (const peer of [...(FakeBroadcastChannel.peers.get(this.name) ?? [])]) {
+          if (peer !== this) peer.onmessage?.({ data } as MessageEvent);
+        }
+      }
+      close() {
+        FakeBroadcastChannel.peers.get(this.name)?.delete(this);
+      }
+    }
+    Object.defineProperty(globalThis.navigator, "locks", {
+      value: fakeLocks,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "BroadcastChannel", {
+      value: FakeBroadcastChannel,
+      configurable: true,
+      writable: true,
+    });
+
+    const recovered: LocalUpload[] = [
+      {
+        id: "rec-1",
+        userId: "one",
+        botId: "a",
+        file: new File(["old"], "old.txt", { type: "text/plain" }),
+        status: "failed",
+        error: "Upload interrupted. Retry when ready.",
+        phase: { kind: "failed", error: "Upload interrupted. Retry when ready." },
+        progress: 0,
+      },
+      {
+        id: "rec-2",
+        userId: "one",
+        botId: "a",
+        file: new File(["old2"], "old2.txt", { type: "text/plain" }),
+        status: "failed",
+        error: "Upload interrupted. Retry when ready.",
+        phase: { kind: "failed", error: "Upload interrupted. Retry when ready." },
+        progress: 0,
+      },
+    ];
+    let resolveInterrupted!: (files: LocalUpload[]) => void;
+    const interruptedSpy = vi
+      .spyOn(pendingUploads, "interruptedTransfers")
+      .mockImplementation(
+        () => new Promise<LocalUpload[]>((resolve) => (resolveInterrupted = resolve)),
+      );
+
+    let finishUpload!: (file: FileRef) => void;
+    vi.mocked(uploadFile).mockImplementation(
+      () => new Promise((resolve) => (finishUpload = resolve)) as never,
+    );
+
+    try {
+      let draftApi!: ReturnType<typeof useDraft>;
+      function Harness() {
+        const identityEpoch = useRef(0);
+        draftApi = useDraft({
+          botId: "a",
+          userId: "one",
+          identityEpoch,
+          setError: vi.fn(),
+        });
+        return null;
+      }
+
+      const ui = mountRoot();
+      await ui.render(createElement(Harness));
+
+      // Remove rec-1 BEFORE interruptedTransfers resolves, so it is filtered on arrival.
+      const peer = new FakeBroadcastChannel("wildbots-uploads-one");
+      await act(async () => {
+        peer.postMessage({ type: "removed", id: "rec-1" });
+        resolveInterrupted(recovered);
+      });
+      expect(draftApi.uploads.map((item) => item.id)).toEqual(["rec-2"]);
+
+      // Start an active upload and confirm its Web Lock is held while in flight.
+      await act(async () => {
+        draftApi.upload([new File(["live"], "live.txt", { type: "text/plain" })], "a");
+      });
+      const liveId = draftApi.uploads.find((item) => item.file.name === "live.txt")!.id;
+      expect(heldLocks.has(`wildbots-upload-one-${liveId}`)).toBe(true);
+
+      // Broadcast removal drops rec-2 without touching the active live upload.
+      await act(async () => {
+        peer.postMessage({ type: "removed", id: "rec-2" });
+      });
+      expect(draftApi.uploads.map((item) => item.id)).toEqual([liveId]);
+
+      // Completing the upload releases its Web Lock.
+      await act(async () => {
+        finishUpload({ id: "file-live", name: "live.txt", mime: "text/plain", size: 4 });
+      });
+      await Promise.resolve();
+      expect(heldLocks.has(`wildbots-upload-one-${liveId}`)).toBe(false);
+      expect(draftApi.uploads).toHaveLength(0);
+      peer.close();
+    } finally {
+      interruptedSpy.mockRestore();
+      if (originalLocks === undefined) Reflect.deleteProperty(globalThis.navigator, "locks");
+      else
+        Object.defineProperty(globalThis.navigator, "locks", {
+          value: originalLocks,
+          configurable: true,
+          writable: true,
+        });
+      if (originalChannel === undefined) Reflect.deleteProperty(globalThis, "BroadcastChannel");
+      else
+        Object.defineProperty(globalThis, "BroadcastChannel", {
+          value: originalChannel,
+          configurable: true,
+          writable: true,
+        });
+    }
   });
 });

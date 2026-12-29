@@ -267,7 +267,7 @@ export class HealthMonitor {
     };
   }
   private receipts(now: number): Check {
-    const oldest = this.deps.store.submissions.oldestUncertain();
+    const oldest = this.deps.store.submissions.oldestUncertain(now - 24 * hour);
     if (oldest === null) return { status: "ok", detail: "No outstanding receipts" };
     return {
       status: now - oldest >= 10 * minute ? "warn" : "ok",

@@ -5,6 +5,7 @@ import {
   Suspense,
   useEffect,
   useInsertionEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -95,6 +96,22 @@ const ArtifactsPanel = lazy(() =>
 const activeStates: ActivityState[] = ["thinking", "working", "waiting", "blocked"];
 const noMessages: Message[] = [];
 const noChips = new Map<string, Artifact[]>();
+const findMessageElement = (container: HTMLElement, messageId: string): HTMLElement | null => {
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(messageId)
+      : messageId.replace(/["\\]/g, "\\$&");
+  return container.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+};
+const isMessageVisibleInContainer = (container: HTMLElement, messageId: string): boolean => {
+  if (container.clientHeight <= 0) return false;
+  const node = findMessageElement(container, messageId);
+  if (!node) return false;
+  const containerRect = container.getBoundingClientRect();
+  const nodeRect = node.getBoundingClientRect();
+  if (containerRect.height <= 0 || nodeRect.height <= 0) return false;
+  return nodeRect.top >= containerRect.top - 1 && nodeRect.top < containerRect.bottom;
+};
 /**
  * Memoized, with stable callbacks from App, so a keystroke in the composer, which changes App's draft,
  * does not re-render the transcript, its decisions, or its activity avatar.
@@ -264,15 +281,62 @@ export const Conversation = memo(function Conversation({
     [blocks, activeAnchor, today.at],
   );
   const firstUnread = blocks[dividers.unreadIndex]?.messages[0]?.id;
-  const savedPlace = activeAnchor?.readMessageId;
+  const rawSavedPlace = activeAnchor?.readMessageId;
+  const savedPlace =
+    rawSavedPlace && !rawSavedPlace.endsWith("-inflight") ? rawSavedPlace : undefined;
+  const latestSettledId = canonical?.messages.findLast(
+    (message) => !message.id.endsWith("-inflight"),
+  )?.id;
   const resume =
     savedPlace &&
-    savedPlace !== canonical?.messages.at(-1)?.id &&
+    savedPlace !== latestSettledId &&
     (history.earlier ||
       blocks.some((block) => block.messages.some((message) => message.id === savedPlace)))
       ? savedPlace
       : undefined;
-  const catchUp = firstUnread ?? resume;
+  const [seenUnread, setSeenUnread] = useState<{ botId: string; messageId: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!firstUnread) return;
+    if (seenUnread?.botId === botId && seenUnread.messageId === firstUnread) return;
+    const container = scroll.current;
+    if (!container) return;
+    const markSeen = () => {
+      setSeenUnread((prev) =>
+        prev?.botId === botId && prev.messageId === firstUnread
+          ? prev
+          : { botId, messageId: firstUnread },
+      );
+    };
+    if (isMessageVisibleInContainer(container, firstUnread)) {
+      markSeen();
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") return;
+    const node = findMessageElement(container, firstUnread);
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (
+            entry.isIntersecting &&
+            (!entry.rootBounds || entry.boundingClientRect.top >= entry.rootBounds.top - 1)
+          ) {
+            markSeen();
+            observer.disconnect();
+            return;
+          }
+        }
+      },
+      { root: container, threshold: 0 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [botId, firstUnread, scroll, seenUnread, blocks.length]);
+  const unreadSeen =
+    !!firstUnread && seenUnread?.botId === botId && seenUnread.messageId === firstUnread;
+  // When the first unread message is already visible (or has been seen), suppress the pill instead
+  // of falling back to an earlier "Resume reading" position.
+  const catchUp = firstUnread ? (unreadSeen ? undefined : firstUnread) : resume;
   // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));

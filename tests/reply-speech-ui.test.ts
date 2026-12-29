@@ -247,3 +247,22 @@ it("pauses, seeks and changes speed without requesting a second recording", asyn
   expect(requestApi).toHaveBeenCalledTimes(1);
   expect(button("a", "Pause speaking")).toBeTruthy();
 });
+
+it("keeps the chosen playback speed when switching to another reply", async () => {
+  answer(1);
+  await render({ messages: [reply("a"), reply("b")] });
+  await press("a", "Listen to reply");
+  const speed = container.querySelector<HTMLSelectElement>('select[aria-label="Playback speed"]')!;
+  await act(async () => {
+    speed.value = "1.5";
+    speed.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(players[0]!.playbackRate).toBe(1.5);
+
+  answer(2);
+  await press("b", "Listen to reply");
+  expect(players[1]!.playbackRate).toBe(1.5);
+  expect(
+    container.querySelector<HTMLSelectElement>('select[aria-label="Playback speed"]')!.value,
+  ).toBe("1.5");
+});

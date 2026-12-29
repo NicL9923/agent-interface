@@ -21,6 +21,28 @@ struct TranscriptDividerPlan: Equatable {
   var unreadIndex: Int?
 }
 
+/// Visit-scoped unread anchor paired with its catch-up dismissal flag so the "First unread" /
+/// "Resume reading" button derives dynamically from live turns without reappearing after a jump.
+struct TranscriptCatchUpState: Equatable, Sendable {
+  private(set) var anchor: TranscriptUnreadAnchor?
+  private(set) var dismissed = false
+  mutating func open(anchor: TranscriptUnreadAnchor?) {
+    self.anchor = anchor
+    dismissed = false
+  }
+  mutating func clear() {
+    anchor = nil
+    dismissed = false
+  }
+  mutating func dismiss() {
+    dismissed = true
+  }
+  func current(turns: [ConversationTurn], hasEarlier: Bool) -> TranscriptDividers.CatchUp? {
+    guard !dismissed else { return nil }
+    return TranscriptDividers.catchUp(turns: turns, anchor: anchor, hasEarlier: hasEarlier)
+  }
+}
+
 /// Pure date and unread divider logic matching the web's `src/app/transcript-dates.ts`.
 enum TranscriptDividers {
   static func calendarDayKey(_ date: Date, calendar: Calendar = .current) -> String {
@@ -47,12 +69,26 @@ enum TranscriptDividers {
     return formatters.formatter(template, calendar: calendar, locale: locale).string(from: date)
   }
 
+  /// Returns `id` only if it refers to a settled message (non-empty and not a temporary `-inflight` ID).
+  static func settledMessageId(_ id: String?) -> String? {
+    guard let id, !id.isEmpty, !id.hasSuffix("-inflight") else { return nil }
+    return id
+  }
+
+  /// The reading position to record: the latest settled message while following, otherwise the top
+  /// settled message in view.
+  static func readingPosition(messages: [Message], following: Bool, visibleMessage: String?) -> String? {
+    if following { return messages.last { settledMessageId($0.id) != nil }?.id }
+    guard let id = settledMessageId(visibleMessage), messages.contains(where: { $0.id == id }) else { return nil }
+    return id
+  }
+
   static func captureAnchor(
     messages: [Message],
     readPosition: ReadPosition?,
     readThroughAt: String?
   ) -> TranscriptUnreadAnchor? {
-    let readMessageId = readPosition?.messageId.flatMap { $0.isEmpty ? nil : $0 }
+    let readMessageId = settledMessageId(readPosition?.messageId)
     let positionedAt = readMessageId.flatMap { id in messages.first { $0.id == id }?.createdAt }
     let positionedDate = positionedAt.flatMap(ServerDate.parse)
     let throughDate = readThroughAt.flatMap(ServerDate.parse)
@@ -69,7 +105,7 @@ enum TranscriptDividers {
   static func unreadTurnIndex(turns: [ConversationTurn], anchor: TranscriptUnreadAnchor?) -> Int? {
     guard let anchor, !turns.isEmpty else { return nil }
     let readDate = anchor.readAt.flatMap(ServerDate.parse)
-    if let readMessageId = anchor.readMessageId,
+    if let readMessageId = settledMessageId(anchor.readMessageId),
       let positionedTurn = turns.firstIndex(where: { turn in turn.messages.contains { $0.id == readMessageId } })
     {
       let nextIndex = positionedTurn + 1
@@ -99,7 +135,10 @@ enum TranscriptDividers {
        let first = turns[index].visibleMessages.first {
       return CatchUp(id: first.id, unread: true)
     }
-    guard let id = anchor?.readMessageId, id != turns.last?.visibleMessages.last?.id,
+    let lastSettledVisible = turns.reversed().lazy
+      .flatMap { $0.visibleMessages.reversed() }
+      .first { settledMessageId($0.id) != nil }?.id
+    guard let id = settledMessageId(anchor?.readMessageId), id != lastSettledVisible,
       hasEarlier || turns.contains(where: { turn in turn.visibleMessages.contains { $0.id == id } }) else { return nil }
     return CatchUp(id: id, unread: false)
   }

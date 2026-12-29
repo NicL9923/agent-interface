@@ -101,18 +101,22 @@ import XCTest
       // Main assistant hides Pin/Unpin and Move to section; clearing main uses MainAssistantSection.
       XCTAssertFalse(app.buttons["profilePin"].exists)
       XCTAssertFalse(app.descendants(matching: .any)["homeSection"].exists)
+      let list = app.collectionViews["botProfileList"]
       let checkIns = app.switches["checkIns"]
       XCTAssertTrue(checkIns.waitForExistence(timeout: 10), app.debugDescription)
       XCTAssertEqual(checkIns.value as? String, "1")
       XCTAssertTrue(app.buttons["checkInFrequency"].exists || app.descendants(matching: .any)["checkInFrequency"].exists)
-      // Check-ins may only read until the member says otherwise.
+      // Check-ins may only read until the member says otherwise. The lazy list keeps rows below
+      // the viewport out of the accessibility tree until scrolled into view.
       let unattended = app.switches["checkInsUnattended"]
+      for _ in 0..<6 where !unattended.canTap { list.swipeUp() }
       XCTAssertTrue(unattended.waitForExistence(timeout: 5), app.debugDescription)
       XCTAssertEqual(unattended.value as? String, "0")
       try capture("ios-details-checkins-\(theme)")
       if theme == "light" {
         // A tap on an iOS 27 list switch row lands on its label, so drag the thumb.
         let control = checkIns.switches.firstMatch
+        for _ in 0..<6 where !control.canTap { list.swipeDown() }
         XCTAssertTrue(control.waitForExistence(timeout: 5) && control.waitUntilHittable(), checkIns.debugDescription)
         control.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).press(forDuration: 0.1, thenDragTo: control.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)))
         if !checkIns.wait(until: "value == %@", "0") { try capture("ios-details-checkins-off-failed"); XCTFail("Check-ins turn off: \(app.debugDescription)") }

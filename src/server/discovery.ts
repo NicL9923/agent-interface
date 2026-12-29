@@ -18,6 +18,7 @@ import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
 import { compareSearchOrder, searchTime, wholeQueryRank } from "./transcript-search.js";
+import { errorRedactor, hiddenRoomError, mentionsRoom, redactRooms } from "./collaboration.js";
 import { shownRoutines } from "./routine-routes.js";
 // A seek cursor, not a list offset: newer replies cannot displace older hits
 // between pages. A cursor never grants visibility to a bot or its results.
@@ -175,6 +176,7 @@ export async function installDiscoveryRoutes(
         try {
           const hits: SearchHit[] = [];
           let before = relative === 0 ? cursor : undefined;
+          let roomRedact: Awaited<ReturnType<typeof errorRedactor>> | undefined;
           // The index sees unredacted text. Seek past rejected candidates until we have
           // one visible lookahead or exhaust the snapshot, yielding between bounded reads.
           for (;;) {
@@ -182,19 +184,27 @@ export async function installDiscoveryRoutes(
               ...scope,
               before,
             });
+            if (!roomRedact && runs.some((run) => mentionsRoom(run.error)))
+              roomRedact = await errorRedactor(runtime, store, roster, userId, true);
             let last: SearchHit | undefined;
             for (const run of runs) {
+              const hiddenRoom =
+                !!run.error &&
+                !!roomRedact &&
+                mentionsRoom(run.error) &&
+                redactRooms(run.error, roomRedact.rooms) !== run.error;
+              const preview = hiddenRoom ? hiddenRoomError : run.preview;
               last = {
                 botId: run.botId,
                 botName: names.get(run.botId)!,
                 sessionId: `routine:${run.routineId}:${run.id}`,
                 title: run.title,
-                snippet: run.preview || run.routineName,
+                snippet: preview || run.routineName,
                 routineId: run.routineId,
                 resultId: run.id,
                 updatedAt: run.finishedAt ?? run.startedAt,
               };
-              if (names.has(run.botId) && matchesRoutine(run.routineName, run.title, run.preview)) {
+              if (names.has(run.botId) && matchesRoutine(run.routineName, run.title, preview)) {
                 hits.push(last);
                 if (hits.length > SEARCH_PAGE_SIZE) return [hits];
               }

@@ -92,7 +92,10 @@ export function captureUnreadAnchor(
   readPosition: ReadPosition | null | undefined,
   readThroughAt?: string,
 ): UnreadAnchor | null {
-  const readMessageId = readPosition?.messageId || undefined;
+  const readMessageId =
+    readPosition?.messageId && !readPosition.messageId.endsWith("-inflight")
+      ? readPosition.messageId
+      : undefined;
   const positionedAt = readMessageId
     ? messages.find((message) => message.id === readMessageId)?.createdAt
     : undefined;

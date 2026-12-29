@@ -42,16 +42,19 @@ final class AttachmentUploads {
     directory = next
     guard let next, let data = try? Data(contentsOf: next.appendingPathComponent("queue.json")),
       let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+    var dropped = false
     for entry in entries {
       let url = next.appendingPathComponent(entry.id.uuidString).appendingPathComponent("upload")
       guard let resource = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
         resource.isRegularFile == true, resource.fileSize == entry.size else {
         notice.append("\(entry.name) is no longer available on this device. Attach it again.")
+        dropped = true
         continue
       }
       items.append(AttachmentUpload(id: entry.id, botId: entry.botId, url: url, name: entry.name,
         mime: entry.mime, size: entry.size, status: .failed, error: "Interrupted upload. Retry when ready."))
     }
+    if dropped { saveQueue() }
   }
 
   private func preserve(_ upload: inout AttachmentUpload) throws {

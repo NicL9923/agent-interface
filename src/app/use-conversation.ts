@@ -1097,9 +1097,14 @@ export function useConversation(
     const visibleMessage = latest
       ? undefined
       : firstMessageBelow(element, element.getBoundingClientRect().top + 8);
-    const messageId = latest
-      ? conversation.messages.at(-1)?.id
+    const lastSettledId = conversation.messages.findLast(
+      (message) => !message.id.endsWith("-inflight"),
+    )?.id;
+    const rawMessageId = latest
+      ? lastSettledId
       : (visibleMessage?.dataset.sourceMessageId ?? visibleMessage?.dataset.messageId);
+    const messageId =
+      rawMessageId && !rawMessageId.endsWith("-inflight") ? rawMessageId : lastSettledId;
     // Saving the scroll position is best effort; a failure leaves the previous position in place.
     positionTimer.current = setTimeout(() => {
       const saved = lastSavedPosition.current;

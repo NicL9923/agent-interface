@@ -77,30 +77,51 @@ extension AppStore {
   }
   /// Where the person has read to in `botId`'s chat, with the client it was read under. Nil unless that chat is
   /// the one open now, so a message and a client from two accounts, or two chats, never meet in one place.
+  /// Temporary `-inflight` streaming IDs are never recorded as a reading position.
   func readPlace(_ messageId: String, in botId: String) -> ReadPlace? {
-    guard let api, selectedBotId == botId, conversation?.botId == botId else { return nil }
-    return ReadPlace(messageId: messageId, botId: botId, client: api, sessionId: conversationSessionId)
+    guard let id = TranscriptDividers.settledMessageId(messageId),
+          let api, selectedBotId == botId, conversation?.botId == botId else { return nil }
+    return ReadPlace(messageId: id, botId: botId, client: api, sessionId: conversationSessionId)
   }
-  /// Keep only an ID, scoped to the server, member, assistant and conversation. Cached
-  /// conversations can open before a write is acknowledged or while the server is unreachable.
+  /// Keep only an ID, scoped to the server, member, assistant and conversation, while its `PUT` is
+  /// unacknowledged. Once acknowledged, the local entry is cleared so the server's `readPosition`
+  /// (including newer reads on other devices) wins.
   func readingPosition(in botId: String) -> ReadPosition? {
     guard let chat = conversation, chat.botId == botId else { return nil }
     let local: ReadingPlace? = read(key(.readingPlace, botId))
     if let local, local.sessionId == chat.sessionId, local.savedAt.timeIntervalSinceNow > -7 * 86400,
-       chat.messages.contains(where: { $0.id == local.messageId }) || (chat.earlier ?? 0) > 0 {
-      return ReadPosition(messageId: local.messageId)
+       let messageId = TranscriptDividers.settledMessageId(local.messageId),
+       chat.messages.contains(where: { $0.id == messageId }) || (chat.earlier ?? 0) > 0 {
+      return ReadPosition(messageId: messageId)
     }
-    return chat.readPosition
+    guard let serverId = TranscriptDividers.settledMessageId(chat.readPosition?.messageId) else { return nil }
+    return ReadPosition(messageId: serverId, scrollTop: chat.readPosition?.scrollTop)
   }
   /// Saves a place in its own chat, through its own client, whatever is open or signed in by now. The task ends
   /// once the position was saved or refused.
   @discardableResult func markRead(_ place: ReadPlace) -> Task<Void, Never> {
-    if place.client === api {
-      save(ReadingPlace(sessionId: place.sessionId, messageId: place.messageId, savedAt: Date()), key(.readingPlace, place.botId))
+    guard let messageId = TranscriptDividers.settledMessageId(place.messageId) else { return Task {} }
+    let storageKey = place.client === api ? key(.readingPlace, place.botId) : nil
+    let saved: ReadingPlace?
+    if let storageKey {
+      let entry = ReadingPlace(sessionId: place.sessionId, messageId: messageId, savedAt: Date())
+      save(entry, storageKey)
+      saved = entry
+    } else {
+      saved = nil
     }
     return Task {
-      let _: ReadPosition? = try? await place.client.write(
-        "/bots/\(APIClient.component(place.botId))/read-position", ReadPosition(messageId: place.messageId), method: "PUT")
+      let acknowledged: ReadPosition? = try? await place.client.write(
+        "/bots/\(APIClient.component(place.botId))/read-position", ReadPosition(messageId: messageId), method: "PUT")
+      // Clear only the exact unacknowledged entry this request saved, and only for the same sign-in.
+      guard acknowledged != nil, let storageKey, let saved,
+            place.client === api, key(.readingPlace, place.botId) == storageKey,
+            let current: ReadingPlace = read(storageKey),
+            current.sessionId == saved.sessionId,
+            current.messageId == saved.messageId,
+            current.savedAt == saved.savedAt
+      else { return }
+      save(Optional<ReadingPlace>.none, storageKey)
     }
   }
   /// `markRead` once the reader pauses. Cancelling it while it waits saves nothing.

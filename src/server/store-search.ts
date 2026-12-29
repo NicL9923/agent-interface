@@ -46,7 +46,8 @@ type Run = {
   routineName: string;
   startedAt: number;
   finishedAt: number | null;
-  output: string | null;
+  outputText: string | null;
+  error: string | null;
 };
 
 function preview(output: string, needle: string) {
@@ -147,7 +148,7 @@ export class SearchRepository {
       SELECT * FROM names UNION SELECT * FROM bodies ${order}
     )
     SELECT r.id,r.routine_id AS routineId,r.bot_id AS botId,rt.name AS routineName,
-      r.started_at AS startedAt,r.finished_at AS finishedAt,coalesce(r.output_text,r.error) AS output
+      r.started_at AS startedAt,r.finished_at AS finishedAt,r.output_text AS outputText,r.error AS error
     FROM page p JOIN native_routine_runs r ON r.rowid=p.rid
     JOIN native_routines rt ON rt.id=r.routine_id AND rt.bot_id=r.bot_id
     ORDER BY p.at DESC,p.bot DESC,p.key DESC
@@ -160,15 +161,21 @@ export class SearchRepository {
         ...bounds,
         needle,
       ) as Run[];
-    return rows.map((run) => ({
-      id: run.id,
-      routineId: run.routineId,
-      botId: run.botId,
-      routineName: run.routineName,
-      title: run.routineName,
-      preview: run.output ? preview(this.redact(run.botId, run.output), needle) : undefined,
-      startedAt: new Date(run.startedAt).toISOString(),
-      finishedAt: run.finishedAt === null ? undefined : new Date(run.finishedAt).toISOString(),
-    }));
+    return rows.map((run) => {
+      const text = run.outputText ?? run.error;
+      const redacted = text ? this.redact(run.botId, text) : undefined;
+      const isError = run.outputText === null && run.error !== null;
+      return {
+        id: run.id,
+        routineId: run.routineId,
+        botId: run.botId,
+        routineName: run.routineName,
+        title: run.routineName,
+        preview: redacted ? preview(redacted, needle) : undefined,
+        ...(isError && redacted ? { error: redacted } : {}),
+        startedAt: new Date(run.startedAt).toISOString(),
+        finishedAt: run.finishedAt === null ? undefined : new Date(run.finishedAt).toISOString(),
+      };
+    });
   }
 }

@@ -7,7 +7,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { forgetTransfer, interruptedTransfers, keepTransfer } from "./pending-uploads";
+import {
+  forgetTransfer,
+  holdTransfer,
+  interruptedTransfers,
+  keepTransfer,
+  subscribeTransferUpdates,
+} from "./pending-uploads";
 import { chatStream, LIVE_POLL_MS, streamUp } from "./stream-health";
 import type { RefObject } from "react";
 import type { FileRef, SavedDraft } from "../shared/types";
@@ -609,11 +615,45 @@ export function useDraft({
     if (!userId) return;
     const epoch = identityEpoch.current;
     let stopped = false;
+    let cleared = false;
+    const removedIds = new Set<string>();
+    const unsubscribe = subscribeTransferUpdates(userId, (notice) => {
+      if (stopped || epoch !== identityEpoch.current) return;
+      if (notice.type === "cleared") {
+        cleared = true;
+        removedIds.clear();
+        setUploads((current) => {
+          const next = current.filter(
+            (item) => item.userId !== userId || controllers.current.has(item.id),
+          );
+          if (next.length === current.length) return current;
+          for (const item of current) {
+            if (item.userId === userId && !controllers.current.has(item.id) && item.preview) {
+              URL.revokeObjectURL(item.preview);
+            }
+          }
+          return next;
+        });
+        return;
+      }
+      removedIds.add(notice.id);
+      setUploads((current) => {
+        const match = current.find(
+          (item) =>
+            item.id === notice.id && item.userId === userId && !controllers.current.has(item.id),
+        );
+        if (!match) return current;
+        if (match.preview) URL.revokeObjectURL(match.preview);
+        return current.filter((item) => item.id !== notice.id);
+      });
+    });
     void interruptedTransfers(userId)
       .then((files) => {
-        if (stopped || epoch !== identityEpoch.current || !files.length) return;
+        if (stopped || cleared || epoch !== identityEpoch.current || !files.length) return;
+        const fresh = files.filter((item) => !removedIds.has(item.id));
+        if (!fresh.length) return;
         setUploads((current) => [
-          ...files.filter((item) => !current.some((other) => other.id === item.id)),
+          ...fresh.filter((item) => !current.some((other) => other.id === item.id)),
           ...current,
         ]);
       })
@@ -626,6 +666,7 @@ export function useDraft({
       });
     return () => {
       stopped = true;
+      unsubscribe();
     };
   }, [userId, identityEpoch]);
   // Object URLs for attachments uploaded from this device, so chips show the image without a download.
@@ -637,6 +678,27 @@ export function useDraft({
     [],
   );
   const controllers = useRef(new Map<string, AbortController>());
+  const transferLocks = useRef(
+    new Map<string, { controller: AbortController; release: () => void }>(),
+  );
+  const acquireTransferLock = (item: LocalUpload, controller: AbortController) => {
+    const previous = transferLocks.current.get(item.id);
+    if (previous) {
+      transferLocks.current.delete(item.id);
+      previous.release();
+    }
+    transferLocks.current.set(item.id, {
+      controller,
+      release: holdTransfer(item.userId, item.id),
+    });
+  };
+  const releaseTransferLock = (id: string, controller?: AbortController) => {
+    const entry = transferLocks.current.get(id);
+    if (!entry) return;
+    if (controller && entry.controller !== controller) return;
+    transferLocks.current.delete(id);
+    entry.release();
+  };
   // Per-bot upload queues so an unready draft or slow upload for Bot A never blocks Bot B.
   const queues = useRef(new Map<string, Promise<void>>());
   const preparing = useRef(Promise.resolve());
@@ -825,6 +887,7 @@ export function useDraft({
       await attachUploaded(item, fileRef, controller, epoch);
     } finally {
       if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      releaseTransferLock(item.id, controller);
     }
   };
 
@@ -837,7 +900,8 @@ export function useDraft({
     if (controller.signal.aborted || epoch !== identityEpoch.current) return;
     if ("error" in result) {
       forgetTransfer(item);
-      controllers.current.delete(item.id);
+      if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      releaseTransferLock(item.id, controller);
       setUploads((current) => current.filter((entry) => entry.id !== item.id));
       setRefusals((current) =>
         current.some(
@@ -874,6 +938,7 @@ export function useDraft({
   const start = (item: LocalUpload) => {
     const controller = new AbortController();
     controllers.current.set(item.id, controller);
+    acquireTransferLock(item, controller);
     const epoch = identityEpoch.current;
     const order = nextSeq();
     const keep = (file: LocalUpload) =>
@@ -892,18 +957,22 @@ export function useDraft({
     if (shrunk) preparing.current = shrunk.then(() => {});
     // Per-bot queue keeps a bot's batch ordered without blocking uploads for other bots.
     enqueueForBot(item.botId, async () => {
-      const next = shrunk ? await shrunk : item;
-      if (storing) await storing;
-      if (
-        next &&
-        next !== item &&
-        storing &&
-        !controller.signal.aborted &&
-        epoch === identityEpoch.current
-      )
-        await keep(next);
-      if (next) await runUpload(next, controller, epoch);
-      else if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+      try {
+        const next = shrunk ? await shrunk : item;
+        if (storing) await storing;
+        if (
+          next &&
+          next !== item &&
+          storing &&
+          !controller.signal.aborted &&
+          epoch === identityEpoch.current
+        )
+          await keep(next);
+        if (next) await runUpload(next, controller, epoch);
+      } finally {
+        if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id);
+        releaseTransferLock(item.id, controller);
+      }
     });
   };
 
@@ -936,6 +1005,7 @@ export function useDraft({
       const fileRef = item.phase.fileRef;
       const controller = new AbortController();
       controllers.current.set(item.id, controller);
+      acquireTransferLock(item, controller);
       const epoch = identityEpoch.current;
       stepPhase(id, { type: "retry" });
       enqueueForBot(item.botId, () => runAttachOnly(item, fileRef, controller, epoch));
@@ -951,6 +1021,7 @@ export function useDraft({
     if (removed) forgetTransfer(removed);
     controllers.current.get(id)?.abort();
     controllers.current.delete(id);
+    releaseTransferLock(id);
     setUploads((current) => {
       const item = current.find((entry) => entry.id === id);
       if (item?.preview) URL.revokeObjectURL(item.preview);
@@ -967,6 +1038,8 @@ export function useDraft({
     () => () => {
       controllers.current.forEach((controller) => controller.abort());
       controllers.current.clear();
+      transferLocks.current.forEach((entry) => entry.release());
+      transferLocks.current.clear();
       latestRef.current.uploads.forEach(
         (item) => item.preview && URL.revokeObjectURL(item.preview),
       );

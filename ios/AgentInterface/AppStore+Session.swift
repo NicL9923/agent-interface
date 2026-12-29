@@ -149,6 +149,7 @@ extension AppStore {
           let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(started.baseURL)),
           let expires = ServerDate.parse(expiry), expires > date()
         {
+          Task.detached(priority: .utility) { OfflineCopies.pruneExpired(library: url) }
           offlineLoad = Task { await OfflineLibrary.load(url) }
         }
         // Start live bootstrap immediately in parallel with OfflineLibrary decoding and SSE startup.
@@ -208,6 +209,9 @@ extension AppStore {
     // Chats the notification extension saved while away, read and decoded off the main actor.
     await absorbPrefetchedConversationsInBackground()
     if !sessionExpired {
+      if wasBackgrounded, let url = offlineURL {
+        Task.detached(priority: .utility) { OfflineCopies.pruneExpired(library: url) }
+      }
       let failing = failures > 0 || appUnavailable || chatReadWaits || deviceOffline
       // Rotate URLSession pools so warm-resume never stalls on half-open/blackholed keep-alives.
       if wasBackgrounded || failing { api?.evictConnections() }

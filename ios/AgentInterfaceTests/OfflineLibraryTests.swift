@@ -170,4 +170,36 @@ extension OfflineLibraryTests {
     XCTAssertNil(disk.read())
     XCTAssertEqual(try disk.usage(), 0)
   }
+
+  func testPruneExpiredRemovesOldCopiesAndKeepsFreshOnes() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("prune-copies-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = OfflineLibrary.url(origin: "https://one.test", token: "session", root: root)
+    let now = Date()
+
+    var oldChat = try fixture("conversation", as: Conversation.self)
+    oldChat.botId = "old-bot"
+    let oldDisk = OfflineCopies(library: url, botId: "old-bot")
+    let oldStaged = try await OfflineCopies.stage(OfflineCopy(oldChat, at: now.addingTimeInterval(-8 * 86400)))
+    try oldDisk.install(oldStaged)
+
+    var freshChat = try fixture("conversation", as: Conversation.self)
+    freshChat.botId = "fresh-bot"
+    let freshDisk = OfflineCopies(library: url, botId: "fresh-bot")
+    let freshStaged = try await OfflineCopies.stage(OfflineCopy(freshChat, at: now))
+    try freshDisk.install(freshStaged)
+
+    let keptRoot = url.deletingPathExtension().appendingPathExtension("kept")
+    for dir in try FileManager.default.contentsOfDirectory(at: keptRoot, includingPropertiesForKeys: nil) {
+      let manifest = dir.appendingPathComponent("chat.json")
+      let data = try Data(contentsOf: manifest)
+      if let copy = try? JSONDecoder().decode(OfflineCopy.self, from: data), copy.chat.botId == "old-bot" {
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-8 * 86400)], ofItemAtPath: manifest.path)
+      }
+    }
+
+    OfflineCopies.pruneExpired(library: url, now: now)
+    XCTAssertNil(oldDisk.read(now: now))
+    XCTAssertNotNil(freshDisk.read(now: now))
+  }
 }

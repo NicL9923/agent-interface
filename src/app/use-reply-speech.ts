@@ -44,6 +44,7 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
   const player = useRef<HTMLAudioElement | null>(null);
   const url = useRef<string | null>(null);
   const live = useRef<ReplySpeech["current"]>(null);
+  const playbackRate = useRef(1);
   const show = (next: ReplySpeech["current"]) => {
     live.current = next;
     setCurrent(next);
@@ -129,6 +130,8 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
         throw new Error("The spoken reply could not be loaded.");
       url.current = URL.createObjectURL(blob);
       const audio = new Audio(url.current);
+      audio.defaultPlaybackRate = playbackRate.current;
+      audio.playbackRate = playbackRate.current;
       player.current = audio;
       const controls: SpeechControls = {
         audio,
@@ -137,6 +140,8 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
           audio.currentTime = position;
         },
         setSpeed: (speed) => {
+          playbackRate.current = speed;
+          audio.defaultPlaybackRate = speed;
           audio.playbackRate = speed;
         },
       };

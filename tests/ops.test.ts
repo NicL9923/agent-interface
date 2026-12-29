@@ -229,6 +229,59 @@ describe("health", () => {
       receipts: { status: "ok" },
     });
   });
+
+  it("ignores uncertain submissions older than 24 hours so orphaned rows cannot degrade health forever", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const now = Date.parse("2026-12-29T18:00:00Z");
+    vi.setSystemTime(now);
+    const { store, worker, health } = await setup({
+      HOUSEHOLD_EMAILS: "one@example.test",
+      INTEGRATION_ADMINS: "one@example.test",
+    });
+    store.accounts.user({ id: "one", name: "One", email: "one@example.test" });
+    const insertAt = (requestId: string, createdAt: number) => {
+      store.submissions.intent({
+        requestId,
+        botId: "bot",
+        senderId: "one",
+        text: "hi",
+        attachments: [],
+      });
+      store.db
+        .prepare("UPDATE submissions SET created_at=? WHERE request_id=?")
+        .run(createdAt, requestId);
+    };
+    insertAt("ancient", now - 200 * 24 * hour);
+    insertAt("boundary", now - 24 * hour);
+    worker.loop.success(now);
+    expect((await health.evaluate(now)).checks.receipts).toEqual({
+      status: "ok",
+      detail: "No outstanding receipts",
+    });
+    worker.loop.success(now + 10 * minute);
+    expect((await health.evaluate(now + 10 * minute)).checks.receipts).toEqual({
+      status: "ok",
+      detail: "No outstanding receipts",
+    });
+    expect(
+      store.db.prepare("SELECT 1 FROM outbox WHERE event_id LIKE 'health:receipts:%'").all(),
+    ).toEqual([]);
+
+    // A recent stall inside 24 hours still warns and reports its own age, not the ancient row's.
+    insertAt("recent", now + 10 * minute - 15 * minute);
+    expect((await health.evaluate(now + 10 * minute)).checks.receipts).toEqual({
+      status: "warn",
+      detail: "Oldest outstanding receipt 15 min old",
+    });
+    store.submissions.receipt({ requestId: "recent", status: "accepted", runId: "run-1" });
+
+    // Exactly inside the 24-hour window still warns.
+    insertAt("edge", now + 10 * minute - 24 * hour + 1);
+    expect((await health.evaluate(now + 10 * minute)).checks.receipts).toEqual({
+      status: "warn",
+      detail: "Oldest outstanding receipt 24 h old",
+    });
+  });
   it("fails readiness when the worker stalls or the database stops responding", async () => {
     const { app, worker, store } = await setup();
     worker.loop.success(Date.now() - 3 * minute);

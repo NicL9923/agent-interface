@@ -2,11 +2,12 @@ import SwiftUI
 
 // Composer dock, live activity row, retry controls, computer peek, and read-position persistence for `ConversationView`.
 extension ConversationView {
-  /// The web's reading position: the latest message while following, otherwise the top one in view.
+  /// The web's reading position: the latest settled message while following, otherwise the top settled one in view.
   var readPosition: String? {
-    let messages = store.conversation?.messages ?? []
-    if scroll.mode.isFollowing { return messages.last?.id }
-    return visibleMessage.flatMap { id in messages.contains { $0.id == id } ? id : nil }
+    TranscriptDividers.readingPosition(
+      messages: store.conversation?.messages ?? [],
+      following: scroll.mode.isFollowing,
+      visibleMessage: visibleMessage)
   }
 
   var readPlace: ReadPlace? {
@@ -62,6 +63,26 @@ extension ConversationView {
 
   var composer: some View {
     ComposerView(bot: bot, focused: $composerFocused) { latestTrigger += 1 }
+  }
+}
+
+/// Derives the "First unread" / "Resume reading" pill inside its own view so streamed turn updates
+/// never re-evaluate `ConversationView.body`.
+struct CatchUpReadingOverlay: View {
+  var anchor: TranscriptUnreadAnchor?
+  var onJump: (TranscriptDividers.CatchUp) -> Void
+  @Environment(AppStore.self) private var store
+
+  var body: some View {
+    if let place = TranscriptDividers.catchUp(turns: store.turns, anchor: anchor, hasEarlier: store.earlierCount > 0) {
+      Button {
+        onJump(place)
+      } label: {
+        Label(place.unread ? "First unread" : "Resume reading", systemImage: "arrow.up")
+          .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
+          .glassSurface(Capsule(), interactive: true)
+      }.accessibilityIdentifier("catchUpReading").frame(maxWidth: .infinity).padding(.bottom, 8)
+    }
   }
 }
 

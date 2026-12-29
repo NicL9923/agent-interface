@@ -245,6 +245,7 @@ export function createNativeRoutinesService({
   };
 
   function postToRoom(delivery: RoutineRoomDelivery, now: number) {
+    const roomPostTtlMs = 24 * 60 * 60_000;
     const { post, roomId, messageId, createdAt } = delivery;
     const { botId, routineId, privateOwner, ...message } = post;
     const room = store.nativeGroups.getRoom(roomId);
@@ -263,7 +264,7 @@ export function createNativeRoutinesService({
       room.archivedAt !== undefined ||
       !source ||
       isMainAssistant(store, botId) ||
-      now - createdAt > 24 * 60 * 60_000 ||
+      now - createdAt > roomPostTtlMs ||
       (privateOwner && (source.shared || source.ownerId !== privateOwner)) ||
       room.memberBotIds.some((id) => !presentationFor(id))
     )
@@ -279,7 +280,13 @@ export function createNativeRoutinesService({
       })),
     };
     if (roomLeaks(source, groupRoom, presentationFor)) return failed();
-    if (live.quietHours && isInQuietHours(live.quietHours, live.timezone, now)) return failed(true);
+    if (live.quietHours && isInQuietHours(live.quietHours, live.timezone, now)) {
+      store.nativeRoutines.deferRoomPost(
+        delivery,
+        Math.min(now + 60_000, createdAt + roomPostTtlMs + 1),
+      );
+      return;
+    }
     try {
       store.nativeRoutines.assertRoutineGroupDeliveryAllowed(live);
       deliverToGroup(roomId, {

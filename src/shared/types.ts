@@ -836,6 +836,8 @@ export interface Runtime {
       routineName: string;
       title: string;
       preview?: string;
+      /** Full secret-redacted error text when `preview` came from a failed run's error rather than its output. */
+      error?: string;
       startedAt: string;
       finishedAt?: string;
     }[]

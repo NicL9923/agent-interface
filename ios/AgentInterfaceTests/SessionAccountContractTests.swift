@@ -557,6 +557,54 @@ import Foundation
                        ["/api/bots/bot/read-position Bearer replacement-session"], "In the chat it was read in")
     }
 
+    func testNewerServerReadPositionWinsAfterSyncWhileUnsyncedSurvivesAndInflightIsIgnored() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        server.serveHistory(["m1", "m2", "m3"])
+        server.serveReadAnchor("m1")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+
+        // 1. After PUT succeeds, the local entry is cleared so a newer server readPosition wins.
+        await value.markRead(try XCTUnwrap(value.readPlace("m1", in: "bot"))).value
+        server.serveReadAnchor("m3")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m3")
+
+        // 2. When PUT fails (offline/error), the unacknowledged local position survives over older server state.
+        let path = "/api/bots/bot/read-position"
+        server.hold(path)
+        let failed = value.markRead(try XCTUnwrap(value.readPlace("m2", in: "bot")))
+        try await server.waitForHeld(path)
+        server.failHeld(path)
+        await failed.value
+        server.serveReadAnchor("m1")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m2")
+
+        // 3. A stale PUT finishing after a newer local save does not clear the newer unacknowledged position.
+        server.holdNext(path)
+        let earlier = value.markRead(try XCTUnwrap(value.readPlace("m1", in: "bot")))
+        try await server.waitForHeld(path)
+        server.setOffline(true)
+        let newer = value.markRead(try XCTUnwrap(value.readPlace("m3", in: "bot")))
+        await newer.value
+        server.setOffline(false)
+        server.release(path)
+        await earlier.value
+        XCTAssertEqual(value.readingPosition(in: "bot")?.messageId, "m3")
+
+        // 4. Temporary -inflight IDs are never accepted by readPlace, persisted by markRead, or returned by readingPosition.
+        let requestsBefore = server.requestCount(path)
+        XCTAssertNil(value.readPlace("run-1-inflight", in: "bot"))
+        await value.markRead(ReadPlace(messageId: "run-1-inflight", botId: "bot", client: try XCTUnwrap(value.api), sessionId: value.conversationSessionId)).value
+        XCTAssertEqual(server.requestCount(path), requestsBefore)
+        let storageKey = try XCTUnwrap(value.key(.readingPlace, "bot"))
+        let inflightEntry = try JSONSerialization.data(withJSONObject: ["messageId": "run-1-inflight", "savedAt": Date().timeIntervalSinceReferenceDate])
+        UserDefaults.standard.set(inflightEntry, forKey: storageKey)
+        server.serveReadAnchor("run-2-inflight")
+        value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
+        XCTAssertNil(value.readingPosition(in: "bot"))
+    }
+
     /// The same member signing in again cuts off an upload on its way. Its file stays, ready for Retry, which
     /// goes through the new sign-in.
     func testTheSameMemberSigningInAgainKeepsAFileThatWasUploading() async throws {

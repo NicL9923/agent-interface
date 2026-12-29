@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import os
 import UIKit
@@ -411,5 +412,54 @@ final class AttachmentStagingTests: XCTestCase {
     await value.uploads.finish(staging2, botId: "other-bot", problems: [], generation: value.generation)
     XCTAssertTrue(value.uploads.items.isEmpty, "Switched chat must reject staged uploads for the prior bot")
     XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
+  }
+
+  func testOpenDropsMissingAndWrongSizeEntriesAndPersistsQueue() throws {
+    let scope = "queue-prune-\(UUID().uuidString)"
+    defer { AttachmentUploads.clear(scope: scope) }
+    let digest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+    let queueDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("PendingUploads", isDirectory: true)
+      .appendingPathComponent(digest, isDirectory: true)
+    let fm = FileManager.default
+    try fm.createDirectory(at: queueDir, withIntermediateDirectories: true)
+
+    let validId = UUID(), missingId = UUID(), wrongSizeId = UUID()
+    let validDir = queueDir.appendingPathComponent(validId.uuidString, isDirectory: true)
+    let wrongSizeDir = queueDir.appendingPathComponent(wrongSizeId.uuidString, isDirectory: true)
+    try fm.createDirectory(at: validDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: wrongSizeDir, withIntermediateDirectories: true)
+    try Data("12345".utf8).write(to: validDir.appendingPathComponent("upload"))
+    try Data("12".utf8).write(to: wrongSizeDir.appendingPathComponent("upload"))
+
+    let entries: [[String: Any]] = [
+      ["id": validId.uuidString, "botId": "bot", "name": "ok.txt", "mime": "text/plain", "size": 5],
+      ["id": missingId.uuidString, "botId": "bot", "name": "gone.txt", "mime": "text/plain", "size": 5],
+      ["id": wrongSizeId.uuidString, "botId": "bot", "name": "short.txt", "mime": "text/plain", "size": 5],
+    ]
+    let queueFile = queueDir.appendingPathComponent("queue.json")
+    try JSONSerialization.data(withJSONObject: entries).write(to: queueFile)
+
+    let first = AttachmentUploads()
+    first.open(scope: scope)
+    XCTAssertEqual(first.items.map(\.name), ["ok.txt"])
+    XCTAssertEqual(first.notice.count, 2)
+
+    let second = AttachmentUploads()
+    second.open(scope: scope)
+    XCTAssertEqual(second.items.map(\.name), ["ok.txt"])
+    XCTAssertTrue(second.notice.isEmpty, "Dropped entries must not re-announce on next launch")
+
+    try fm.removeItem(at: validDir)
+    let third = AttachmentUploads()
+    third.open(scope: scope)
+    XCTAssertTrue(third.items.isEmpty)
+    XCTAssertEqual(third.notice.count, 1)
+    XCTAssertFalse(fm.fileExists(atPath: queueFile.path), "Empty queue removes queue.json")
+
+    let fourth = AttachmentUploads()
+    fourth.open(scope: scope)
+    XCTAssertTrue(fourth.items.isEmpty)
+    XCTAssertTrue(fourth.notice.isEmpty)
   }
 }

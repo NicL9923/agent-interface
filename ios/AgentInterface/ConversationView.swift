@@ -411,8 +411,7 @@ struct ConversationView: View {
   @State var highlightTask: Task<Void, Never>?
   @State var visibleMessage: String?
   /// Initial unread boundary captured once when opening a chat, cleared on send or switch.
-  @State var unreadAnchor: TranscriptUnreadAnchor?
-  @State var catchUp: TranscriptDividers.CatchUp?
+  @State var catchUpState = TranscriptCatchUpState()
   @State var readSaveTask: Task<Void, Never>?
   @State var latestTrigger = 0
   @State var viewportHeight: CGFloat = 0
@@ -551,8 +550,7 @@ struct ConversationView: View {
     .onChange(of: store.scope) { _, _ in
       cancelScrollTasks()
       scroll.scopeChanged()
-      unreadAnchor = nil
-      catchUp = nil
+      catchUpState.clear()
       speech.reset()
       savedReplies.reset()
       regenerate.reset()

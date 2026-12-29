@@ -793,6 +793,12 @@ export class NativeRoutineRepository {
     }));
   }
 
+  deferRoomPost(delivery: RoutineRoomDelivery, retryAt: number): void {
+    this.db
+      .prepare("UPDATE native_run_room_outbox SET retry_at=? WHERE message_id=?")
+      .run(retryAt, delivery.messageId);
+  }
+
   settleRoomPost(
     delivery: RoutineRoomDelivery,
     now: number,

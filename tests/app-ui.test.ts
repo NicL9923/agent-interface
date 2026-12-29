@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, createRef } from "react";
+import type { ComponentProps } from "react";
 import { allCapabilities } from "./helpers/bootstrap-fixture";
+import { conversationProps } from "./helpers/chat-props";
 import type { Root } from "react-dom/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
+import { Conversation as ConversationView } from "../src/app/Conversation";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
 import {
   resetStrictClientApi,
@@ -3806,6 +3809,194 @@ describe("chat style", () => {
       expect(stored).not.toHaveProperty("defaultBotId");
     } finally {
       bootstrap.preferences = before;
+    }
+  });
+});
+
+describe("reading position and unread pill", () => {
+  it("never saves a temporary -inflight ID and ignores stored -inflight Resume reading targets", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
+      path === "/bots/shared/read-position" && method === "PUT"
+        ? (Promise.resolve({}) as never)
+        : unconfiguredClientApi(method, path),
+    );
+    conversation = {
+      ...conversation,
+      activity: { state: "working" },
+      messages: [
+        { id: "u1", role: "user", text: "Question", sender: { id: "one", name: "One" } },
+        { id: "run-1-inflight", role: "assistant", text: "Streaming reply" },
+      ],
+    };
+    await render();
+    expect(container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+
+    const transcript = container.querySelector<HTMLElement>(".transcript")!;
+    Object.defineProperties(transcript, {
+      scrollHeight: { value: 1200, configurable: true },
+      clientHeight: { value: 500, configurable: true },
+    });
+    transcript.scrollTop = 700;
+    await act(async () => transcript.dispatchEvent(new Event("scroll")));
+    await advance(400);
+    const saved = vi
+      .mocked(write)
+      .mock.calls.filter(([path]) => path === "/bots/shared/read-position")
+      .map(([, body]) => body);
+    expect(saved.at(-1)).toMatchObject({ messageId: "u1" });
+
+    // Even when earlier history exists, a stored -inflight readPosition never shows Resume reading.
+    const mount = mountRoot();
+    try {
+      await mount.render(
+        createElement(
+          ConversationView,
+          conversationProps({
+            boot: bootstrap,
+            selected: bootstrap.bots[0],
+            botId: "shared",
+            conversation: {
+              ...conversation,
+              draft: null,
+              earlier: 5,
+              readPosition: { messageId: "run-1-inflight" },
+            },
+            notifications: { prompt: false } as ComponentProps<
+              typeof ConversationView
+            >["notifications"],
+            scroll: createRef<HTMLDivElement>(),
+            endSpace: createRef<HTMLDivElement>(),
+            history: {
+              earlier: true,
+              complete: false,
+              atLatest: true,
+              atAttention: null,
+              unseen: 0,
+              openMessage: vi.fn(),
+            } as unknown as ComponentProps<typeof ConversationView>["history"],
+          }),
+        ),
+      );
+      expect(mount.container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+    } finally {
+      await act(async () => mount.root.unmount());
+    }
+  });
+
+  it("hides First unread when the target message is visible and shows it when off-screen", async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const now = new Date().toISOString();
+    let targetTop = 100;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      if (this.classList.contains("transcript")) {
+        return {
+          top: 0,
+          bottom: 500,
+          height: 500,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      if (this.getAttribute("data-message-id") === "u2") {
+        return {
+          top: targetTop,
+          bottom: targetTop + 80,
+          height: 80,
+          left: 0,
+          right: 400,
+          width: 400,
+        } as DOMRect;
+      }
+      return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } as DOMRect;
+    });
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.classList.contains("transcript") ? 500 : 0;
+      },
+    });
+    const convo = {
+      ...conversation,
+      draft: null,
+      readPosition: { messageId: "a1" },
+      messages: [
+        {
+          id: "u1",
+          role: "user" as const,
+          text: "Earlier",
+          sender: { id: "one", name: "One" },
+          createdAt: yesterday,
+        },
+        { id: "a1", role: "assistant" as const, text: "Done.", createdAt: yesterday },
+        {
+          id: "u2",
+          role: "user" as const,
+          text: "New live message",
+          sender: { id: "one", name: "One" },
+          createdAt: now,
+        },
+      ],
+    };
+    const renderView = async () => {
+      const mount = mountRoot();
+      await mount.render(
+        createElement(
+          ConversationView,
+          conversationProps({
+            boot: bootstrap,
+            selected: bootstrap.bots[0],
+            botId: "shared",
+            conversation: convo,
+            notifications: { prompt: false } as ComponentProps<
+              typeof ConversationView
+            >["notifications"],
+            scroll: createRef<HTMLDivElement>(),
+            endSpace: createRef<HTMLDivElement>(),
+            history: {
+              earlier: false,
+              complete: true,
+              atLatest: true,
+              atAttention: null,
+              unseen: 0,
+              openMessage: vi.fn(),
+            } as unknown as ComponentProps<typeof ConversationView>["history"],
+          }),
+        ),
+      );
+      return mount;
+    };
+    try {
+      const visible = await renderView();
+      try {
+        expect(visible.container.querySelector('button[aria-label="First unread"]')).toBeNull();
+        expect(visible.container.querySelector('button[aria-label="Resume reading"]')).toBeNull();
+      } finally {
+        await act(async () => visible.root.unmount());
+      }
+
+      // When the unread message sits off-screen above the viewport, First unread shows.
+      targetTop = -300;
+      const offScreen = await renderView();
+      try {
+        expect(
+          offScreen.container.querySelector('button[aria-label="First unread"]'),
+        ).not.toBeNull();
+      } finally {
+        await act(async () => offScreen.root.unmount());
+      }
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", originalClientHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      }
     }
   });
 });

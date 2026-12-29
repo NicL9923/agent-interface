@@ -214,10 +214,15 @@ export class ReminderRepository {
                  AND d.endpoint NOT LIKE 'dead:%'
                  AND d.endpoint NOT LIKE 'skipped:%'
                  AND d.endpoint NOT LIKE 'cleared:%'
-             )`,
+             )
+           RETURNING id`,
         )
-        .run(now, `reminder:${id}:${found.dueAt}`).changes;
-      if (unsent) this.db.prepare("UPDATE reminders SET fired_at=NULL WHERE id=?").run(id);
+        .all(now, `reminder:${id}:${found.dueAt}`) as { id: string }[];
+      if (unsent.length) {
+        const clearRetries = this.db.prepare("DELETE FROM notification_retries WHERE outbox_id=?");
+        for (const row of unsent) clearRetries.run(row.id);
+        this.db.prepare("UPDATE reminders SET fired_at=NULL WHERE id=?").run(id);
+      }
       return this.get(id)!;
     });
   }

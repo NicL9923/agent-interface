@@ -57,8 +57,7 @@ extension ConversationView {
         // the transcript pinning to the bottom. Following resumes once the reader reaches the end.
         .onChange(of: latestTrigger) { _, _ in
           cancelScrollTasks()
-          unreadAnchor = nil
-          catchUp = nil
+          catchUpState.clear()
           scroll.beginSend()
         }
         .onChange(of: findTarget) { _, target in
@@ -83,11 +82,10 @@ extension ConversationView {
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
         bookkeeping.open(id)
         cancelScrollTasks()
-        unreadAnchor = TranscriptDividers.captureAnchor(
+        catchUpState.open(anchor: TranscriptDividers.captureAnchor(
           messages: store.conversation?.messages ?? [],
           readPosition: store.readingPosition(in: id),
-          readThroughAt: store.readHere.seenAt(id))
-        catchUp = TranscriptDividers.catchUp(turns: store.turns, anchor: unreadAnchor, hasEarlier: store.earlierCount > 0)
+          readThroughAt: store.readHere.seenAt(id)))
         scroll.resetForBot()
         visibleMessage = nil
         highlighted = nil
@@ -253,7 +251,7 @@ extension ConversationView {
       }
       emptyState
       TranscriptTurnsHost(
-        botId: bot.id, advanced: advanced, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor,
+        botId: bot.id, advanced: advanced, inspectedToolCall: inspectedToolCall, unreadAnchor: catchUpState.anchor,
         routineRuns: routineRuns, runPlacement: runPlacement)
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
       if store.activityRowShown {
@@ -378,9 +376,9 @@ extension ConversationView {
     return VStack(alignment: .trailing, spacing: 0) {
       ComputerPeekOverlay(botName: bot.name, dismissedTurn: $peekDismissedTurn)
       if jump { jumpButton(proxy).frame(maxWidth: .infinity) }
-      else if let place = catchUp, !findOpen, scroll.mode.isFollowing, store.hasConversation {
-        Button {
-          catchUp = nil
+      else if !catchUpState.dismissed, catchUpState.anchor != nil, !findOpen, scroll.mode.isFollowing, store.hasConversation {
+        CatchUpReadingOverlay(anchor: catchUpState.anchor) { place in
+          catchUpState.dismiss()
           if store.conversation?.messages.contains(where: { $0.id == place.id }) == true {
             jumpToLatestTask?.cancel(); jumpToLatestTask = nil
             scroll.startReading()
@@ -389,11 +387,7 @@ extension ConversationView {
           } else {
             Task { await store.openConversation(botId: bot.id, atMessage: place.id) }
           }
-        } label: {
-          Label(place.unread ? "First unread" : "Resume reading", systemImage: "arrow.up")
-            .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
-            .glassSurface(Capsule(), interactive: true)
-        }.accessibilityIdentifier("catchUpReading").frame(maxWidth: .infinity).padding(.bottom, 8)
+        }
       }
       if let toast {
         TranscriptUndoToast(toast: toast, queue: $runUndo) { change in

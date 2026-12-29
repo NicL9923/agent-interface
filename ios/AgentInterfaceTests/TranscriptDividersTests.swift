@@ -25,6 +25,64 @@ final class TranscriptDividersTests: XCTestCase {
     XCTAssertNil(target("a2"))
   }
 
+  func testCatchUpStateDerivesFirstUnreadAfterRefreshAndResetsOnOpenOrClear() {
+    let cachedTurns = [turn("u1", at: "2026-11-10T09:00:00Z", extraIds: ["a1"]), turn("u2", at: "2026-11-10T10:00:00Z", extraIds: ["a2"])]
+    let anchor = TranscriptDividers.captureAnchor(
+      messages: cachedTurns.flatMap(\.messages),
+      readPosition: ReadPosition(messageId: "a2"),
+      readThroughAt: nil)
+    var state = TranscriptCatchUpState()
+    state.open(anchor: anchor)
+    XCTAssertNil(state.current(turns: cachedTurns, hasEarlier: false), "Cached open is caught up before refresh")
+
+    let refreshedTurns = cachedTurns + [turn("u3", at: "2026-11-10T11:00:00Z", extraIds: ["a3"])]
+    XCTAssertEqual(
+      state.current(turns: refreshedTurns, hasEarlier: false),
+      .init(id: "u3", unread: true),
+      "Network refresh adding unread messages surfaces First unread dynamically")
+
+    state.dismiss()
+    XCTAssertNil(state.current(turns: refreshedTurns, hasEarlier: false), "Dismissing hides the pill for this visit")
+
+    state.open(anchor: anchor)
+    XCTAssertEqual(
+      state.current(turns: refreshedTurns, hasEarlier: false),
+      .init(id: "u3", unread: true),
+      "Reopening resets the dismissed flag")
+
+    state.clear()
+    XCTAssertNil(state.current(turns: refreshedTurns, hasEarlier: false))
+    XCTAssertFalse(state.dismissed)
+  }
+
+  func testInflightIdsAreIgnoredInReadingPositionAnchorAndCatchUp() {
+    let turns = [
+      turn("u1", at: "2026-11-10T09:00:00Z", extraIds: ["a1"]),
+      turn("u2", at: "2026-11-10T10:00:00Z", extraIds: ["run-7-inflight"]),
+    ]
+    let messages = turns.flatMap(\.messages)
+
+    XCTAssertEqual(TranscriptDividers.readingPosition(messages: messages, following: true, visibleMessage: nil), "u2")
+    XCTAssertNil(TranscriptDividers.readingPosition(messages: messages, following: false, visibleMessage: "run-7-inflight"))
+    XCTAssertEqual(TranscriptDividers.readingPosition(messages: messages, following: false, visibleMessage: "a1"), "a1")
+
+    XCTAssertNil(TranscriptDividers.captureAnchor(
+      messages: messages,
+      readPosition: ReadPosition(messageId: "run-7-inflight"),
+      readThroughAt: nil))
+    let fromThroughOnly = TranscriptDividers.captureAnchor(
+      messages: messages,
+      readPosition: ReadPosition(messageId: "run-7-inflight"),
+      readThroughAt: "2026-11-10T09:30:00Z")
+    XCTAssertNil(fromThroughOnly?.readMessageId)
+    XCTAssertEqual(fromThroughOnly?.readAt, "2026-11-10T09:30:00Z")
+
+    XCTAssertNil(TranscriptDividers.unreadTurnIndex(turns: turns, anchor: TranscriptUnreadAnchor(readMessageId: "run-7-inflight")))
+    XCTAssertNil(TranscriptDividers.catchUp(turns: turns, anchor: TranscriptUnreadAnchor(readMessageId: "run-7-inflight"), hasEarlier: true))
+    XCTAssertNil(TranscriptDividers.catchUp(turns: turns, anchor: TranscriptUnreadAnchor(readMessageId: "u2"), hasEarlier: true),
+      "Being at the latest settled message while a reply streams does not offer Resume reading")
+  }
+
   func testCalendarDayKeyAndFriendlyLabels() throws {
     let calendar = utcCalendar
     let locale = Locale(identifier: "en_US")
