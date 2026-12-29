@@ -809,8 +809,10 @@ struct MessageQueuePanel: View {
       }
       // Once DELETE succeeded on the server, hand off durably even if selection changed or sending started mid-flight.
       guard ok || serverCancelled else { return }
-      drafts.removeValue(forKey: item.id)
-      if activeEditId == item.id { activeEditId = nil }
+      if store.selectedBotId == targetBotId && store.scope == targetScope {
+        drafts.removeValue(forKey: item.id)
+        if activeEditId == item.id { activeEditId = nil }
+      }
       guard store.moveQueuedMessageToDraft(item, botId: targetBotId, scope: targetScope) != nil else { return }
       if store.selectedBotId == targetBotId && store.scope == targetScope {
         onMoveToDraft?()
