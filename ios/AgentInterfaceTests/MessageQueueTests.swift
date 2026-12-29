@@ -160,45 +160,27 @@ import XCTest
     XCTAssertTrue(control.items.isEmpty)
   }
 
-  func testDelayedPollNeverOverwritesCompletedMutationOrNewerRead() async {
-    let gate = ReadGate()
-    let server = FakeServer { request in
-      if request.httpMethod == "PATCH" {
-        return FakeServer.Reply(
-          status: 200,
-          body: #"{"items":[{"id":"q1","text":"Saved","editRevision":2}],"paused":null}"#
-        )
-      }
-      if request.url?.path.hasSuffix("/queue") == true {
-        let count = gate.nextPoll()
-        if count == 1 {
-          await gate.waitForRelease()
-          return FakeServer.Reply(
-            status: 200,
-            body: #"{"items":[{"id":"q1","text":"Before","editRevision":1}],"paused":"interrupted"}"#
-          )
-        }
-        return FakeServer.Reply(
-          status: 200,
-          body: #"{"items":[{"id":"q1","text":"Latest","editRevision":3}]}"#
-        )
-      }
-      return FakeServer.Reply(status: 404, body: #"{"error":"not found"}"#)
-    }
+  func testDelayedPollNeverOverwritesCompletedMutationOrNewerRead() async throws {
+    let server = FakeServer()
+    server.reply = .init(body: #"{"items":[{"id":"q1","text":"Before","editRevision":1}],"paused":"interrupted"}"#)
+    let release = server.hold(path: "/api/bots/ranch/queue")
+    defer { release() }
     let control = MessageQueueController()
     let api = server.api()
     let stalePoll = Task { await control.load(api, botId: "ranch") }
-    await gate.waitUntilStarted()
+    try await until { !server.requests.isEmpty }
+    server.reply = .init(body: #"{"items":[{"id":"q1","text":"Saved","editRevision":2}]}"#)
     let ok = await control.change(api, botId: "ranch", done: "Saved.") {
       try await api.editQueued("ranch", "q1", text: "Saved", expectedRevision: 1)
     }
     XCTAssertTrue(ok)
     XCTAssertEqual(control.items.first?.text, "Saved")
-    gate.release()
+    release()
     await stalePoll.value
     XCTAssertEqual(control.items.first?.text, "Saved", "Delayed poll must not restore old instructions")
     XCTAssertNil(control.paused)
 
+    server.reply = .init(body: #"{"items":[{"id":"q1","text":"Latest","editRevision":3}]}"#)
     await control.load(api, botId: "ranch")
     XCTAssertEqual(control.items.first?.text, "Latest")
   }
@@ -231,8 +213,7 @@ import XCTest
     XCTAssertEqual(control.items.first?.editRevision, 2)
   }
 
-  func testQueueItemConflictWithoutItemsDropsCallbackAfterBindChange() async {
-    let gate = ReadGate()
+  func testQueueItemConflictWithoutItemsDropsCallbackAfterBindChange() async throws {
     let conflictBody = """
       {"error":"This queued message was edited by someone else.","code":"queue_item_conflict","item":{"id":"q1","text":"Other edit","editRevision":2}}
       """
@@ -240,14 +221,14 @@ import XCTest
       if request.httpMethod == "PATCH" {
         return FakeServer.Reply(status: 409, body: conflictBody)
       }
-      _ = gate.nextPoll()
-      await gate.waitForRelease()
       return FakeServer.Reply(status: 200, body: #"{"items":[{"id":"q1","text":"Other edit","editRevision":2}]}"#)
     }
     let control = MessageQueueController()
     control.bind(scope: "scope-1", botId: "ranch")
     control.items = [QueuedMessage(id: "q1", text: "Original", editRevision: 1)]
     let api = server.api()
+    let release = server.hold(path: "/api/bots/ranch/queue")
+    defer { release() }
     let conflicts = ChangeCount()
     let changeTask = Task {
       await control.change(
@@ -260,9 +241,9 @@ import XCTest
         try await api.editQueued("ranch", "q1", text: "My edit", expectedRevision: 1)
       }
     }
-    await gate.waitUntilStarted()
+    try await until { server.requests.contains { $0.httpMethod == "GET" } }
     control.bind(scope: "scope-2", botId: "other")
-    gate.release()
+    release()
     let ok = await changeTask.value
     XCTAssertFalse(ok)
     XCTAssertEqual(conflicts.value, 0, "Conflict callback must not fire after chat or account switch")
@@ -339,46 +320,6 @@ import XCTest
     XCTAssertEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
     b.name = "Evening"
     XCTAssertNotEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
-  }
-}
-
-private final class ReadGate: @unchecked Sendable {
-  private let lock = NSLock()
-  private var polls = 0
-  private var startedCont: CheckedContinuation<Void, Never>?
-  private var releaseCont: CheckedContinuation<Void, Never>?
-  private var started = false
-  private var released = false
-
-  func nextPoll() -> Int {
-    lock.withLock {
-      polls += 1
-      return polls
-    }
-  }
-  func waitUntilStarted() async {
-    await withCheckedContinuation { cont in
-      lock.withLock {
-        if started { cont.resume() } else { startedCont = cont }
-      }
-    }
-  }
-  func waitForRelease() async {
-    await withCheckedContinuation { cont in
-      lock.withLock {
-        started = true
-        startedCont?.resume()
-        startedCont = nil
-        if released { cont.resume() } else { releaseCont = cont }
-      }
-    }
-  }
-  func release() {
-    lock.withLock {
-      released = true
-      releaseCont?.resume()
-      releaseCont = nil
-    }
   }
 }
 
