@@ -146,7 +146,7 @@ export function diffDomainFixtureOwnership(
   return { duplicates: duplicates.sort(), missingCommitted, orphanedCommitted };
 }
 
-export function verifyOrUpdateDomainFixtures(
+export function prepareDomainFixtures(
   domainName: string,
   expectedFixtures: readonly string[],
   recorded: ReadonlyMap<string, RecordedFixture>,
@@ -171,29 +171,7 @@ export function verifyOrUpdateDomainFixtures(
     ]),
   );
 
-  if (process.env.UPDATE_CONTRACT === "1") {
-    mkdirSync(directory, { recursive: true });
-    const written: string[] = [];
-    for (const [file, text] of filesOut) {
-      const dest = join(directory, file);
-      if (existsSync(dest)) {
-        try {
-          if (isDeepStrictEqual(JSON.parse(readFileSync(dest, "utf8")), JSON.parse(text))) {
-            continue;
-          }
-        } catch {
-          // Overwrite malformed existing fixture.
-        }
-      }
-      writeFileSync(dest, text);
-      written.push(dest);
-    }
-    if (written.length > 0) {
-      const oxfmt = fileURLToPath(new URL("../../../node_modules/.bin/oxfmt", import.meta.url));
-      execFileSync(oxfmt, ["--write", ...written], { stdio: "pipe" });
-    }
-    return;
-  }
+  if (process.env.UPDATE_CONTRACT === "1") return filesOut;
 
   const problems: string[] = [];
   for (const [file, text] of filesOut) {
@@ -212,6 +190,33 @@ export function verifyOrUpdateDomainFixtures(
     problems,
     `The iOS contract fixtures for "${domainName}" are out of date. ${UPDATE_INSTRUCTION}`,
   ).toEqual([]);
+  return undefined;
+}
+
+export function writeContractFixtures(
+  filesOut: ReadonlyMap<string, string>,
+  directory = CONTRACT_DIR,
+) {
+  mkdirSync(directory, { recursive: true });
+  const written: string[] = [];
+  for (const [file, text] of filesOut) {
+    const dest = join(directory, file);
+    if (existsSync(dest)) {
+      try {
+        if (isDeepStrictEqual(JSON.parse(readFileSync(dest, "utf8")), JSON.parse(text))) {
+          continue;
+        }
+      } catch {
+        // Overwrite malformed existing fixture.
+      }
+    }
+    writeFileSync(dest, text);
+    written.push(dest);
+  }
+  if (written.length > 0) {
+    const oxfmt = fileURLToPath(new URL("../../../node_modules/.bin/oxfmt", import.meta.url));
+    execFileSync(oxfmt, ["--write", ...written], { stdio: "pipe" });
+  }
 }
 
 export function pruneStaleContractFixtures(

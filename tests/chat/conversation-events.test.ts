@@ -1875,36 +1875,36 @@ describe("roster compatibility and household events", () => {
     const streams = new Set<() => void>();
     const teardown = vi.fn();
     let response!: import("node:http").ServerResponse;
-    let finished!: () => void;
-    const handled = new Promise<void>((resolve) => {
-      finished = resolve;
-    });
+    const handled = Promise.withResolvers<void>();
     const server = createServer((_req, res) => {
-      response = res;
-      const reply = {
-        raw: res,
-        request: { query: {}, user: { id: "user-real-socket" } },
-        hijack: vi.fn(),
-        getHeaders: () => ({}),
-      } as unknown as FastifyReply;
-      const opened = eventStreamConnection(reply).open(streams, {
-        allowed: () => true,
-        teardown,
-        maxBufferedBytes: 64,
-      });
-      expect(streams.size).toBe(1);
+      try {
+        response = res;
+        const reply = {
+          raw: res,
+          request: { query: {}, user: { id: "user-real-socket" } },
+          hijack: vi.fn(),
+          getHeaders: () => ({}),
+        } as unknown as FastifyReply;
+        const opened = eventStreamConnection(reply).open(streams, {
+          allowed: () => true,
+          teardown,
+          maxBufferedBytes: 64,
+        });
+        expect(streams.size).toBe(1);
 
-      // Write bounded chunks against a paused TCP peer until the real socket backs up past
-      // maxBufferedBytes and the next send evicts the stream.
-      const chunk = `data: ${"x".repeat(64 * 1024)}\n\n`;
-      for (let i = 0; i < 256; i++) {
-        bufferedAtEviction = res.writableLength;
-        if (!opened.send(chunk)) {
-          sawOverflow = true;
-          break;
+        // Fill the paused peer's socket until the next send evicts the stream.
+        const chunk = `data: ${"x".repeat(64 * 1024)}\n\n`;
+        for (let i = 0; i < 256; i++) {
+          bufferedAtEviction = res.writableLength;
+          if (!opened.send(chunk)) {
+            sawOverflow = true;
+            break;
+          }
         }
+        handled.resolve();
+      } catch (error) {
+        handled.reject(error);
       }
-      finished();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
@@ -1915,7 +1915,7 @@ describe("roster compatibility and household events", () => {
     });
     client.on("error", () => {});
     try {
-      await handled;
+      await handled.promise;
       expect(sawOverflow).toBe(true);
       expect(bufferedAtEviction).toBeGreaterThan(64);
       expect(response.destroyed).toBe(true);

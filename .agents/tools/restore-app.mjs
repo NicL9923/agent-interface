@@ -8,10 +8,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 import { createGunzip } from "node:zlib";
-import { assertWildbotsDatabase, hasTable, removeIfPresent, vaultKey } from "./backup-lib.mjs";
+import {
+  assertWildbotsDatabase,
+  hasTable,
+  isBackupMain,
+  removeIfPresent,
+  vaultKey,
+} from "./backup-lib.mjs";
 import { decryptStream, readPrivateKey } from "./bundle-crypto.ts";
 
 const usage =
@@ -244,8 +249,7 @@ export async function restoreBundle(
   };
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isBackupMain(import.meta)) {
   process.umask(0o077);
   try {
     const { values, positionals } = parseArgs({

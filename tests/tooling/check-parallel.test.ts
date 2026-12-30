@@ -60,7 +60,7 @@ exit 0
     }
     expect(result.stdout).toContain("All 7 checks passed in ");
     expect(result.stdout).not.toContain("noisy stdout from");
-    expect(result.stderr).toBe("");
+    expect(result.stderr).toContain("Vitest JSON report is missing");
   });
 
   it("dumps full buffered output only for failing checks and exits non-zero", () => {
@@ -155,14 +155,19 @@ fi
 exit 0
 `);
     const summaryJson = join(tmp, "parallel-summary.json");
-    const result = spawnSync(process.execPath, [SCRIPT, "--summary-json", summaryJson], {
-      env,
-      encoding: "utf8",
-    });
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, "--summary-json", summaryJson, "--baseline", join(tmp, "missing.json")],
+      {
+        env,
+        encoding: "utf8",
+      },
+    );
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("All 7 checks passed in ");
     expect(result.stdout).toContain("Test Files  1 total (1 passed, 0 failed, 0 skipped)");
     expect(result.stdout).toContain("Tests  10 total (9 passed, 0 failed, 1 skipped)");
+    expect(result.stderr).toContain("skipping comparison");
     expect(result.stdout).toContain("startup 150ms");
     expect(result.stdout).not.toContain("999 passed");
     expect(result.stdout).not.toContain("noisy stdout from");

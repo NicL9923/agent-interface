@@ -233,6 +233,10 @@ export function parseVitestJsonReport(
     tests_skipped: testsSkipped,
     tests_todo: testsTodo,
   };
+  if (report.success === false && testsFailed === 0 && filesFailed === 0) {
+    counts.errors = 1;
+    partialReasons.push("Vitest reported failure outside an individual test");
+  }
   if (numSuites !== null) counts.suites = numSuites;
 
   const retries: RetryMetrics = sawRetryField

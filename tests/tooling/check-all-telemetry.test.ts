@@ -3,9 +3,10 @@
  * peak RSS parsing, and Playwright reporter configuration.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parsePeakRssKb } from "../../.agents/tools/check-all-lib/execution.ts";
 import {
@@ -166,6 +167,23 @@ describe("structured Vitest and Playwright JSON parsing", () => {
   });
 
   it("flags partial Vitest reports for unfinished tests or missing counters", () => {
+    const teardownFailure = parseVitestJsonReport({
+      success: false,
+      numTotalTests: 1,
+      numPassedTests: 1,
+      numFailedTests: 0,
+      testResults: [
+        {
+          name: "a.test.ts",
+          status: "passed",
+          startTime: 1,
+          endTime: 2,
+          assertionResults: [{ status: "passed" }],
+        },
+      ],
+    });
+    expect(teardownFailure.completeness).toBe("partial");
+    expect(teardownFailure.counts.errors).toBe(1);
     const unfinished = parseVitestJsonReport({
       numTotalTests: 1,
       numPassedTests: 0,
@@ -505,4 +523,38 @@ describe("advisory performance comparison and history", () => {
       process.chdir(prevCwd);
     }
   });
+});
+
+it("keeps stdout parseable and compares CLI runs against a saved summary", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "check-all-cli-"));
+  try {
+    writeFileSync(join(tmp, "pnpm"), "#!/bin/sh\necho 'noisy output'\n", { mode: 0o700 });
+    const summary = join(tmp, "result.json");
+    const run = (...args: string[]) =>
+      spawnSync(
+        process.execPath,
+        [".agents/tools/check-all.mjs", "--only", "docs", "--json", ...args],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: tmp + delimiter + process.env.PATH,
+            CHECK_ALL_HOME: tmp,
+            CHECK_ALL_SUMMARY_FILE: summary,
+          },
+        },
+      );
+    const first = run();
+    expect(first.status, first.stderr).toBe(0);
+    expect(JSON.parse(first.stdout)).toEqual(JSON.parse(readFileSync(summary, "utf8")));
+    const explicit = join(tmp, "explicit.json");
+    const second = run("--baseline", summary, "--summary-json", explicit);
+    expect(second.status, second.stderr).toBe(0);
+    expect(
+      JSON.parse(readFileSync(explicit, "utf8")).performance.comparison.comparableChecks,
+    ).toEqual(["docs"]);
+    expect(run("--unknown").status).toBe(2);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

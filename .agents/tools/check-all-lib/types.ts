@@ -383,5 +383,5 @@ export function cacheDir(
   if (platform === "darwin") {
     return join(home, "Library/Caches/agent-interface/check-all");
   }
-  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "agent-interface/check-all");
+  return resolve(env.XDG_CACHE_HOME || join(home, ".cache"), "agent-interface/check-all");
 }

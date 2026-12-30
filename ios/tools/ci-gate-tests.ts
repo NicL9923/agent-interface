@@ -255,8 +255,16 @@ export function runGateCheck(
     return 1;
   }
 
-  if (process.env.IOS_TEST_REPORT) writeTestReport(payload, process.env.IOS_TEST_REPORT);
   const outcome = evaluateGateResults(payload, required);
+  if (process.env.IOS_TEST_REPORT) {
+    try {
+      writeTestReport(payload, process.env.IOS_TEST_REPORT);
+    } catch (error) {
+      writeStderr(
+        `Unable to write iOS test timings: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  }
   if (!outcome.ok) {
     writeStderr(`iOS gate check failed: ${outcome.reason}\n`);
     return 1;

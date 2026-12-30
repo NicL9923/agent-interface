@@ -1,4 +1,5 @@
-import { appendFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 
 type Case = { id: string; result: string; durationMs: number | null; timedOut: boolean };
 
@@ -38,6 +39,7 @@ export function testReport(payload: unknown) {
 
 export function writeTestReport(payload: unknown, destination: string) {
   const report = testReport(payload);
+  mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, JSON.stringify(report) + "\n");
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (!summary) return;

@@ -10,7 +10,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseSync } from "vite";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { resolveHeavyLock } from "../.agents/tools/check-all.mjs";
 
 const CODE_FILE_RE = /\.[cm]?[jt]sx?$/;
@@ -653,6 +652,6 @@ export function runTestChanged({
   return result.status ?? 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   process.exit(runTestChanged({ argv: process.argv.slice(2) }));
 }

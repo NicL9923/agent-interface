@@ -108,15 +108,17 @@ test("scrolling up through earlier pages moves the chat only as far as the reade
   const transcript = conversation(page);
   await expect(transcript.locator(".conversation-turn")).toHaveCount(PAGE);
   // Each step measures the first rendered message in the lower half, scrolls, and measures it again.
-  const step = () =>
-    transcript.evaluate(async (view) => {
-      const frames = (count: number) =>
-        new Promise<void>((done) => {
-          const next = () => (count-- ? requestAnimationFrame(next) : done());
-          next();
-        });
-      // From a task, as a reader's scroll is, so it is measured before the next layout.
-      await new Promise((done) => setTimeout(done, 0));
+  await transcript.dispatchEvent("wheel", { deltaY: -1 });
+  const { drifts, reachedStart } = await transcript.evaluate(async (view, total) => {
+    const drifts: number[] = [];
+    const frames = (count: number) =>
+      new Promise<void>((done) => {
+        const next = () => (count-- ? requestAnimationFrame(next) : done());
+        next();
+      });
+    // Keep adjacent measurements in the same task. A late page commit
+    // must land inside a measured interval, even on a slow compositor.
+    for (let count = 0; count < 200; count++) {
       const middle = view.getBoundingClientRect().top + view.clientHeight / 2;
       const reference = [...view.querySelectorAll<HTMLElement>("article[data-message-id]")].find(
         (article) =>
@@ -130,26 +132,19 @@ test("scrolling up through earlier pages moves the chat only as far as the reade
       // Let the scroll event and the next layout run. Pagination may be forcing all
       // turns visible for measurement, in which case wait for normal layout again.
       await frames(2);
-      while (view.hasAttribute("data-render-turns")) await frames(1);
-      if (view.querySelectorAll(".conversation-turn").length !== loadedBefore) await frames(2);
-      return {
-        drift: reference.getBoundingClientRect().top - before - distance,
-        top: view.scrollTop,
-        loaded: view.querySelectorAll(".conversation-turn").length,
-      };
-    });
-  // A reader's wheel ends following, as scrolling up does.
-  await transcript.dispatchEvent("wheel", { deltaY: -1 });
-  const drifts: number[] = [];
-  let reachedStart = false;
-  for (let count = 0; count < 200; count++) {
-    const { drift, top, loaded } = await step();
-    drifts.push(Math.round(drift));
-    if (top === 0 && loaded === TURNS) {
-      reachedStart = true;
-      break;
+      while (
+        view.hasAttribute("data-render-turns") ||
+        view.querySelector(".history-edge button:disabled")
+      )
+        await frames(1);
+      const loaded = view.querySelectorAll(".conversation-turn").length;
+      if (loaded !== loadedBefore) await frames(2);
+      await new Promise((done) => setTimeout(done, 0));
+      drifts.push(Math.round(reference.getBoundingClientRect().top - before - distance));
+      if (view.scrollTop === 0 && loaded === total) return { drifts, reachedStart: true };
     }
-  }
+    return { drifts, reachedStart: false };
+  }, TURNS);
   await expect(transcript.locator(".conversation-turn")).toHaveCount(TURNS);
   expect(reachedStart).toBe(true);
   expect(drifts.filter((drift) => Math.abs(drift) > 2)).toEqual([]);

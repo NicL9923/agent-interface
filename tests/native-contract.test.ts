@@ -38,7 +38,8 @@ import {
   diffDomainFixtureOwnership,
   listCommittedFixtureNames,
   pruneStaleContractFixtures,
-  verifyOrUpdateDomainFixtures,
+  prepareDomainFixtures,
+  writeContractFixtures,
 } from "./helpers/native-contract/fixtures.js";
 import { withContractHarness, type ContractDomain } from "./helpers/native-contract/harness.js";
 import {
@@ -67,29 +68,32 @@ const contractDomains: readonly ContractDomain[] = [
   listsAndRemindersDomain,
 ];
 
-const updatedDomains = new Set<string>();
-
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-afterAll(() => {
-  // Only prune stale fixtures when every domain ran in update mode, never on a focused `-t` run.
-  if (process.env.UPDATE_CONTRACT === "1" && updatedDomains.size === contractDomains.length) {
-    pruneStaleContractFixtures(contractDomains.flatMap((domain) => domain.fixtures));
-  }
-});
-
-async function runDomainContract(domain: ContractDomain) {
-  const recorded = await withContractHarness(domain.options, domain.run);
-  verifyOrUpdateDomainFixtures(domain.name, domain.fixtures, recorded);
-  if (process.env.UPDATE_CONTRACT === "1") {
-    updatedDomains.add(domain.name);
-  }
-}
-
 describe("native contract domains", () => {
+  const attempted = new Set<string>();
+  const prepared = new Map<string, Map<string, string>>();
+
+  async function runDomainContract(domain: ContractDomain) {
+    attempted.add(domain.name);
+    const recorded = await withContractHarness(domain.options, domain.run);
+    const files = prepareDomainFixtures(domain.name, domain.fixtures, recorded);
+    if (files) prepared.set(domain.name, files);
+  }
+
+  afterAll(() => {
+    // Don't write any domain when another selected domain failed.
+    if (!prepared.size || prepared.size !== attempted.size) return;
+    const files = new Map([...prepared.values()].flatMap((domain) => [...domain]));
+    writeContractFixtures(files);
+    // A focused run knows nothing about fixtures owned by unselected domains.
+    if (prepared.size === contractDomains.length)
+      pruneStaleContractFixtures(contractDomains.flatMap((domain) => domain.fixtures));
+  });
+
   it("auth and sessions", () => runDomainContract(authAndSessionsDomain));
   it("preferences, models, and provider accounts", () =>
     runDomainContract(preferencesAndProvidersDomain));

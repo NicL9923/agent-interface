@@ -19,12 +19,12 @@ import { dirname, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 import { createGzip } from "node:zlib";
 import {
   expired,
   listDirectory,
+  isBackupMain,
   removeIfPresent,
   removeStalePartials,
   sha256File,
@@ -380,8 +380,7 @@ export async function runOffhostBackup(
   }
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isBackupMain(import.meta)) {
   process.umask(0o077);
   const { values, positionals } = parseArgs({
     allowPositionals: true,

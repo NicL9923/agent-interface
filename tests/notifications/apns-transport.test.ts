@@ -141,11 +141,14 @@ it.each([
   ["throw", "ERR_HTTP2_INVALID_SESSION", true],
   ["stream", "ERR_HTTP2_GOAWAY_SESSION", true],
   ["session", "ERR_HTTP2_GOAWAY_SESSION", false],
+  ["concurrent", "ERR_HTTP2_GOAWAY_SESSION", true],
+  ["eof", "prematurely without a response", false],
   ["after headers", "ERR_HTTP2_GOAWAY_SESSION", false],
   ["stream", "ERR_HTTP2_STREAM_ERROR", false],
 ] as const)("handles %s failure %s with retry=%s", async (mode, code, retry) => {
   const directory = mkdtempSync(join(tmpdir(), "apns-retry-"));
   const keyFile = join(directory, "key.p8");
+  let sibling: EventEmitter | undefined;
   const first = Object.assign(new EventEmitter(), {
     closed: false,
     destroyed: false,
@@ -159,6 +162,11 @@ it.each([
         setEncoding: vi.fn(),
         end: () =>
           queueMicrotask(() => {
+            if (mode === "eof") return void stream.emit("end");
+            if (mode === "concurrent" && !sibling) {
+              sibling = stream;
+              return;
+            }
             if (mode === "after headers") stream.emit("response", { ":status": 200 });
             (mode === "session" ? first : stream).emit("error", error);
           }),
@@ -203,17 +211,22 @@ it.each([
   })!;
   const target = { deviceId: "device", token: "ab".repeat(32), environment: "sandbox" as const };
   try {
-    const delivery = sender(
-      target,
-      JSON.stringify({ title: "Ready", body: "Done", url: "/", tag: "test" }),
-    );
+    const send = () =>
+      sender(target, JSON.stringify({ title: "Ready", body: "Done", url: "/", tag: "test" }));
+    const pending = mode === "concurrent" ? send() : undefined;
+    const delivery = send();
     if (!retry) {
       await expect(delivery).rejects.toThrow(code);
       expect(mocked.connect).toHaveBeenCalledOnce();
       return;
     }
     await expect(delivery).resolves.toBeUndefined();
-    expect(first.destroy).toHaveBeenCalledOnce();
+    if (pending) {
+      expect(first.destroy).not.toHaveBeenCalled();
+      sibling!.emit("response", { ":status": 200 });
+      sibling!.emit("end");
+      await expect(pending).resolves.toBeUndefined();
+    } else expect(first.destroy).toHaveBeenCalledOnce();
     expect(second.request).toHaveBeenCalledOnce();
     expect(mocked.connect).toHaveBeenCalledTimes(2);
   } finally {

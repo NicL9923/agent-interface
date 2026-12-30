@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   evaluateGateResults,
   gateClasses,
@@ -137,6 +137,9 @@ describe("workflows", () => {
     const checks = workflow("checks.yml");
     expect(checks).toContain("node scripts/check-parallel.ts --skip test");
     expect(checks).toContain("--shard=${{ matrix.shard }}/3");
+    expect(checks).toContain("restore-keys: vitest-v1-${{ matrix.shard }}-");
+    expect(checks).toContain('baseline=(--baseline "$summary")');
+    expect(checks).toContain('--summary-json "$summary.next"');
     expect(checks).toContain("--shard=${{ matrix.shard }}/2");
     expect(checks).toContain("name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}");
   });
@@ -711,6 +714,7 @@ describe("the iOS classes that block a pull request", () => {
       expect(missingCode).toBe(1);
       expect(stderr.join("")).toContain("Result bundle not found");
 
+      vi.stubEnv("IOS_TEST_REPORT", swiftDir); // Directory instead of file
       const otherCode = runGateCheck(bundle, {
         directory: swiftDir,
         execFileSyncImpl: () =>
@@ -730,6 +734,8 @@ describe("the iOS classes that block a pull request", () => {
           ),
         writeStderr: (line) => stderr.push(line),
       });
+      vi.unstubAllEnvs();
+      expect(stderr.join("")).toContain("Unable to write iOS test timings");
       expect(otherCode).toBe(1);
       expect(stderr.join("")).toContain("OtherTests/testBoom()");
 
@@ -755,6 +761,9 @@ describe("the iOS classes that block a pull request", () => {
     const ios = workflow("ios.yml");
     expect([...ios.matchAll(/xcodebuild test-without-building/g)]).toHaveLength(1);
     expect(ios).toContain("ARCHS=arm64");
+    expect(ios).toContain("-collect-test-diagnostics on-failure");
+    expect(ios).toContain("IOS_TEST_REPORT: build/ios-tests.json");
+    expect(ios).toContain("path: build/ios-tests.json");
     expect(ios).toContain("-default-test-execution-time-allowance 60");
     expect(ios).toContain("-maximum-test-execution-time-allowance 60");
     expect(ios).toContain("node ios/tools/ci-gate-tests.ts check build/unit.xcresult");

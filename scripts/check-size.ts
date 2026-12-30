@@ -1,8 +1,7 @@
+import { fileURLToPath } from "node:url";
 import { format } from "oxfmt";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const budgetPath = new URL("./size-budgets.json", import.meta.url);
 type Budgets = Record<string, number[]>;
@@ -16,7 +15,7 @@ interface Diagnostic {
 // a descending list of ceilings, so adding another oversized one still fails.
 export function measure(paths: string[]): Budgets {
   const result = spawnSync(
-    "oxlint",
+    fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url)),
     ["--disable-nested-config", "-c", "scripts/size-rules.json", "-f", "json", ...paths],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
@@ -61,7 +60,7 @@ export function compareSizes(previous: Budgets, current: Budgets) {
   return { growth, reductions };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const current = measure(["src", "scripts", "tests", "e2e", ".agents/tools", "ios/tools"]);
   const previous = JSON.parse(readFileSync(budgetPath, "utf8")) as Budgets;
   const { growth, reductions } = compareSizes(previous, current);

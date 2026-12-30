@@ -364,6 +364,8 @@ describe("groups notices on the household stream", () => {
     const s = await setup();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
+      let closed = 0;
+      s.app.server.on("request", (_req, response) => response.once("close", () => closed++));
       const one = await listen(s.base, "/api/events", s.one),
         two = await listen(s.base, "/api/events", s.two);
       // A stream that watches a room hears catalog changes too.
@@ -403,7 +405,7 @@ describe("groups notices on the household stream", () => {
       await flushSockets();
       expect([notices(one), notices(two), notices(room)]).toEqual([4, 3, 3]);
       await Promise.all([one.close(), two.close(), room.close()]);
-      await flushSockets(50);
+      await waitFor(() => closed === 3, "Server still has open streams");
       const reads = s.lists();
       await vi.advanceTimersByTimeAsync(3 * GROUP_CATALOG_POLL_MS);
       await flushSockets();

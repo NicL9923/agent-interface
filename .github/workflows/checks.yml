@@ -97,6 +97,7 @@ jobs:
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile="${RUNNER_TEMP}/vitest-report.json"
       - name: Restore previous shard timings
+        if: ${{ !cancelled() }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -109,7 +110,10 @@ jobs:
           summary="${RUNNER_TEMP}/vitest-summary.json"
           baseline=()
           if [[ -s "$summary" ]]; then baseline=(--baseline "$summary"); fi
-          node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3" --summary-json "$summary" "${baseline[@]}"
+          node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3" --summary-json "$summary.next" "${baseline[@]}"
+          if jq -e '.exitCode == 0 and (.totals.incompleteReports == [])' "$summary.next" >/dev/null; then
+            mv "$summary.next" "$summary"
+          fi
 
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.

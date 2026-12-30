@@ -7,8 +7,6 @@
  */
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   buildEnvironmentInfo,
   buildMachineSummary,
@@ -69,6 +67,7 @@ function buildSummaryFromParsedVitest(
     parsed.completeness === "invalid" ||
     parsed.completeness === "missing" ||
     (parsed.counts.tests_failed ?? 0) > 0 ||
+    (parsed.counts.errors ?? 0) > 0 ||
     (parsed.counts.files_failed ?? 0) > 0;
   const warnings =
     parsed.completeness === "complete"
@@ -266,7 +265,7 @@ function parseCliArgs(argv: readonly string[]): {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   let cli;
   try {
     cli = parseCliArgs(process.argv.slice(2));

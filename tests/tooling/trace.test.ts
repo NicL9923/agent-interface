@@ -6,12 +6,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { apiRouteManifest } from "../helpers/native-contract/manifest.ts";
 import {
-  cleanRoutePath,
   extractApiRoutesFromSource,
   extractServerRoutesFromSource,
   findFixtures,
   findRegressionTests,
-  findSwiftReferences,
   findWebReferences,
   loadAllRoutes,
   parseRouteInput,
@@ -19,6 +17,7 @@ import {
   traceRoute,
   type DeclaredRoute,
 } from "../../scripts/trace.ts";
+import { cleanRoutePath, findSwiftReferences } from "../../scripts/trace-references.ts";
 import { formatTrace } from "../../scripts/trace-format.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -213,6 +212,7 @@ describe("static scanners on synthetic repos", () => {
             "/bots/\\(APIClient.component(botId))/draft", draft, method: "PUT")
         }
       `,
+      "ios/AgentInterface/Unfinished.swift": 'api.write("/bots/\\(oops", draft)',
       "ios/AgentInterface/WrongMethod.swift": `
         func del(botId: String) async throws {
           try await api.write("/bots/\\(APIClient.component(botId))/draft", Empty(), method: "DELETE")
@@ -334,6 +334,43 @@ describe("static scanners on synthetic repos", () => {
 });
 
 describe("repository integration", () => {
+  it("follows spread and inline access hooks", () => {
+    for (const route of ["PATCH /bots/:id/inference", "PUT /bots/:id/skills"]) {
+      const result = traceRoute(route, { repoRoot });
+      expect(result.handlers[0]?.before).toBeDefined();
+      expect(
+        result.accessChecks.handlerChecks.some((c) => c.detail?.includes("requireCapability")),
+      ).toBe(true);
+    }
+  });
+  it("follows services through member calls and conditional runtime spreads", () => {
+    for (const [route, file] of [
+      ["GET /groups", "native-groups.ts"],
+      ["GET /computer", "native-computer.ts"],
+    ] as const) {
+      const result = traceRoute(route, { repoRoot });
+      expect(result.runtimeCandidates.flatMap((c) => c.defs.map((d) => d.file))).toContain(
+        "src/server/harness/" + file,
+      );
+    }
+  });
+  it("finds Swift uploads, labeled data requests and direct Fastify fixtures", () => {
+    const { declared } = loadAllRoutes(repoRoot);
+    const route = (key: string) => declared.find((r) => r.key === key)!;
+    expect(
+      findSwiftReferences(route("POST /bots/:id/uploads"), repoRoot).calls.some(
+        (c) => c.detail === "api.upload",
+      ),
+    ).toBe(true);
+    expect(
+      findSwiftReferences(route("DELETE /google/client"), repoRoot).calls.some(
+        (c) => c.detail === "api.data",
+      ),
+    ).toBe(true);
+    expect(
+      findFixtures(route("GET /auth/config"), repoRoot).extraFixtures.map((f) => f.file),
+    ).toContain("ios/AgentInterfaceTests/Contract/auth-config.json");
+  });
   it("traces POST /bots/:id/messages end to end with exact navigable locations", () => {
     const result = traceRoute("POST /bots/:id/messages", { repoRoot });
     expect(result.declaration?.file).toBe("src/shared/api.ts");

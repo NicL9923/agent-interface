@@ -17,8 +17,6 @@
  * CLI entry point and module exports.
  */
 
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runBattery } from "./check-all-lib/execution.ts";
 import { renderSummary } from "./check-all-lib/reporting.ts";
@@ -147,6 +145,6 @@ export async function main(argv = process.argv.slice(2), { root = ROOT, cache = 
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   void main().then((code) => process.exit(code));
 }

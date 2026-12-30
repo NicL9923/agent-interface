@@ -12,6 +12,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +37,6 @@ import { fileSigner } from "../../src/server/file-signer.js";
 import { Store } from "../../src/server/store.js";
 import type { ManagedBotRecord } from "../../src/shared/harness.js";
 
-const tool = (name: string) => resolve(".agents/tools", name);
 const vault = "dummy-vault-key-for-tests";
 
 type KeyPair = { publicKey: string; privateKey: string };
@@ -63,7 +63,7 @@ let keys: { private: string; public: string };
 
 const read = (path: string) => readFileSync(path, "utf8");
 const runCli = (script: string, args: string[], env: NodeJS.ProcessEnv = {}) =>
-  spawnSync(process.execPath, [tool(script), ...args], {
+  spawnSync(process.execPath, [join(tmp, "current", ".agents/tools", script), ...args], {
     encoding: "utf8",
     env: { ...process.env, HOME: home, ...env },
   });
@@ -205,6 +205,8 @@ afterAll(() => {
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "wildbots-offhost-"));
+  // systemd runs the tools through the current release symlink.
+  symlinkSync(resolve("."), join(tmp, "current"), "dir");
   base = join(tmp, "app base");
   shared = join(base, "shared");
   backups = join(base, "backups");

@@ -1,11 +1,21 @@
 // Shared by the backup tools: verified SQLite copies and age-based retention. Node built-ins only.
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { open, rename, stat, unlink, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync, backup } from "node:sqlite";
 import { createGunzip, createGzip } from "node:zlib";
+
+// Older service hosts may lack import.meta.main. systemd uses a symlink to the active release.
+export function isBackupMain(meta) {
+  if (meta.main !== undefined) return meta.main;
+  try {
+    return realpathSync(process.argv[1]) === meta.filename;
+  } catch {
+    return false;
+  }
+}
 
 const hour = 3600_000,
   day = 24 * hour;

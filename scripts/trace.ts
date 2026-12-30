@@ -1,14 +1,23 @@
 #!/usr/bin/env tsx
 /** Trace an API route across declaration, handler, access, clients, runtime, store, fixtures, and tests. */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatTrace } from "./trace-format.ts";
 import { parseSync } from "vite";
-import type { ApiRoute } from "../src/shared/api.ts";
+import {
+  rel,
+  read,
+  lineAt,
+  listFiles,
+  dedupe,
+  cleanRoutePath,
+  pathMatches,
+  normSwift,
+  findSwiftReferences,
+} from "./trace-references.ts";
 import {
   apiRouteManifest,
-  matchesApiRoute,
   type ApiRouteContractEntry,
 } from "../tests/helpers/native-contract/manifest.ts";
 
@@ -33,6 +42,7 @@ interface HandlerEntry {
   line: number;
   registration: "apiRoute" | "direct-fastify";
   beforeRef?: string;
+  beforeNode?: Ast;
   handlerNode: Ast;
 }
 interface Candidate {
@@ -57,9 +67,7 @@ const ACCESS_FNS = new Set([
   "requireAdmin",
   "member",
 ]);
-const rel = (root: string, abs: string) => relative(root, abs).split(sep).join("/");
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const read = (p: string) => readFileSync(p, "utf8");
 const parse = (file: string, src: string): Ast =>
   parseSync(file, src, { sourceType: "module" }).program;
 const str = (n: Ast | undefined): string | null =>
@@ -67,8 +75,9 @@ const str = (n: Ast | undefined): string | null =>
 const keyOf = (n: Ast | undefined): string | null => (n?.type === "Identifier" ? n.name : str(n));
 const isFn = (n: Ast | undefined) => (n?.type ?? "").endsWith("FunctionExpression");
 const unwrap = (n: Ast | undefined): Ast | undefined =>
-  n && /^TS(As|Satisfies)Expression$/.test(n.type) ? unwrap(n.expression) : n;
-const lineAt = (src: string, off = 0) => src.slice(0, off).split("\n").length;
+  n && /^(TSAs|TSSatisfies|TSNonNull|Parenthesized)Expression$/.test(n.type)
+    ? unwrap(n.expression)
+    : n;
 function walk(node: unknown, fn: (n: Ast) => void) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) return node.forEach((x) => walk(x, fn));
@@ -106,45 +115,6 @@ function importsOf(ast: Ast, from: string) {
   }
   return map;
 }
-
-function listFiles(dir: string, pred: (r: string) => boolean, base = dir): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .flatMap((e) => {
-      if (/^(node_modules|\.git|dist|build|\.build)$/.test(e.name)) return [];
-      const full = join(dir, e.name);
-      return e.isDirectory()
-        ? listFiles(full, pred, base)
-        : e.isFile() && pred(rel(base, full))
-          ? [full]
-          : [];
-    })
-    .sort();
-}
-
-function dedupe(refs: FileRef[]): FileRef[] {
-  const seen = new Set<string>();
-  return refs
-    .filter((r) => {
-      const k = `${r.file}:${r.line}:${r.detail ?? ""}`;
-      return seen.has(k) ? false : (seen.add(k), true);
-    })
-    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-}
-
-export function cleanRoutePath(raw: string): string {
-  let s = (raw.split(/[?#]/, 1)[0] ?? "").trim();
-  if (!s.startsWith("/")) s = `/${s}`;
-  if (s === "/api" || s === "/api/") return "/";
-  if (s.startsWith("/api/")) s = s.slice(4);
-  return s.length > 1 ? s.replace(/\/+$/, "") : s;
-}
-
-const pathMatches = (cand: string, pat: string) => {
-  const c = cleanRoutePath(cand).split("/"),
-    p = cleanRoutePath(pat).split("/");
-  return c.length === p.length && p.every((s, i) => s === c[i] || (s.startsWith(":") && !!c[i]));
-};
 
 export function parseRouteInput(argv: string[]) {
   const flags = new Set(argv.filter((a) => a.startsWith("-")));
@@ -193,10 +163,36 @@ export function extractApiRoutesFromSource(src: string, file = "src/shared/api.t
   return routes;
 }
 
+// Follow local option objects and conditional spreads without executing server code.
+function property(
+  node: Ast | undefined,
+  key: string,
+  locals: Map<string, Ast>,
+  depth = 0,
+): Ast | undefined {
+  const obj = unwrap(node);
+  if (!obj || depth > 8) return;
+  const nested = (val: Ast | undefined): Ast | undefined => property(val, key, locals, depth + 1);
+  if (obj.type === "Identifier") return nested(locals.get(obj.name));
+  if (obj.type === "ConditionalExpression") return nested(obj.consequent) ?? nested(obj.alternate);
+  if (obj.type === "LogicalExpression") return nested(obj.right);
+  if (obj.type !== "ObjectExpression") return;
+  for (const p of [...obj.properties].reverse()) {
+    if (keyOf(p.key) === key) return p;
+    if (p.type === "SpreadElement") {
+      const found = nested(p.argument);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 export function extractServerRoutesFromSource(src: string, file: string) {
   const entries: HandlerEntry[] = [],
-    loops = new Map<string, string[]>();
+    loops = new Map<string, string[]>(),
+    locals = new Map<string, Ast>();
   walk(parse(file, src), (n) => {
+    if (n.type === "VariableDeclarator" && n.id?.name) locals.set(n.id.name, n.init);
     if (n.type === "ForOfStatement" && unwrap(n.right)?.type === "ArrayExpression") {
       const id = n.left?.declarations?.[0]?.id?.name;
       if (id) loops.set(id, (unwrap(n.right)!.elements ?? []).map(str).filter(Boolean));
@@ -204,7 +200,7 @@ export function extractServerRoutesFromSource(src: string, file: string) {
       const keys = str(n.arguments[1])
         ? [str(n.arguments[1])!]
         : (loops.get(n.arguments[1]?.name) ?? []);
-      const bp = n.arguments[2]?.properties?.find((p: Ast) => keyOf(p.key) === "before");
+      const bp = property(n.arguments[2], "before", locals);
       const beforeRef = bp ? (bp.value?.name ?? "before") : undefined;
       for (const key of keys) {
         const sp = key.indexOf(" ");
@@ -216,7 +212,7 @@ export function extractServerRoutesFromSource(src: string, file: string) {
             file,
             line: lineAt(src, n.start),
             registration: "apiRoute",
-            ...(beforeRef ? { beforeRef } : {}),
+            ...(beforeRef ? { beforeRef, beforeNode: bp?.value } : {}),
             handlerNode: n.arguments[3],
           });
       }
@@ -299,7 +295,7 @@ function findRuntimeDefs(root: string, method: string): FileRef[] {
   const src = read(join(root, rt));
   walk(parse(rt, src), (n) => {
     if (n.type !== "VariableDeclarator" || n.id?.name !== "runtime") return;
-    const p = unwrap(n.init)?.properties?.find((x: Ast) => keyOf(x.key) === method);
+    const p = property(n.init, method, new Map());
     if (!p) return;
     defs.push({ file: rt, line: lineAt(src, p.start) });
     const val = unwrap(p.value),
@@ -310,21 +306,27 @@ function findRuntimeDefs(root: string, method: string): FileRef[] {
       if (f) defs.push(findDef(root, f, prop) ?? { file: f, line: 1 });
       return;
     }
+    if (val?.type !== "ArrowFunctionExpression") return;
     const rets: Ast[] = [];
-    if (val?.type === "ArrowFunctionExpression")
-      walk(
-        val.body,
-        (r) =>
-          r.type === "ReturnStatement" &&
-          walk(r.argument, (c) => c.type === "CallExpression" && rets.push(c)),
-      );
-    for (const c of rets) {
-      const f =
-        c.callee?.name && c.callee.name !== method
-          ? findFactory(root, rt, c.callee.name)
-          : undefined;
-      if (f) {
-        defs.push(findDef(root, f, c.callee.name) ?? { file: f, line: 1 });
+    const collect = (expr: Ast) =>
+      walk(expr, (c) => {
+        if (c.type === "CallExpression") rets.push(c);
+      });
+    if (val.body.type === "BlockStatement")
+      walk(val.body, (r) => {
+        if (r.type === "ReturnStatement") collect(r.argument);
+      });
+    else collect(val.body);
+    for (const call of rets) {
+      const callee = unwrap(call.callee);
+      const owner = callee?.object?.name ?? callee?.name;
+      const name = callee?.property?.name ?? callee?.name;
+      if (!owner || !name) continue;
+      const file =
+        findFactory(root, rt, owner) ??
+        (owner === "resolvedComputer" ? "src/server/harness/native-computer.ts" : undefined);
+      if (file && existsSync(join(root, file))) {
+        defs.push(findDef(root, file, name) ?? { file, line: 1 });
         break;
       }
     }
@@ -433,7 +435,7 @@ function analyzeHandler(entry: HandlerEntry, root: string) {
       if (n.object?.object?.name === "req" && n.object?.property?.name === "user")
         checks.push({ file: entry.file, line: lineAt(src, n.start), detail: `req.user (${via})` });
       if (n.type !== "CallExpression") return;
-      const c = n.callee,
+      const c = unwrap(n.callee)!,
         line = lineAt(src, n.start),
         m = c?.property?.name;
       if (c?.type === "Identifier") {
@@ -488,6 +490,13 @@ function analyzeHandler(entry: HandlerEntry, root: string) {
       detail: `${entry.beforeRef} (before)`,
     });
     scan(fns.get(entry.beforeRef)!.node, entry.beforeRef, 1);
+  } else if (entry.beforeNode) {
+    helpers.push({
+      file: entry.file,
+      line: lineAt(src, entry.beforeNode.start),
+      detail: "inline (before)",
+    });
+    scan(entry.beforeNode, "before", 1);
   }
   scan(entry.handlerNode, "handler", 0);
   return {
@@ -571,89 +580,6 @@ export function findWebReferences(route: DeclaredRoute, root: string) {
   return { calls: dedupe(calls), pathRefs: dedupe(pathRefs), typeRefs: dedupe(typeRefs) };
 }
 
-function swiftParen(src: string, open: number): number {
-  for (let i = open, d = 0; i < src.length; i++) {
-    if (src[i] === "/" && src[i + 1] === "/") {
-      if ((i = src.indexOf("\n", i + 2)) < 0) return -1;
-    } else if (src[i] === '"')
-      for (i++; i < src.length && src[i] !== '"'; i++)
-        i =
-          src[i] === "\\" && src[i + 1] === "("
-            ? swiftParen(src, i + 1)
-            : i + (src[i] === "\\" ? 1 : 0);
-    else if (src[i] === "(") d++;
-    else if (src[i] === ")" && --d === 0) return i;
-  }
-  return -1;
-}
-
-const normSwift = (raw: string) => {
-  let out = "";
-  for (let i = 0; i < raw.length; i++)
-    if (raw[i] === "\\" && raw[i + 1] === "(") {
-      const e = swiftParen(raw, i + 1);
-      if (e < 0) break;
-      out += ":param";
-      i = e;
-    } else out += raw[i];
-  return out;
-};
-
-export function findSwiftReferences(route: DeclaredRoute, root: string) {
-  const calls: FileRef[] = [],
-    pathRefs: FileRef[] = [],
-    debugFixtures: FileRef[] = [];
-  const re =
-    /\b(?:api|client|context\.api|\$0\.api|requested)\.(get|changed|publicGet|publicWrite|write|delete|events|file)\s*\(/g;
-  for (const abs of listFiles(
-    join(root, "ios"),
-    (r) => r.endsWith(".swift") && !/^ios\/(AgentInterface(UI)?Tests|tools)\//.test(r),
-    root,
-  )) {
-    const f = rel(root, abs),
-      isDbg = /DebugFixtures\.swift$/i.test(f),
-      src = read(abs),
-      ranges: [number, number][] = [];
-    for (const m of src.matchAll(re)) {
-      const fn = m[1]!,
-        close = swiftParen(src, m.index + m[0].length - 1);
-      if (close < 0) continue;
-      const body = src.slice(m.index + m[0].length, close),
-        t = body.trim();
-      const method =
-        body.match(/\bmethod\s*:\s*"([A-Z]+)"/)?.[1] ??
-        (/write/i.test(fn) ? "POST" : fn === "delete" ? "DELETE" : "GET");
-      if (method !== route.method || !t.startsWith('"')) continue;
-      let eq = 1;
-      while (eq < t.length && t[eq] !== '"')
-        eq =
-          t[eq] === "\\" && t[eq + 1] === "("
-            ? swiftParen(t, eq + 1) + 1
-            : eq + (t[eq] === "\\" ? 2 : 1);
-      if (pathMatches(normSwift(t.slice(1, eq)), route.path)) {
-        const s = lineAt(src, m.index);
-        calls.push({ file: f, line: s, detail: `api.${fn}` });
-        ranges.push([s, lineAt(src, close)]);
-      }
-    }
-    src.split(/\r?\n/).forEach((line, i) => {
-      const ln = i + 1,
-        lm = line.match(/\bmethod\s*:\s*"([A-Z]+)"/)?.[1];
-      if (
-        /^\s*\/\//.test(line) ||
-        !line.includes('"/') ||
-        (!isDbg && ranges.some(([s, e]) => ln >= s && ln <= e))
-      )
-        return;
-      for (const sm of line.matchAll(/"(\/(?:[^"\\]|\\.)*)"/g))
-        if (pathMatches(normSwift(sm[1]!), route.path))
-          if (isDbg) debugFixtures.push({ file: f, line: ln, detail: sm[1]! });
-          else if (!lm || lm === route.method) pathRefs.push({ file: f, line: ln, detail: sm[1]! });
-    });
-  }
-  return { calls: dedupe(calls), pathRefs: dedupe(pathRefs), debugFixtures: dedupe(debugFixtures) };
-}
-
 export function findFixtures(
   route: DeclaredRoute,
   root: string,
@@ -718,12 +644,16 @@ export function findFixtures(
   }
   const cDir = join(root, "ios/AgentInterfaceTests/Contract"),
     primary = entry && "fixture" in entry ? entry.fixture : null;
-  if (route.source === "api-routes" && existsSync(cDir))
+  if (existsSync(cDir))
     for (const f of readdirSync(cDir).sort()) {
       if (!f.endsWith(".json") || f.slice(0, -5) === primary) continue;
       try {
         const req = (JSON.parse(read(join(cDir, f))) as { request?: unknown }).request;
-        if (typeof req === "string" && matchesApiRoute(req, route.key as ApiRoute))
+        if (
+          typeof req === "string" &&
+          req.startsWith(route.method + " /api/") &&
+          pathMatches(req.slice(route.method.length + 1), route.path)
+        )
           out.extraFixtures.push({
             file: `ios/AgentInterfaceTests/Contract/${f}`,
             line: 1,
@@ -972,8 +902,4 @@ function main() {
   }
 }
 
-if (
-  typeof process.argv[1] === "string" &&
-  fileURLToPath(import.meta.url) === resolve(process.argv[1])
-)
-  main();
+if (import.meta.main) main();

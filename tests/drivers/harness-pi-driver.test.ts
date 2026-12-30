@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as deadlineTimer, clearTimeout as cancelDeadline } from "node:timers";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,24 +81,16 @@ async function createMockGate() {
     reached(phase: string, timeoutMs = 5_000) {
       if ((waiting.get(phase)?.length ?? 0) > 0) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`Timed out waiting for mock gate phase "${phase}"`)),
-          timeoutMs,
-        );
-        // Real timer so fake timers in a test never block gate synchronization.
-        const poll = setInterval(() => {
-          if ((waiting.get(phase)?.length ?? 0) > 0) {
-            clearTimeout(timer);
-            clearInterval(poll);
-            resolve();
-          }
-        }, 2);
         const list = reachedWaiters.get(phase) ?? [];
-        list.push(() => {
-          clearTimeout(timer);
-          clearInterval(poll);
+        const wake = () => {
+          cancelDeadline(timer);
           resolve();
-        });
+        };
+        const timer = deadlineTimer(() => {
+          list.splice(list.indexOf(wake), 1);
+          reject(new Error("Timed out waiting for mock gate phase " + phase));
+        }, timeoutMs);
+        list.push(wake);
         reachedWaiters.set(phase, list);
       });
     },
@@ -177,6 +170,7 @@ async function openRecorded(d: ReturnType<typeof driver>, s = spec()) {
   async function waitFor<T extends HarnessEvent["type"]>(
     type: T,
     match: (event: Extract<HarnessEvent, { type: T }>) => boolean = () => true,
+    advanceClock = true,
   ): Promise<Extract<HarnessEvent, { type: T }>> {
     const deadline = performance.now() + 5_000;
     for (;;) {
@@ -188,7 +182,7 @@ async function openRecorded(d: ReturnType<typeof driver>, s = spec()) {
       if (performance.now() > deadline)
         throw new Error(`Timed out waiting for ${type}: ${JSON.stringify(events)}`);
       if (vi.isFakeTimers()) {
-        await vi.advanceTimersByTimeAsync(25);
+        if (advanceClock) await vi.advanceTimersByTimeAsync(25);
         await realDelay(5);
       } else {
         await new Promise<void>((resolve) => {
@@ -481,6 +475,9 @@ describe("turns", () => {
       await session.startTurn({ turnId: "t1", text });
       if (gatePhase === "retry" || (gatePhase === "overflow" && env.PI_MOCK_SETTLES)) {
         await gate.reached(gatePhase);
+        // HTTP can beat the driver's stdio reader. Wait for the intervening
+        // retry or compaction event before advancing the probe clock.
+        await waitFor(gatePhase === "retry" ? "activity" : "context.compacted", undefined, false);
         const stateReadsBefore = (await commands("get_state")).length;
         // Advance past the 50ms settle probe while the mock is held between runs.
         await vi.advanceTimersByTimeAsync(50);

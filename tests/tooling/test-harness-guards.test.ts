@@ -45,6 +45,7 @@ describe("act warning guard", () => {
     const directory = new URL("../", import.meta.url);
     const own = /spyOn\(\s*console\s*,\s*["'`]error["'`]|console\.error\s*=(?!=)/;
     const offenders = readdirSync(directory, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
       .filter(
         (file) =>
           /\.[cm]?[jt]sx?$/.test(file) &&
@@ -59,6 +60,7 @@ describe("act warning guard", () => {
     // Split so Vitest's own environment scanner does not switch this node test file to jsdom.
     const jsdomHeader = "// @" + "vitest-environment jsdom";
     const offenders = readdirSync(directory, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
       .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
       .filter((file) => {
         const text = readFileSync(new URL(file, directory), "utf8");

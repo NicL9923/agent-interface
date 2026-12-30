@@ -1,9 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
 import {
   buildEnvironmentInfo,
   buildMachineSummary,
@@ -350,6 +349,7 @@ export async function runParallelChecks({
       }
     }
 
+    for (const warning of warnings) writeStderr(`Warning: ${warning}\n`);
     if (summaryJsonPath) {
       const finalSummary = buildMachineSummary({
         runner: "check-parallel",
@@ -372,7 +372,7 @@ export async function runParallelChecks({
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try {
     const parsed = parseCliArgs(process.argv.slice(2));
     process.exitCode = await runParallelChecks(parsed);
