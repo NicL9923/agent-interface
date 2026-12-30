@@ -3,7 +3,7 @@ import os
 import XCTest
 @testable import AgentInterface
 
-/// Shared lists, matching the web's tests/lists-ui.test.ts.
+/// Shared lists, matching the web's tests/household/lists-ui.test.ts.
 @MainActor final class HouseholdListsTests: XCTestCase {
   private let milk = #"{"id":"milk","text":"Milk","addedBy":{"person":"One"},"addedAt":"2026-11-07T18:00:00.000Z"}"#
   private var list: String { #"{"id":"g","name":"Groceries","items":["# + milk + "]}" }

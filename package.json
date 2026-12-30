@@ -15,7 +15,7 @@
     "smoke:bun": "node scripts/pinned-bun.ts exec run --no-env-file --no-install scripts/bun-smoke.ts",
     "test:bun": "node scripts/pinned-bun.ts exec --bun node_modules/vitest/vitest.mjs run -c vitest.bun.config.ts",
     "typecheck": "tsrs --noEmit",
-    "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools ios/tools",
+    "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools ios/tools && node scripts/check-size.ts",
     "lint:shell": "shellcheck -x .agents/tools/validate-ios.sh mac/tools/embed-policies.sh scripts/bun-launch.sh",
     "lint:workflows": "actionlint -config-file .github/actionlint.yaml .github/workflows/*.yml",
     "test": "vitest run",
@@ -29,7 +29,9 @@
     "prepare": "node scripts/install-hooks.mjs",
     "verify:ci": "node scripts/check-parallel.ts",
     "format": "oxfmt --write --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,mts,css,json,md,yml,yaml}\"",
-    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,mts,css,json,md,yml,yaml}\""
+    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,mts,css,json,md,yml,yaml}\"",
+    "trace": "tsx scripts/trace.ts",
+    "lint:size": "node scripts/check-size.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.10.0",

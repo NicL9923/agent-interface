@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Every fixed SVG path the avatars draw apart from the shape outlines, copied from
 /// src/components/Avatar.tsx. The raw value is the path string itself, so AvatarArtParityTests can
-/// compare the set with the paths tests/avatar-art-parity.test.ts finds there. The outlines come
+/// compare the set with the paths tests/avatars/avatar-art-parity.test.ts finds there. The outlines come
 /// from AvatarCatalog.swift.
 enum AvatarPathData: String, CaseIterable {
   case hatCrown = "M-20 -2 Q-21 -20 -10 -21 Q0 -16 10 -21 Q21 -20 20 -2Z"

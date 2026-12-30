@@ -236,7 +236,7 @@ sign-in.
   the assistant gets the same claim (`ConversationPage.retry` while `activity.state === "failed"`).
   For `uncertain` receipts, poll `GET /api/submissions/:id` (0, 2, 4, 8, 16 s, then every 30 s)
   and retry only with `reviewedUncertain: true` when `idempotency` is supported.
-- **Deterministic IDs (`src/shared/retry-id.ts`, test vectors in `tests/retry-id.test.ts`):**
+- **Deterministic IDs (`src/shared/retry-id.ts`, test vectors in `tests/messages/retry-id.test.ts`):**
   - Retry UUID v8: SHA-256 of NUL-joined `wildbots-retry`, `botId`, `retryOf`, and `runId` (empty
     if none), first 16 bytes with version 8 (`byte6 & 0x0f | 0x80`) and RFC 9562 variant
     (`byte8 & 0x3f | 0x80`).

@@ -3,7 +3,7 @@ import XCTest
 @testable import AgentInterface
 
 /// Math and Mermaid in replies, against what the web's parser and renderer do
-/// (src/components/markdown-parser.ts, MessageMarkdown.tsx and tests/markdown-parser.test.ts).
+/// (src/components/markdown-parser.ts, MessageMarkdown.tsx and tests/markdown/markdown-parser.test.ts).
 @MainActor final class MermaidMathTests: XCTestCase {
   private func parse(_ text: String) -> [MarkdownBlock] { Markdown.parse(text) }
   /// Fixed metrics, so layouts do not depend on the simulator's fonts.

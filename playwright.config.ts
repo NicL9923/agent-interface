@@ -1,6 +1,20 @@
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig, devices, type ReporterDescription } from "@playwright/test";
+
+export function buildPlaywrightReporters(
+  env: NodeJS.ProcessEnv = process.env,
+): ReporterDescription[] {
+  const reporters: ReporterDescription[] = [["list"]];
+  if (env.CI) {
+    reporters.push(["html", { open: "never" }]);
+  }
+  const jsonOutputFile = env.PLAYWRIGHT_JSON_OUTPUT_FILE?.trim();
+  if (jsonOutputFile) {
+    reporters.push(["json", { outputFile: jsonOutputFile }]);
+  }
+  return reporters;
+}
 
 // Run `pnpm run build` first: each worker starts its own e2e/server.ts serving dist/client.
 if (!existsSync("dist/client/index.html"))
@@ -15,7 +29,7 @@ export default defineConfig({
   // Cap default workers so parallel runs stay fast without saturating CPU or memory with too many Chromium instances.
   workers: process.env.CI ? 4 : Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))),
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
+  reporter: buildPlaywrightReporters(),
   use: { trace: "retain-on-failure" },
   // Full Chromium, not Playwright's headless shell: the shell crashes the page when a service worker calls the
   // badge API, which the worker does for every page it controls (see src/app/badge.ts), and it has no

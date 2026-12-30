@@ -36,7 +36,7 @@ comparison and rollback via `pnpm exec tsc --noEmit`. The repository uses the co
 not a compiler API. See the
 [tsrs compatibility record](https://github.com/oxc-project/tsrs/blob/main/docs/COMPATIBILITY.md).
 
-`tests/repo-pins.test.ts` fails if the lockfile loses an optional `tsrs` binary. Never omit optional
+`tests/tooling/repo-pins.test.ts` fails if the lockfile loses an optional `tsrs` binary. Never omit optional
 dependencies when updating it.
 
 ## Type-aware linting and formatting

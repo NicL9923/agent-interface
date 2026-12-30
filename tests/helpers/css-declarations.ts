@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Every stylesheet the web client ships, read as declarations that know their file, line, selector and the at-rules
-// around them. Enough structure for the cascade checks in tests/css-guards.test.ts.
+// around them. Enough structure for the cascade checks in tests/presentation/css-guards.test.ts.
 const sheets = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory()

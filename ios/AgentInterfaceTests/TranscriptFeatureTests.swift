@@ -468,7 +468,7 @@ import XCTest
   }
 
   func testRetryRequestIDsMatchTheSharedVectors() {
-    // docs/native-api.md and tests/retry-id.test.ts hold the same vectors.
+    // docs/native-api.md and tests/messages/retry-id.test.ts hold the same vectors.
     XCTAssertEqual(RetryTurn.requestId(botId: "ranch", retryOf: "msg-42", runId: "run-7"), "97260a13-beba-8fb5-9218-204b5e8a2010")
     XCTAssertEqual(RetryTurn.requestId(botId: "ranch", retryOf: "msg-42", runId: ""), "3bba2658-e84c-8ad5-a391-77d34308f4b8")
     XCTAssertEqual(RetryTurn.requestId(botId: "café", retryOf: "👋", runId: "run"), "f0431e86-8678-8bc4-92de-7d27336108fb")

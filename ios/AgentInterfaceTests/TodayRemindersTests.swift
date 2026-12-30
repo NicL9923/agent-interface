@@ -3,7 +3,7 @@ import os
 import XCTest
 @testable import AgentInterface
 
-/// Today's reminders, matching the web's tests/today-reminders-ui.test.ts.
+/// Today's reminders, matching the web's tests/household/today-reminders-ui.test.ts.
 @MainActor final class TodayRemindersTests: XCTestCase {
   private let me = ReminderPerson(id: "one", name: "One")
   private let other = ReminderPerson(id: "two", name: "Two")

@@ -28,7 +28,7 @@ enum Palette {
   static let muted = Color.adaptive(light: "#697268", dark: "#A6B4A7")
   static let messageMetadata = Color.adaptive(light: "#5F685E", dark: "#A6B4A7")
   /// Supporting text on any fill the app draws, in place of the system's `.secondary`, which reads at 3.0:1 to
-  /// 4.0:1 on them. PaletteContrastTests checks each fill, and tests/ios-button-style.test.ts keeps `.secondary` out.
+  /// 4.0:1 on them. PaletteContrastTests checks each fill, and tests/presentation/ios-button-style.test.ts keeps `.secondary` out.
   static let secondaryText = messageMetadata
   static let line = Color.adaptive(light: "#D9DED2", dark: "#3A483D")
   static func surface(_ scheme: ColorScheme) -> Color {

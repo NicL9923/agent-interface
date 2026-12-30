@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// The web's reply announcement cases (tests/app-ui.test.ts), against the native port.
+/// The web's reply announcement cases (tests/shell/app-ui.test.ts), against the native port.
 final class ReplyAnnouncementTests: XCTestCase {
   private let settled = [Message(id: "u1", role: "user", text: "Hello"), Message(id: "a1", role: "assistant", text: "Hi, I'm here.")]
   private func conversation(_ messages: [Message], _ state: ActivityState = .done) -> Conversation {
@@ -101,7 +101,7 @@ final class ReplyAnnouncementTests: XCTestCase {
     XCTAssertTrue(snippet.hasSuffix("…"))
   }
 
-  // MARK: A reply saved as several rows, ported from tests/reply-announcement.test.ts (#337).
+  // MARK: A reply saved as several rows, ported from tests/chat/reply-announcement.test.ts (#337).
   private func question(_ id: String = "q") -> Message { user(id, "Fix the fence?") }
   private func tool(_ id: String) -> Message { Message(id: id, role: "assistant", text: "", toolCall: ToolCall(id: id, name: "terminal", status: "completed")) }
   private func streaming(_ text: String) -> Message { reply("run-inflight", text) }

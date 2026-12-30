@@ -2,7 +2,7 @@ import XCTest
 
 @testable import AgentInterface
 
-/// Mirrors the held-prop cases in tests/avatar-motion.test.ts. Expected numbers come from the
+/// Mirrors the held-prop cases in tests/avatars/avatar-motion.test.ts. Expected numbers come from the
 /// web's `propMotion` and `avatarPose` in src/components/avatar-motion.ts.
 final class AvatarPropTests: XCTestCase {
   typealias M = AvatarMotion

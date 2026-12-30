@@ -41,7 +41,7 @@ bump.
   picker groups, seasonal colors).
 - `src/shared/types.ts`: server-accepted shape IDs by group.
 - `ios/AgentInterface/AvatarCatalog.swift`: iOS catalog, regenerated alongside the parity key
-  with `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatar-art-parity.test.ts`.
+  with `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatars/avatar-art-parity.test.ts`.
 
 ## The face anchor
 
@@ -71,8 +71,8 @@ draws the shape's outline path directly.
 4. Add the ID to `avatarShapeGroups` in `src/shared/types.ts` and resolve compiler errors.
 5. Preview every state, hat, and glasses in the avatar editor (`pnpm run dev:client`); override
    `radius` or `hat` in `manifest.json` if needed.
-6. Run `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatar-art-parity.test.ts` and commit the
-   generated iOS files. `tests/avatar-component.test.ts` checks eye placement and closed contours.
+6. Run `UPDATE_AVATAR_ART=1 pnpm exec vitest run tests/avatars/avatar-art-parity.test.ts` and commit the
+   generated iOS files. `tests/avatars/avatar-component.test.ts` checks eye placement and closed contours.
 
 ## Retired mascots
 

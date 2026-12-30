@@ -5,7 +5,7 @@ import XCTest
 @testable import AgentInterface
 
 /// Routine runs in the conversation: decoding, the loaded window, delivered runs and placement,
-/// matching the web's tests/routine-runs.test.ts.
+/// matching the web's tests/automation/routine-runs.test.ts.
 @MainActor final class RoutineRunsTests: XCTestCase {
   private func run(_ id: String, _ startedAt: String?, routine routineId: String = "brief", name: String = "Morning brief",
     finishedAt: String? = nil, status: RoutineRunStatus = .succeeded) -> RoutineRun {

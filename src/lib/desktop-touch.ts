@@ -233,7 +233,7 @@ export class TouchGestures {
 /**
  * noVNC 1.7 has no public pointer API. These two methods take canvas coordinates, apply its scale and
  * send nothing while it is view-only, as its own gesture handler relies on. They are checked when the
- * viewer attaches, and tests/desktop-touch.test.ts checks the pinned noVNC source still has them.
+ * viewer attaches, and tests/computer/desktop-touch.test.ts checks the pinned noVNC source still has them.
  */
 type Pointer = {
   _handleMouseButton(x: number, y: number, mask: number): void;

@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// The person's own sends, kept after their echo leaves, ported from the web's tests/sent-echo.test.ts
+/// The person's own sends, kept after their echo leaves, ported from the web's tests/chat/sent-echo.test.ts
 /// ("the person's own sends, kept after their echo leaves") and its row labels in src/app/Conversation.tsx.
 final class OwnSendsTests: XCTestCase {
   private let sender = Sender(id: "one", name: "One")

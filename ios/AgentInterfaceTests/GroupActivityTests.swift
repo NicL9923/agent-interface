@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// Group chat live work, room settings and routine posts. The web's tests/group-activity.test.ts checks the same rules.
+/// Group chat live work, room settings and routine posts. The web's tests/groups/group-activity.test.ts checks the same rules.
 @MainActor final class GroupActivityTests: XCTestCase {
   private let members = [
     GroupMember(member_id: "ranch", profile: "ranch", handle: "ranch", display_name: "Ranch hand"),

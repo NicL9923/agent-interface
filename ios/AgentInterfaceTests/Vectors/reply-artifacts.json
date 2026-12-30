@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/reply-artifacts.test.ts (src/shared/artifacts.ts) and ArtifactsTests.swift (Artifacts.list and Artifacts.replyFiles). Each case lists the panel's files with their source, given the loaded messages and the file-bearing messages before them (earlier), and the file IDs whose chips show under each reply: the turn's generated files that no reply row of the turn already shows.",
+  "comment": "Shared by tests/presentation/reply-cards.test.ts and tests/chat/transcript-window.test.ts (src/shared/artifacts.ts) and ArtifactsTests.swift (Artifacts.list and Artifacts.replyFiles). Each case lists the panel's files with their source, given the loaded messages and the file-bearing messages before them (earlier), and the file IDs whose chips show under each reply: the turn's generated files that no reply row of the turn already shows.",
   "cases": [
     {
       "name": "a tool's files show under the reply; files a reply shows itself are not chips",

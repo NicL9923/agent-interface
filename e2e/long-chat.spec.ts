@@ -102,21 +102,23 @@ test("find lands on a match in a skipped turn", async ({ page }) => {
 test("scrolling up through earlier pages moves the chat only as far as the reader did", async ({
   page,
 }) => {
-  // About 100 steps of six frames each. WebKit on a CI runner needs close to the default 30 seconds for them.
+  // Keep every wheel step and page boundary even on a slow compositor.
   test.slow();
   await page.goto("/?bot=ranch");
   const transcript = conversation(page);
   await expect(transcript.locator(".conversation-turn")).toHaveCount(PAGE);
   // Each step measures the first rendered message in the lower half, scrolls, and measures it again.
-  const step = () =>
-    transcript.evaluate(async (view) => {
-      const frames = (count: number) =>
-        new Promise<void>((done) => {
-          const next = () => (count-- ? requestAnimationFrame(next) : done());
-          next();
-        });
-      // From a task, as a reader's scroll is, so it is measured before the next layout.
-      await new Promise((done) => setTimeout(done, 0));
+  await transcript.dispatchEvent("wheel", { deltaY: -1 });
+  const { drifts, reachedStart } = await transcript.evaluate(async (view, total) => {
+    const drifts: number[] = [];
+    const frames = (count: number) =>
+      new Promise<void>((done) => {
+        const next = () => (count-- ? requestAnimationFrame(next) : done());
+        next();
+      });
+    // Keep adjacent measurements in the same task. A late page commit
+    // must land inside a measured interval, even on a slow compositor.
+    for (let count = 0; count < 200; count++) {
       const middle = view.getBoundingClientRect().top + view.clientHeight / 2;
       const reference = [...view.querySelectorAll<HTMLElement>("article[data-message-id]")].find(
         (article) =>
@@ -124,24 +126,27 @@ test("scrolling up through earlier pages moves the chat only as far as the reade
           article.getBoundingClientRect().bottom > middle,
       )!;
       const before = reference.getBoundingClientRect().top;
+      const loadedBefore = view.querySelectorAll(".conversation-turn").length;
       const distance = Math.min(500, view.scrollTop);
       view.scrollTop -= distance;
-      await frames(5);
-      return {
-        drift: reference.getBoundingClientRect().top - before - distance,
-        top: view.scrollTop,
-        loaded: view.querySelectorAll(".conversation-turn").length,
-      };
-    });
-  // A reader's wheel ends following, as scrolling up does.
-  await transcript.dispatchEvent("wheel", { deltaY: -1 });
-  const drifts: number[] = [];
-  for (let count = 0; count < 200; count++) {
-    const { drift, top, loaded } = await step();
-    drifts.push(Math.round(drift));
-    if (top === 0 && loaded === TURNS) break;
-  }
+      // Let the scroll event and the next layout run. Pagination may be forcing all
+      // turns visible for measurement, in which case wait for normal layout again.
+      await frames(2);
+      while (
+        view.hasAttribute("data-render-turns") ||
+        view.querySelector(".history-edge button:disabled")
+      )
+        await frames(1);
+      const loaded = view.querySelectorAll(".conversation-turn").length;
+      if (loaded !== loadedBefore) await frames(2);
+      await new Promise((done) => setTimeout(done, 0));
+      drifts.push(Math.round(reference.getBoundingClientRect().top - before - distance));
+      if (view.scrollTop === 0 && loaded === total) return { drifts, reachedStart: true };
+    }
+    return { drifts, reachedStart: false };
+  }, TURNS);
   await expect(transcript.locator(".conversation-turn")).toHaveCount(TURNS);
+  expect(reachedStart).toBe(true);
   expect(drifts.filter((drift) => Math.abs(drift) > 2)).toEqual([]);
 });
 

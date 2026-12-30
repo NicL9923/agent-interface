@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/inflight-delta.test.ts (src/shared/inflight.ts) and InflightDeltaTests.swift (Models.swift), so the web and iOS clients order structural versions and place ?inflight=3 turn events identically.",
+  "comment": "Shared by tests/chat/inflight-delta.test.ts (src/shared/inflight.ts) and InflightDeltaTests.swift (Models.swift), so the web and iOS clients order structural versions and place ?inflight=3 turn events identically.",
   "compareVersions": [
     {
       "name": "orders lower epoch before higher epoch regardless of generation",

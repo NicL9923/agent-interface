@@ -54,6 +54,18 @@
   },
   "overrides": [
     {
+      "files": ["tests/fixtures/harness/pi-mock-rpc.mjs"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "setTimeout",
+            "message": "Use a loopback gate or shortTimer for the Pi fixture."
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/**"],
       "rules": {
         "typescript/switch-exhaustiveness-check": "error",

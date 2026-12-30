@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/inflight-delta.test.ts (src/shared/inflight.ts) and InflightDeltaTests.swift (Inflight.extended in Models.swift), so the web and iOS clients grow a live reply identically. held: the reply the client holds, or null. delta: an inflight-delta event from a stream opened with ?inflight=2. result: the grown reply, or null when the client must reload and reconnect. Base lengths count UTF-16 code units. Strings are \\u-escaped so no editor can recompose them.",
+  "comment": "Shared by tests/chat/inflight-delta.test.ts (src/shared/inflight.ts) and InflightDeltaTests.swift (Inflight.extended in Models.swift), so the web and iOS clients grow a live reply identically. held: the reply the client holds, or null. delta: an inflight-delta event from a stream opened with ?inflight=2. result: the grown reply, or null when the client must reload and reconnect. Base lengths count UTF-16 code units. Strings are \\u-escaped so no editor can recompose them.",
   "cases": [
     {
       "name": "appends text and reasoning and keeps tool calls the notice leaves out",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake `pi` CLI for tests/harness-pi-driver.test.ts. It speaks the documented `pi --mode rpc`
+// Fake `pi` CLI for tests/drivers/harness-pi-driver.test.ts. It speaks the documented `pi --mode rpc`
 // protocol (Pi docs/rpc.md, v0.79) over real stdio: LF-delimited JSON, responses echo the
 // request `id`, events carry none, and extension dialogs block until an `extension_ui_response`.
 //
@@ -8,11 +8,18 @@
 //   PI_MOCK_SESSION_DIR   Directory for generated session files.
 //   PI_MOCK_VERSION_MODE  "hang" or "fail" to break `--version`.
 //   PI_MOCK_MODELS        "fail" to reject get_available_models.
+//   PI_MOCK_GATE_URL      Optional loopback HTTP URL for deterministic test gates (`?phase=...`).
 //
 // Prompt keywords pick a scripted turn: "tool", "ask", "confirm", "slow", "crash",
 // "abort-crash", "fail"; anything else streams thinking + text.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as schedule } from "node:timers";
+
+function shortTimer(callback, ms, ...args) {
+  if (ms > 200) throw new Error("Use a PI_MOCK_GATE_URL phase for longer waits");
+  return schedule(callback, ms, ...args);
+}
 
 const argv = process.argv.slice(2);
 const log = (entry) => {
@@ -107,6 +114,14 @@ function runRpc() {
 
   const waiters = new Map();
   const waitForUi = (id) => new Promise((resolve) => waiters.set(id, resolve));
+  const gateUrl = process.env.PI_MOCK_GATE_URL;
+  const waitForGate = (phase, signal) => {
+    if (!gateUrl) return undefined;
+    return fetch(`${gateUrl}?phase=${encodeURIComponent(phase)}`, { signal }).then(
+      () => false,
+      () => true,
+    );
+  };
   let abortTurn;
   let abortCrash = false;
   let streaming = false;
@@ -180,7 +195,7 @@ function runRpc() {
       await new Promise(() => undefined);
     } else if (message.includes("crash")) {
       delta("text_delta", "partial");
-      setTimeout(() => process.exit(1), 20);
+      shortTimer(() => process.exit(1), 20);
       return;
     } else if (message.includes("slow")) {
       delta("text_delta", "working");
@@ -194,11 +209,23 @@ function runRpc() {
       // An older Pi calls itself idle meanwhile.
       streaming = !OLD_PI;
       let timer;
+      const ac = new AbortController();
       const stopped = await new Promise((resolve) => {
-        if (OLD_PI) abortRetry = () => resolve(true);
-        else abortTurn = () => resolve(true);
-        // "patiently" is longer than the driver waits before it asks an older Pi whether it is idle.
-        timer = setTimeout(resolve, message.includes("patiently") ? 1_300 : 20, false);
+        const cancel = () => {
+          ac.abort();
+          resolve(true);
+        };
+        if (OLD_PI) abortRetry = cancel;
+        else abortTurn = cancel;
+        if (message.includes("patiently")) {
+          const gated = waitForGate("retry", ac.signal);
+          if (gated) {
+            void gated.then((aborted) => resolve(aborted));
+            return;
+          }
+        }
+        // Without a gate URL, wait longer than the test driver's 50ms settle probe.
+        timer = shortTimer(resolve, message.includes("patiently") ? 200 : 20, false);
       });
       clearTimeout(timer);
       if (stopped) {
@@ -225,7 +252,9 @@ function runRpc() {
       // An older Pi calls itself idle meanwhile.
       if (OLD_PI) {
         streaming = false;
-        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        const gated = waitForGate("overflow");
+        if (gated) await gated;
+        else await new Promise((resolve) => shortTimer(resolve, 200));
         streaming = true;
       }
       emit({ type: "agent_start" });
@@ -266,8 +295,11 @@ function runRpc() {
           willRetry: false,
         });
       // "compact-later" compacts once the turn is over, the others during it.
-      if (message.includes("compact-later")) setTimeout(end, 100);
-      else {
+      if (message.includes("compact-later")) {
+        const gated = waitForGate("compact-later");
+        if (gated) void gated.then(end);
+        else shortTimer(end, 100);
+      } else {
         emit({ type: "compaction_start", reason: "threshold" });
         end();
       }
@@ -275,7 +307,9 @@ function runRpc() {
       final = assistant("Tidied");
     } else if (message.includes("expiring")) {
       emit({ type: "extension_ui_request", id: "ui-timed-1", method: "input", title: "Name it", timeout: 20 });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const gated = waitForGate("expiring");
+      if (gated) await gated;
+      else await new Promise((resolve) => shortTimer(resolve, 200));
       delta("text_delta", "Carried on");
       final = assistant("Carried on");
     } else if (message.includes("ask") || message.includes("confirm")) {

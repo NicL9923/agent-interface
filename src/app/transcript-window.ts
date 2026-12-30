@@ -29,7 +29,7 @@ import { isHumanMessage } from "./transcript-logic";
  * The transcript's derived views (turns, reply file chips, draft revisions) read every loaded message,
  * but while a reply streams only its live row changes. Each view is read once over the settled messages,
  * those before the first live row, and that reading is continued over the live rows on each change.
- * Every continuation gives what one reading of the whole window gives; tests/transcript-window.test.ts
+ * Every continuation gives what one reading of the whole window gives; tests/chat/transcript-window.test.ts
  * holds them to it at every split.
  */
 

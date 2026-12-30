@@ -241,7 +241,7 @@ export function createApnsSender(
     }
     return cachedToken;
   };
-  const sendOnce = (
+  const sendOnce = async (
     targetUrl: string,
     headers: Record<string, string>,
     body: string,
@@ -278,12 +278,22 @@ export function createApnsSender(
       let statusCode = 0;
       let responseBody = "";
       const fail = (error: Error) => done(error);
-      const done = (error?: Error, result?: { statusCode: number; reason?: string }) => {
+      const done = (
+        error?: Error,
+        result?: { statusCode: number; reason?: string },
+        refused = false,
+      ) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
         waiters?.delete(fail);
-        if (error !== undefined) reject(error);
+        // Bun can report refusal to open a stream asynchronously. Only replay
+        // this explicit refusal, never a reset or error after a response.
+        if (allowRetry && !statusCode && refused) {
+          if (session === current) session = undefined;
+          if (!waiters?.size) resetSession(current);
+          resolve(sendOnce(targetUrl, headers, body, false));
+        } else if (error !== undefined) reject(error);
         else resolve(result!);
       };
       waiters.add(fail);
@@ -315,7 +325,11 @@ export function createApnsSender(
         if (responseBody.length < 8192) responseBody += chunk;
       });
       request.on("error", (error) => {
-        done(error);
+        done(
+          error,
+          undefined,
+          (error as NodeJS.ErrnoException).code === "ERR_HTTP2_GOAWAY_SESSION",
+        );
       });
       request.on("aborted", () => {
         done(new Error("APNs request aborted by remote host"));
@@ -333,6 +347,9 @@ export function createApnsSender(
         }
       });
       request.on("end", () => {
+        // An HTTP/2 reset may surface as EOF without any response headers.
+        if (!statusCode)
+          return done(new Error("APNs stream closed prematurely without a response"));
         let reason: string | undefined;
         try {
           reason = (JSON.parse(responseBody) as { reason?: string }).reason;

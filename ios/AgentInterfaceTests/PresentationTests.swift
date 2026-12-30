@@ -223,7 +223,7 @@ final class PresentationTests: XCTestCase {
   }
 }
 
-/// Mirrors tests/avatar-motion.test.ts so the native rig keeps the web's motion contract.
+/// Mirrors tests/avatars/avatar-motion.test.ts so the native rig keeps the web's motion contract.
 @MainActor final class AvatarMotionTests: XCTestCase {
   typealias M = AvatarMotion
   private func samples(_ from: Double, _ to: Double, _ step: Double = 0.02) -> [Double] {

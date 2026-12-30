@@ -43,7 +43,7 @@
 .bot-rail { background-image: var(--depth-grain); }
 /* The lit edge. A selector listed here has no other shadow, and one that does gets its own rule below with the edge
    first: the built app links component stylesheets such as avatar.css and message-markdown.css after this file, so
-   their box-shadow on these selectors would win in it and not on the dev server. tests/css-guards.test.ts checks both. */
+   their box-shadow on these selectors would win in it and not on the dev server. tests/presentation/css-guards.test.ts checks both. */
 .approval-card, .today-attention-list {
   box-shadow: inset 0 1px 0 var(--depth-edge);
 }

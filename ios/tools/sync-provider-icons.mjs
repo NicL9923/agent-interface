@@ -1,6 +1,6 @@
 // Writes the iOS provider marks from the web's path data, so the two cannot drift:
 //   node --import tsx ios/tools/sync-provider-icons.mjs
-// tests/provider-icon.test.ts fails when an image in the asset catalog differs from src/shared/provider-icon.ts.
+// tests/providers/provider-icon.test.ts fails when an image in the asset catalog differs from src/shared/provider-icon.ts.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { providerIconPaths } from "../../src/shared/provider-icon.ts";

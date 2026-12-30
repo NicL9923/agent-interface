@@ -3,8 +3,8 @@ import XCTest
 @testable import AgentInterface
 
 /// Checks `AvatarStyle`, `AvatarWisp`, and the vibe/boop helpers on `AvatarMotion` against the web's
-/// answer key in `Motion/avatar-wisp.json`, written by `tests/avatar-wisp-parity.test.ts`.
-/// After an intended web change, run `UPDATE_WISP=1 pnpm exec vitest run tests/avatar-wisp-parity.test.ts`,
+/// answer key in `Motion/avatar-wisp.json`, written by `tests/avatars/avatar-wisp-parity.test.ts`.
+/// After an intended web change, run `UPDATE_WISP=1 pnpm exec vitest run tests/avatars/avatar-wisp-parity.test.ts`,
 /// commit the samples, and match the Swift engines until this passes.
 @MainActor
 final class AvatarWispParityTests: XCTestCase {
