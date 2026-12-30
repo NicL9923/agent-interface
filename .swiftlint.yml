@@ -1,0 +1,62 @@
+# Focused correctness-only SwiftLint configuration.
+# Uses `only_rules` so formatting and style rules never creep in across SwiftLint upgrades.
+
+included:
+  - ios/AgentInterface
+  - ios/AgentInterfaceShare
+  - ios/AgentInterfaceWidgets
+  - ios/AgentInterfaceNotifications
+  - ios/AgentInterfaceWatch
+  - ios/AgentInterfaceWatchWidgets
+  - ios/Shared
+  - ios/AgentInterfaceTests
+  - ios/AgentInterfaceUITests
+  - mac/Sources
+  - mac/Tests
+
+excluded:
+  - "**/.build"
+  - "**/DerivedData"
+  - "**/Fixtures"
+
+only_rules:
+  - balanced_xctest_lifecycle
+  - blanket_disable_command
+  - block_based_kvo
+  - class_delegate_protocol
+  - compiler_protocol_init
+  - discarded_notification_center_observer
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicate_imports
+  - duplicated_key_in_dictionary_literal
+  - dynamic_inline
+  - empty_xctest_method
+  - fatal_error_message
+  - force_cast
+  - force_try
+  - force_unwrapping
+  - identical_operands
+  - implicitly_unwrapped_optional
+  - invalid_swiftlint_command
+  - no_fallthrough_only
+  - non_optional_string_data_conversion
+  - notification_center_detachment
+  - ns_number_init_as_function_reference
+  - orphaned_doc_comment
+  - overridden_super_call
+  - prohibited_super_call
+  - redundant_discardable_let
+  - return_value_from_void_function
+  - self_in_property_initialization
+  - strong_iboutlet
+  - superfluous_disable_command
+  - unhandled_throwing_task
+  - unneeded_break_in_switch
+  - unneeded_override
+  - unowned_variable_capture
+  - unused_optional_binding
+  - valid_ibinspectable
+  - void_function_in_ternary
+  - weak_delegate
+  - xctfail_message

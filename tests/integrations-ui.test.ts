@@ -40,13 +40,13 @@ beforeEach(() => {
   catalog = { profile: "bot", canManage: true, connections: [connection()] };
   vi.mocked(api).mockImplementation(async (path) =>
     path.includes("flows")
-      ? ({
+      ? {
           kind: "redirect",
           status: "pending",
           flowId: "oauth",
           message: "Approve access.",
-        } as never)
-      : (catalog as never),
+        }
+      : catalog,
   );
   vi.mocked(write).mockResolvedValue({
     kind: "connected",
@@ -92,13 +92,13 @@ describe("integration connections", () => {
     expect(button("Reconnect").disabled).toBe(true);
     vi.mocked(api).mockImplementation(async (path) =>
       path.includes("flows")
-        ? ({
+        ? {
             kind: "connected",
             status: "approved",
             flowId: "oauth",
             message: "Account approved.",
-          } as never)
-        : (catalog as never),
+          }
+        : catalog,
     );
     await advance(2500);
     expect(container.textContent).toContain("Account approved.");
@@ -232,9 +232,9 @@ describe("integration connections", () => {
       path.includes("flows")
         ? held === undefined &&
           vi.mocked(api).mock.calls.filter(([called]) => called.includes("flows")).length > 1
-          ? (new Promise((done) => {
+          ? new Promise((done) => {
               held = done;
-            }) as never)
+            })
           : Promise.resolve(asking as never)
         : Promise.resolve(catalog as never),
     );
@@ -259,7 +259,7 @@ describe("integration connections", () => {
   it("clears a failed sign-in check once a later check succeeds", async () => {
     sessionStorage.setItem("integration-flow:bot", "oauth");
     vi.mocked(api).mockImplementation(async (path) => {
-      if (!path.includes("flows")) return catalog as never;
+      if (!path.includes("flows")) return catalog;
       if (vi.mocked(api).mock.calls.filter(([called]) => called.includes("flows")).length === 1)
         throw new Error("The server is restarting.");
       return {
@@ -267,7 +267,7 @@ describe("integration connections", () => {
         status: "pending",
         flowId: "oauth",
         message: "Approve access.",
-      } as never;
+      };
     });
     await render();
     expect(container.textContent).toContain("The server is restarting.");
@@ -289,14 +289,14 @@ it("names a new device-code flow and copies only its displayed code with honest 
   });
   vi.mocked(api).mockImplementation(async (path) =>
     path.includes("flows")
-      ? ({
+      ? {
           kind: "device_code",
           status: "pending",
           flowId: "oauth",
           userCode: "RANCH-42",
           message: "Approve access.",
-        } as never)
-      : (catalog as never),
+        }
+      : catalog,
   );
   await render();
   await click("Reconnect");

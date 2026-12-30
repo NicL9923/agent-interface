@@ -34,9 +34,13 @@ export type FetchEvent =
   | { type: "complete_dropped_boot" }
   | { type: "complete_superseded" }
   | { type: "complete_prepend_missed" }
-  | { type: "complete_prepend_ok"; firstMessageId?: string }
+  | { type: "complete_prepend_ok"; firstMessageId?: string | undefined }
   | { type: "complete_cached_slid" }
-  | { type: "complete_full_ok"; firstMessageId?: string; needsReload?: boolean }
+  | {
+      type: "complete_full_ok";
+      firstMessageId?: string | undefined;
+      needsReload?: boolean | undefined;
+    }
   | { type: "complete_failed" }
   | { type: "complete_gone" };
 
@@ -44,8 +48,8 @@ export function initialFetchState({
   opening,
   cachedStart,
 }: {
-  opening?: string;
-  cachedStart?: string;
+  opening?: string | undefined;
+  cachedStart?: string | undefined;
 }): FetchState {
   const navigation = opening ? 1 : 0;
   return {

@@ -186,10 +186,14 @@ const observedQuotaResets = new Map<
 
 export function recordAntigravityQuotaHit(
   profileDir: string,
-  info: { resetAt?: string; message: string },
+  info: { resetAt?: string | undefined; message: string },
   now = Date.now(),
 ): void {
-  observedQuotaResets.set(profileDir, { ...info, observedAt: now });
+  observedQuotaResets.set(profileDir, {
+    ...(info.resetAt !== undefined ? { resetAt: info.resetAt } : {}),
+    message: info.message,
+    observedAt: now,
+  });
 }
 
 export function getAntigravityQuotaHit(
@@ -230,7 +234,7 @@ export function parseAntigravityResetAt(
   if (!delay) return undefined;
   let delayMs = 0;
   for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) {
-    delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!] ?? 0);
+    delayMs += Number(amount) * (unit !== undefined ? (GO_DURATION_UNIT_MS[unit] ?? 0) : 0);
   }
   return delayMs > 0 ? new Date(nowMs + delayMs).toISOString() : undefined;
 }
@@ -407,8 +411,8 @@ export function evaluateAntigravityTurnOutcome(
     };
   }
 
-  const [, httpStatus, message, status] = apiError;
-  if (isInvalidMedia(text, httpStatus!, message!, status!)) {
+  const [, httpStatus = "", message = "", status = ""] = apiError;
+  if (isInvalidMedia(text, httpStatus, message, status)) {
     return brokenConversation(
       "INVALID_MEDIA",
       "contains empty or corrupted media and can no longer be sent to the model",
@@ -417,8 +421,8 @@ export function evaluateAntigravityTurnOutcome(
   const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
-    message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,
-    code: status,
+    message: `${message.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,
+    ...(status ? { code: status } : {}),
     ...(resetAt ? { resetAt } : {}),
     brokenSession: false,
   };
@@ -434,8 +438,8 @@ export async function resolveSafeManagedPath(
   kind: "directory" | "file",
 ): Promise<{ path: string; dev: number; ino: number } | undefined> {
   let current = root;
-  for (let i = 0; i < segments.length; i += 1) {
-    current = join(current, segments[i]!);
+  for (const [i, segment] of segments.entries()) {
+    current = join(current, segment);
     const info = await lstat(current).catch(() => undefined);
     if (!info || info.isSymbolicLink()) return undefined;
     const expectedDir = i < segments.length - 1 || kind === "directory";

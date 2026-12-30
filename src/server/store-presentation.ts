@@ -5,14 +5,17 @@ import { visible } from "./bot-access.js";
 import type { StoreDatabase } from "./store-database.js";
 
 type PresentationRow = { ownerId: string | null; shared: number | null; avatar: string | null };
-function readPresentation(row: PresentationRow | undefined) {
-  return row?.shared != null
-    ? {
-        ownerId: row.ownerId ?? undefined,
-        shared: !!row.shared,
-        avatar: row.avatar ? currentAvatar(JSON.parse(row.avatar) as Avatar) : undefined,
-      }
-    : {};
+function readPresentation(row: PresentationRow | undefined): {
+  ownerId?: string;
+  shared?: boolean;
+  avatar?: Avatar;
+} {
+  if (row?.shared == null) return {};
+  return {
+    ...(row.ownerId !== null ? { ownerId: row.ownerId } : {}),
+    shared: !!row.shared,
+    ...(row.avatar ? { avatar: currentAvatar(JSON.parse(row.avatar) as Avatar) } : {}),
+  };
 }
 export type RosterPresentation = ReturnType<typeof readPresentation> & {
   voice?: TalkVoice;
@@ -31,7 +34,7 @@ function receivedAt(
   if (Number.isNaN(at))
     return periods.every((period) => period.ownerId === null || period.ownerId === userId);
   const period = periods.findLast((period) => period.startedAt <= at) ?? periods[0];
-  return period.ownerId === null || period.ownerId === userId;
+  return !period || period.ownerId === null || period.ownerId === userId;
 }
 
 /**
@@ -247,7 +250,10 @@ export class PresentationRepository {
       const current = this.presentation(botId);
       this.writePresentation(
         botId,
-        { shared: previous.shared !== false, ownerId: previous.ownerId },
+        {
+          shared: previous.shared !== false,
+          ...(previous.ownerId !== undefined ? { ownerId: previous.ownerId } : {}),
+        },
         current.avatar ? JSON.stringify(current.avatar) : null,
       );
       return true;

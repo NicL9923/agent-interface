@@ -10,5 +10,6 @@ export function toolTitle(name: string) {
   const own = name.trim().replace(SERVER, "");
   // A dot joins words in "calendar.create_event", and belongs to one in "Read notes.txt".
   const words = own.replace(/\s/.test(own) ? /_+/g : /[_.]+/g, " ").trim();
-  return words ? words[0]!.toUpperCase() + words.slice(1) : name;
+  const first = words[0];
+  return first ? first.toUpperCase() + words.slice(1) : name;
 }

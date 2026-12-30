@@ -20,7 +20,7 @@ export function trackPageLifetime(bridgeKeys: string[]): () => void {
     if (addDescriptor) Object.defineProperty(window, "addEventListener", addDescriptor);
     else Reflect.deleteProperty(window, "addEventListener");
     bridgeKeys.forEach((name, index) => {
-      if (bridges[index]) Object.defineProperty(window, name, bridges[index]!);
+      if (bridges[index]) Object.defineProperty(window, name, bridges[index]);
       else Reflect.deleteProperty(window, name);
     });
     if (socket) Object.defineProperty(globalThis, "WebSocket", socket);

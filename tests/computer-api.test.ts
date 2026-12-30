@@ -453,10 +453,10 @@ it("audits terminal use without the ticket and alerts every administrator once p
   await attach();
   expect(alerts().map((row) => row.user_id)).toEqual(["one", "two"]);
   const confirmedAt = s.store.accounts.sessionConfirmedAt(sessionHash(s.one));
-  expect(alerts()[0].event_id).toBe(
+  expect(alerts()[0]!.event_id).toBe(
     `terminal-open:${sessionHash(s.one).slice(0, 16)}:${confirmedAt}`,
   );
-  expect(JSON.parse(alerts()[1].payload)).toEqual(
+  expect(JSON.parse(alerts()[1]!.payload)).toEqual(
     expect.objectContaining({
       title: "System terminal opened",
       kind: "security",
@@ -699,7 +699,7 @@ it("audits and alerts administrators when the iOS page attaches, once per confir
     [`terminal-open:${native.hash.slice(0, 16)}:${confirmedAt}`, "one"],
     [`terminal-open:${native.hash.slice(0, 16)}:${confirmedAt}`, "two"],
   ]);
-  expect(JSON.parse(alerts()[1].payload)).toEqual(
+  expect(JSON.parse(alerts()[1]!.payload)).toEqual(
     expect.objectContaining({
       title: "System terminal opened",
       body: "one opened the system terminal.",
@@ -912,7 +912,7 @@ it("lets a dropped terminal page come back to its shell for only the output it m
   expect(terminals.children).toHaveLength(2);
 
   // A place the attachment does not hold starts a fresh attachment, whose redraw the page shows instead.
-  const firstChild = terminals.children[0];
+  const firstChild = terminals.children[0]!;
   const exited = once(firstChild, "exit");
   again.ws.close();
   await once(again.ws, "close");
@@ -943,12 +943,12 @@ it("detaches at once a terminal page that cannot resume, or that broke the input
   const legacy = await open("");
   legacy.ws.send(JSON.stringify({ type: "input", data: "hi" }));
   await vi.waitFor(() => expect(legacy.messages).toEqual([{ type: "output", data: "hi" }]));
-  const legacyExit = once(terminals.children[0], "exit");
+  const legacyExit = once(terminals.children[0]!, "exit");
   legacy.ws.close();
   await legacyExit;
 
   const rude = await open("&stream=new");
-  const rudeExit = once(terminals.children[1], "exit");
+  const rudeExit = once(terminals.children[1]!, "exit");
   const closed = once(rude.ws, "close");
   rude.ws.send(JSON.stringify({ type: "launch" }));
   expect((await closed)[0]).toBe(1008);

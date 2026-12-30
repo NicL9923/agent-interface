@@ -95,9 +95,10 @@ export class GroupLatestCache {
       reading = this.read(room.room_id, Math.max(0, seq - LATEST_LOOKBACK))
         .then(
           (page) => {
+            const event = Array.isArray(page.events) ? newestMessage(page.events) : undefined;
             this.seen.set(room.room_id, {
               seq,
-              event: Array.isArray(page.events) ? newestMessage(page.events) : undefined,
+              ...(event !== undefined ? { event } : {}),
             });
           },
           () => {},

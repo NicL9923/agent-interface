@@ -168,10 +168,11 @@ export async function installComputerRoutes(
   const terminalAdmin = (user: User) => isTerminalAdmin(config, user);
   // The desktop is for every household member; the shell is for terminal administrators, in a
   // browser or in the iOS app.
-  function shellDenial(req: FastifyRequest) {
+  function shellDenial(req: FastifyRequest): string | undefined {
     if (!admins().length) return "The system terminal is turned off for this household.";
     if (!terminalAdmin(signedIn(req)))
       return "The system terminal is limited to household administrators.";
+    return undefined;
   }
   // When the person behind this session last proved who they are: the web's confirmation for a
   // browser, the iOS app's own for a native session.
@@ -271,7 +272,7 @@ export async function installComputerRoutes(
       terminal: {
         available,
         target: terminals.target,
-        reason,
+        ...(reason !== undefined ? { reason } : {}),
         ...(available && !confirmed(req) ? { confirmationRequired: true } : {}),
       },
     };
@@ -282,7 +283,12 @@ export async function installComputerRoutes(
       throw httpError(429, "Too many computer attachment requests. Try again shortly.");
     const token = randomBytes(32).toString("base64url"),
       expires = Date.now() + 30_000;
-    tickets.set(hash(token), { session: source(req), type, native, expires });
+    tickets.set(hash(token), {
+      session: source(req),
+      type,
+      ...(native !== undefined ? { native } : {}),
+      expires,
+    });
     return {
       path: `/api/computer/${type}/ws?ticket=${token}`,
       expiresAt: new Date(expires).toISOString(),
@@ -305,7 +311,7 @@ export async function installComputerRoutes(
       const native = (await runtime.computerRequest!({
         action: "observe",
         ...actor(req),
-        ...input,
+        ...(input.viewerId !== undefined ? { viewerId: input.viewerId } : {}),
       })) as ComputerAttachment;
       if (native.path !== "/api/display/ws" || !viewer.safeParse(native.viewerId).success)
         throw httpError(502, "The desktop service returned an invalid attachment");
@@ -329,7 +335,12 @@ export async function installComputerRoutes(
       requireDesktop();
       if (!hasViewer(signedIn(req).id, input.viewerId))
         throw httpError(403, "Open the desktop before changing its control.");
-      await runtime.computerRequest!({ ...input, ...actor(req) });
+      await runtime.computerRequest!({
+        action: input.action,
+        viewerId: input.viewerId,
+        ...(input.override !== undefined ? { override: input.override } : {}),
+        ...actor(req),
+      });
       return status(req);
     },
   );

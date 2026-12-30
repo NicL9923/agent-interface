@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PushSubscription } from "web-push";
 import { digestCopy, notificationCopy } from "../shared/event-copy.js";
 import { markdownPlain } from "../shared/plain-text.js";
 import type { RuntimeEvent } from "../shared/types.js";
@@ -13,11 +14,25 @@ import type { TranscriptRepository } from "./store-transcripts.js";
 import { withheld } from "./turn-privacy.js";
 import type { StoreDatabase } from "./store-database.js";
 
+type StoredNotificationPayload = {
+  title: string;
+  body: string;
+  kind?: string;
+  botId?: string;
+  url?: string;
+  tag?: string;
+  queuedAt?: number;
+  [key: string]: unknown;
+};
+const parsePayload = (raw: string) => JSON.parse(raw) as StoredNotificationPayload;
+
 /** Whether a stored subscription carries exactly these keys, which only the browser that made it holds. */
 function sameKeys(stored: string, keys: { p256dh: string; auth: string }) {
   let held: { keys?: { p256dh?: unknown; auth?: unknown } };
   try {
-    held = JSON.parse(stored);
+    const parsed: unknown = JSON.parse(stored);
+    if (!parsed || typeof parsed !== "object") return false;
+    held = parsed;
   } catch {
     return false;
   }
@@ -127,8 +142,9 @@ export class NotificationRepository {
           | { name: string }
           | undefined
       )?.name;
+    const { body: rawBody, ...restEvent } = event;
     const whole = notificationCopy(
-      { ...event, body: event.body && markdownPlain(event.body) },
+      { ...restEvent, ...(rawBody ? { body: markdownPlain(rawBody) } : {}) },
       botName,
     );
     const origin = event.runId
@@ -137,9 +153,7 @@ export class NotificationRepository {
     const ownerOf = (id: string) => this.areas.presentation.privateOwner(id);
     for (const userId of waiting) {
       // A reply to another member's private hand-off is announced without its words.
-      const copy = withheld(origin, ownerOf, userId)
-        ? notificationCopy({ ...event, body: undefined }, botName)
-        : whole;
+      const copy = withheld(origin, ownerOf, userId) ? notificationCopy(restEvent, botName) : whole;
       this.queueNotification(event.id, userId, {
         title: copy.title,
         body: copy.body,
@@ -413,12 +427,12 @@ export class NotificationRepository {
       .get(userId, endpoint);
   }
   /** A browser whose sign-in expired still gets these: only signing out, there or from elsewhere, ends them. */
-  subscriptions(userId: string) {
+  subscriptions(userId: string): PushSubscription[] {
     return (
       this.db.prepare("SELECT value FROM subscriptions WHERE user_id=?").all(userId) as {
         value: string;
       }[]
-    ).map((r) => JSON.parse(r.value));
+    ).map((r) => JSON.parse(r.value) as PushSubscription);
   }
   outbox() {
     return this.db
@@ -496,7 +510,7 @@ export class NotificationRepository {
         continue;
       }
       const prefs = this.areas.personal.preferences(item.user_id).notifications;
-      const payload = JSON.parse(item.payload);
+      const payload = parsePayload(item.payload);
       const created = this.db
         .prepare(
           "SELECT created_at FROM notification_events WHERE id=(SELECT event_id FROM outbox WHERE id=?)",
@@ -517,17 +531,20 @@ export class NotificationRepository {
         continue;
       }
       if (now < (payload.queuedAt ?? created?.created_at ?? 0) + minutes * 60000) continue;
-      const items = ready.filter(
-        (row) =>
-          row.user_id === item.user_id &&
-          !seen.has(row.id) &&
-          !batchedIds.has(row.id) &&
-          !attemptedIds.has(row.id) &&
-          ["completed", "activity", "interrupted"].includes(JSON.parse(row.payload).kind),
-      );
+      const items = ready.filter((row) => {
+        if (
+          row.user_id !== item.user_id ||
+          seen.has(row.id) ||
+          batchedIds.has(row.id) ||
+          attemptedIds.has(row.id)
+        )
+          return false;
+        const kind = parsePayload(row.payload).kind;
+        return kind === "completed" || kind === "activity" || kind === "interrupted";
+      });
       const batchId = randomUUID();
       const digest = JSON.stringify({
-        ...digestCopy(items.map((row) => JSON.parse(row.payload))),
+        ...digestCopy(items.map((row) => parsePayload(row.payload))),
         url: "/?view=today",
         tag: batchId,
       });

@@ -11,9 +11,9 @@ import { useReceiptCheck } from "./use-receipt-check";
 type Attempt = {
   state: "sending" | "checking" | "settled";
   /** The request followed: this turn's own ID, or the one that claimed the turn first. */
-  requestId?: string;
+  requestId?: string | undefined;
   /** The receipt that settled it. */
-  receipt?: SubmissionReceipt;
+  receipt?: SubmissionReceipt | undefined;
 };
 const refused = "WildBots didn't take the retry.";
 

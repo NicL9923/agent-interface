@@ -19,7 +19,7 @@ describe("attachment rules", () => {
       ["notes.md", "text/markdown"],
       ["rows.csv", "text/csv"],
       ["notes.md", ""],
-    ]) {
+    ] as const) {
       const prepared = prepareUpload(file(name, type));
       expect("file" in prepared && [prepared.file.name, prepared.file.type]).toEqual([
         name,

@@ -6,30 +6,30 @@ export type SavedConversation = ConversationPage;
 export type Draft = {
   text: string;
   attachments: FileRef[];
-  botId?: string;
-  userId?: string;
+  botId?: string | undefined;
+  userId?: string | undefined;
   /** Unsaved edits, or a cleared copy whose clear the server has not confirmed. */
-  dirty?: boolean;
+  dirty?: boolean | undefined;
   /** A competing server edit. Keep both copies in this draft's scoped cache until resolved. */
-  otherDraft?: SavedDraft;
+  otherDraft?: SavedDraft | undefined;
   /** A fresh note started before the first server read succeeded. */
-  awaitingRemote?: boolean;
+  awaitingRemote?: boolean | undefined;
   /** The server revision this copy was loaded from or last saved as. Missing means 0. */
-  baseRevision?: number;
+  baseRevision?: number | undefined;
   /** Fingerprint of the content at `baseRevision`, to tell whether this copy changed since. */
-  baseHash?: string;
+  baseHash?: string | undefined;
   /** Increases with every local edit; a save records the one it carries. */
-  seq?: number;
+  seq?: number | undefined;
   /** Fingerprint of the text this device sent from this copy, until the server shows the send. */
-  sentHash?: string;
+  sentHash?: string | undefined;
   /** The revision that send was written on; a `sentRevision` past it shows the send completed. */
-  sentBase?: number;
+  sentBase?: number | undefined;
   /**
    * The edit sequence of the copy this device last sent. A copy whose `seq` still matches, while
    * `sentHash` marks the send as open, is that copy. Anything typed since, or the server's copy
    * adopted since, is new work even in the same words. Kept after the send completes.
    */
-  sentSeq?: number;
+  sentSeq?: number | undefined;
 };
 export type AttachState = "waiting_draft" | "attaching" | "attach_failed";
 
@@ -38,7 +38,7 @@ export type UploadPhase =
   | { kind: "preparing" }
   | { kind: "uploading"; progress: number }
   | { kind: "processing" }
-  | { kind: "uploaded"; fileRef: FileRef; attachState: AttachState; error?: string }
+  | { kind: "uploaded"; fileRef: FileRef; attachState: AttachState; error?: string | undefined }
   | { kind: "failed"; error: string }
   | { kind: "done" };
 
@@ -48,19 +48,19 @@ export type LocalUpload = {
   botId: string;
   userId: string;
   file: File;
-  preview?: string;
+  preview?: string | undefined;
   /** The image's size once shrunk for upload, so the sent message can reserve its space before it loads. */
-  dimensions?: { width: number; height: number };
+  dimensions?: { width: number; height: number } | undefined;
   /** True once the file has been through `optimizeImage`, so a retry uploads it as it is instead of shrinking it again. */
-  prepared?: boolean;
+  prepared?: boolean | undefined;
   progress: number;
   status: "queued" | "preparing" | "uploading" | "processing" | "uploaded" | "failed";
   /** Explicit upload and attach lifecycle state. */
-  phase?: UploadPhase;
+  phase?: UploadPhase | undefined;
   /** Uploaded server file reference preserved across attach retries so the file is never uploaded twice. */
-  fileRef?: FileRef;
-  attachState?: AttachState;
-  error?: string;
+  fileRef?: FileRef | undefined;
+  attachState?: AttachState | undefined;
+  error?: string | undefined;
 };
 export type Pending = {
   requestId: string;
@@ -183,15 +183,6 @@ export function hasUnsyncedMemoryDraft(user: string): boolean {
     if (key.startsWith(prefix) && isDirtyDraft(entry.draft)) return true;
   }
   return false;
-}
-
-export function memoryDraftKeys(user: string): string[] {
-  const prefix = draftKey(user, "");
-  const keys: string[] = [];
-  for (const [key, entry] of memoryDrafts) {
-    if (key.startsWith(prefix) && isDirtyDraft(entry.draft)) keys.push(key);
-  }
-  return keys;
 }
 
 export function clearMemoryDrafts(user?: string) {

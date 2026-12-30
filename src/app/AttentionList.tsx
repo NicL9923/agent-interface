@@ -51,7 +51,7 @@ export function AttentionList({
             ownerId={userId}
             title={request.title}
             detail={request.detail}
-            assistantName={assistantName}
+            {...(assistantName !== undefined ? { assistantName } : {})}
           />
         ) : request.kind === "computer" && request.computer ? (
           <ComputerHandoffCard
@@ -59,7 +59,7 @@ export function AttentionList({
             handoff={request.computer}
             requestId={request.id}
             botId={botId}
-            assistantName={assistantName}
+            {...(assistantName !== undefined ? { assistantName } : {})}
             disconnected={disconnected}
           />
         ) : (
@@ -69,7 +69,7 @@ export function AttentionList({
             disconnected={disconnected}
             botId={botId}
             report={report}
-            onDone={onDone}
+            {...(onDone !== undefined ? { onDone } : {})}
           />
         ),
       )}

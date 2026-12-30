@@ -16,7 +16,7 @@ import type { Store } from "./store.js";
 import { assistantNotFoundError, redactAgents, Roster, visibleBots } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
-import { id } from "./schemas.js";
+import { id, stripUndefined } from "./schemas.js";
 import { compareSearchOrder, searchTime, wholeQueryRank } from "./transcript-search.js";
 import { errorRedactor, hiddenRoomError, mentionsRoom, redactRooms } from "./collaboration.js";
 import { shownRoutines } from "./routine-routes.js";
@@ -27,7 +27,7 @@ const position = z.object({
   upTo: z.number().int().nonnegative().optional(),
   window: z.number().int().nonnegative().optional(),
   routineUpTo: z.number().int().nonnegative().optional(),
-  time: z.union([z.literal(""), z.string().datetime()]),
+  time: z.union([z.literal(""), z.iso.datetime()]),
   bot: id,
   seq: z.number().int().nonnegative(),
   key: z.string().max(2048),
@@ -49,7 +49,7 @@ const cursorSchema = z
 function searchPosition(hit: SearchHit, rank: number, upTo: number | undefined): Position {
   return {
     rank: hit.order?.rank ?? rank,
-    window: hit.order?.window,
+    ...(hit.order?.window !== undefined ? { window: hit.order.window } : {}),
     ...(upTo === undefined ? {} : { upTo }),
     time: searchTime(hit.updatedAt),
     bot: hit.botId,
@@ -60,7 +60,18 @@ function searchPosition(hit: SearchHit, rank: number, upTo: number | undefined):
 const descending = (a: string, b: string) => (a === b ? 0 : a > b ? -1 : 1);
 function compare(a: Position, b: Position) {
   return (
-    compareSearchOrder(a, b) ||
+    compareSearchOrder(
+      {
+        rank: a.rank,
+        ...(a.upTo !== undefined ? { upTo: a.upTo } : {}),
+        ...(a.window !== undefined ? { window: a.window } : {}),
+      },
+      {
+        rank: b.rank,
+        ...(b.upTo !== undefined ? { upTo: b.upTo } : {}),
+        ...(b.window !== undefined ? { window: b.window } : {}),
+      },
+    ) ||
     descending(a.time, b.time) ||
     descending(a.bot, b.bot) ||
     b.seq - a.seq ||
@@ -133,8 +144,8 @@ export async function installDiscoveryRoutes(
         // descending order and none for bots we have already passed.
         const before = cursor && {
           rank: cursor.rank,
-          upTo: cursor.upTo,
-          window: cursor.window,
+          ...(cursor.upTo !== undefined ? { upTo: cursor.upTo } : {}),
+          ...(cursor.window !== undefined ? { window: cursor.window } : {}),
           time: cursor.time,
           seq:
             bot.id === cursor.bot ? cursor.seq : bot.id < cursor.bot ? Number.MAX_SAFE_INTEGER : 0,
@@ -156,7 +167,12 @@ export async function installDiscoveryRoutes(
     const native = (async () => {
       if (bots.length > 1 && runtime.searchTranscripts) {
         try {
-          const hits = await runtime.searchTranscripts([...names.keys()], q, cursor, readable);
+          const hits = await runtime.searchTranscripts(
+            [...names.keys()],
+            q,
+            cursor ? stripUndefined(cursor) : undefined,
+            readable,
+          );
           return hits.filter((hit) => names.has(hit.botId));
         } catch {
           // Retry individually so one unavailable assistant cannot hide the rest.
@@ -170,7 +186,16 @@ export async function installDiscoveryRoutes(
       const needle = q.replace(/\s+/g, " ").toLowerCase();
       const matchesRoutine = (name: string, title: string, preview?: string) =>
         `${name} ${title} ${preview || ""}`.replace(/\s+/g, " ").toLowerCase().includes(needle);
-      const relative = cursor ? compareSearchOrder({ rank: unranked }, cursor) : 1;
+      const relative = cursor
+        ? compareSearchOrder(
+            { rank: unranked },
+            {
+              rank: cursor.rank,
+              ...(cursor.upTo !== undefined ? { upTo: cursor.upTo } : {}),
+              ...(cursor.window !== undefined ? { window: cursor.window } : {}),
+            },
+          )
+        : 1;
       if (relative < 0 || (relative === 0 && !cursor?.time)) return [];
       if (runtime.searchRoutineRuns) {
         try {
@@ -182,7 +207,7 @@ export async function installDiscoveryRoutes(
           for (;;) {
             const runs = await runtime.searchRoutineRuns([...names.keys()], q, {
               ...scope,
-              before,
+              ...(before ? { before: stripUndefined(before) } : {}),
             });
             if (!roomRedact && runs.some((run) => mentionsRoom(run.error)))
               roomRedact = await errorRedactor(runtime, store, roster, userId, true);
@@ -194,6 +219,7 @@ export async function installDiscoveryRoutes(
                 mentionsRoom(run.error) &&
                 redactRooms(run.error, roomRedact.rooms) !== run.error;
               const preview = hiddenRoom ? hiddenRoomError : run.preview;
+              const updatedAt = run.finishedAt ?? run.startedAt;
               last = {
                 botId: run.botId,
                 botName: names.get(run.botId)!,
@@ -202,7 +228,7 @@ export async function installDiscoveryRoutes(
                 snippet: preview || run.routineName,
                 routineId: run.routineId,
                 resultId: run.id,
-                updatedAt: run.finishedAt ?? run.startedAt,
+                ...(updatedAt !== undefined ? { updatedAt } : {}),
               };
               if (names.has(run.botId) && matchesRoutine(run.routineName, run.title, preview)) {
                 hits.push(last);
@@ -246,6 +272,7 @@ export async function installDiscoveryRoutes(
               result.preview && store.secrets.redactForBot(routine.botId, result.preview);
             if (preview !== result.preview && !matchesRoutine(routine.name, result.title, preview))
               return [];
+            const updatedAt = result.finishedAt ?? result.startedAt;
             return [
               {
                 botId: routine.botId,
@@ -255,7 +282,7 @@ export async function installDiscoveryRoutes(
                 snippet: preview || routine.name,
                 routineId: routine.id,
                 resultId: result.id,
-                updatedAt: result.finishedAt ?? result.startedAt,
+                ...(updatedAt !== undefined ? { updatedAt } : {}),
               },
             ];
           });
@@ -333,9 +360,9 @@ export async function installDiscoveryRoutes(
         .map((message) => {
           const senderId = (message as typeof message & { app_sender_id?: string }).app_sender_id;
           const user = senderId && store.accounts.getUser(senderId);
-          return user
-            ? { ...message, origin: undefined, sender: { id: user.id, name: user.name } }
-            : message;
+          if (!user) return message;
+          const { origin: _origin, ...rest } = message;
+          return { ...rest, sender: { id: user.id, name: user.name } };
         })
         .map(redact.message),
     };
@@ -382,13 +409,13 @@ export async function installDiscoveryRoutes(
       const userId = signedIn(req).id;
       await bot(userId, body.botId);
       if (body.kind === "session") {
-        const locate = body.messageId && body.offset === undefined;
+        const locate = Boolean(body.messageId && body.offset === undefined);
         const page = await experience()({
           operation: "history",
           profile: body.botId,
           sessionId: body.sessionId,
           offset: body.offset ?? 0,
-          ...(locate ? { messageId: body.messageId } : {}),
+          ...(locate && body.messageId !== undefined ? { messageId: body.messageId } : {}),
         });
         if (locate) {
           body.offset = page.offset;
@@ -406,7 +433,7 @@ export async function installDiscoveryRoutes(
         if (!runtime.routineOutput) throw httpError(409, "Routine outputs unavailable");
         await runtime.routineOutput(body.botId, body.routineId, body.resultId);
       }
-      return store.personalState.saveItem(userId, body);
+      return store.personalState.saveItem(userId, stripUndefined(body));
     },
   );
   apiRoute(app, "DELETE /saved/:id", {}, async (req) => {

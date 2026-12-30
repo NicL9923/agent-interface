@@ -479,7 +479,7 @@ describe("a turn that came from another member's private assistant", () => {
     const s = await setup();
     const barn = await s.create("Barn", true);
     const ask = async (roomId: string, members: string[]) => {
-      await s.runtime.groupRequest!({
+      await s.runtime.groupRequest({
         operation: "create",
         roomId,
         name: "Planning",
@@ -487,7 +487,7 @@ describe("a turn that came from another member's private assistant", () => {
         actorId: "local-one",
       } as never);
       const before = s.sessions.length;
-      await s.runtime.groupRequest!({
+      await s.runtime.groupRequest({
         operation: "send",
         roomId,
         requestId: randomUUID(),

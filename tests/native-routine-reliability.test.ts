@@ -152,7 +152,7 @@ describe("routines due while the server was down", () => {
     });
     const [event] = events();
     expect(event).toMatchObject({ kind: "interrupted", missed: true, routineId: routine.id });
-    expect(eventHeadline(event)).toMatch(/^Call the vet didn't run: /);
+    expect(eventHeadline(event!)).toMatch(/^Call the vet didn't run: /);
     expect(store.notifications.outbox().map((row) => row.user_id)).toEqual(["one"]);
   });
 
@@ -207,7 +207,7 @@ it("alerts once for a run cut off by a crash, without running it again", async (
   restarted.start();
   expect(events()).toMatchObject([
     {
-      id: `harness:routine:${claim.run.id}`,
+      id: `harness:routine:${claim!.run.id}`,
       kind: "interrupted",
       body: "Scheduler restarted during execution.",
     },
@@ -240,7 +240,7 @@ it("keeps delivering to later rooms when one fails, and names the failed room on
   expect(await routines.routineResults("scout", routine.id)).toMatchObject([
     { status: "succeeded", failedRooms: [{ id: "broken", name: "Barn crew" }] },
   ]);
-  expect(events()[0].body).toBe("Couldn't post to a group chat. The gate is shut.");
+  expect(events()[0]!.body).toBe("Couldn't post to a group chat. The gate is shut.");
 });
 
 it("saves a missed run's alert after a failed write, even across a restart", async () => {

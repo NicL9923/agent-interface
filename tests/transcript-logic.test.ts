@@ -239,7 +239,7 @@ describe("find in chat", () => {
         hit("other-bot", { botId: "kitchen" }),
         hit("hidden-activity"),
         hit("earlier", { offset: 3 }),
-        { ...hit(""), messageId: undefined },
+        (({ messageId: _, ...rest }) => rest)(hit("")),
       ],
       { botId: "ranch", sessionId: "live", loadedIds: new Set(["loaded", "hidden-activity"]) },
     );

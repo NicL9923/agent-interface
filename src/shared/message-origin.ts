@@ -46,7 +46,12 @@ export function messageOrigin(message: Message): MessageOrigin | undefined {
     return { kind: "agent", visibility: "activity", name: envelope.name, handle: envelope.handle };
   if (message.role === "user") {
     const cron = CRON_PROMPT_PREFIX.exec(message.text);
-    if (cron) return { kind: "scheduled", visibility: "activity", title: cron[1] };
+    if (cron)
+      return {
+        kind: "scheduled",
+        visibility: "activity",
+        ...(cron[1] !== undefined ? { title: cron[1] } : {}),
+      };
     if (CRON_DELIVERY_PREFIX.test(message.text))
       return { kind: "scheduled", visibility: "conversation", title: "Scheduled result" };
     if (
@@ -115,5 +120,5 @@ export function continueOrigins(
       : "conversation";
     return { ...message, origin: { ...prompt, visibility } };
   });
-  return { messages: shown, prompt };
+  return { messages: shown, ...(prompt !== undefined ? { prompt } : {}) };
 }

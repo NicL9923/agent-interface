@@ -22,10 +22,11 @@ export function TerminalView({
   target: string;
   active: boolean;
   onReauthenticate: () => void;
-  opening?: { at: number; command?: string };
+  opening?: { at: number; command?: string } | undefined;
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
+  const pasteField = useRef<HTMLTextAreaElement>(null);
   const socket = useRef<WebSocket | null>(null);
   const fit = useRef<(() => void) | null>(null);
   const sessionId = useRef<string | undefined>(undefined);
@@ -108,7 +109,9 @@ export function TerminalView({
       client.addEventListener("message", (event) => {
         if (signal.aborted || stopped.current) return;
         try {
-          const message = JSON.parse(String(event.data));
+          const parsed: unknown = JSON.parse(String(event.data));
+          if (!parsed || typeof parsed !== "object") return;
+          const message = parsed as Record<string, unknown>;
           const attached = attachedMessage(message);
           if (attached) {
             // A fresh attachment redraws the screen, and modes an earlier program left on must not
@@ -157,6 +160,10 @@ export function TerminalView({
   useEffect(() => {
     if (active) fit.current?.();
   }, [active]);
+
+  useEffect(() => {
+    if (pasteOpen) pasteField.current?.focus();
+  }, [pasteOpen]);
 
   const end = async () => {
     if (!sessionId.current || ending) return;
@@ -353,8 +360,8 @@ export function TerminalView({
         >
           <label htmlFor="terminal-paste-text">Paste into your terminal</label>
           <Textarea
+            ref={pasteField}
             id="terminal-paste-text"
-            autoFocus
             autoCapitalize="none"
             autoComplete="off"
             autoCorrect="off"

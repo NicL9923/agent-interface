@@ -215,8 +215,13 @@ function addresses(card: Fields, name: string) {
   if (!Object.hasOwn(card, name)) return undefined;
   const value = card[name];
   if (!Array.isArray(value) || value.length < 1 || value.length > 20) return null;
-  const parsed = value.map(address);
-  return parsed.every((entry) => entry !== null) ? (parsed as string[]) : null;
+  const parsed: string[] = [];
+  for (const item of value) {
+    const entry = address(item);
+    if (entry === null) return null;
+    parsed.push(entry);
+  }
+  return parsed;
 }
 /** The email card's fields as the first clients to show it accept them. Adding one breaks those clients. */
 export const emailFields = ["id", "type", "title", "to", "cc", "subject", "body"];
@@ -272,7 +277,8 @@ function fitsField(field: Omit<FormField, "value">, value: unknown): value is Fo
       return typeof value === "string" && day.test(value);
     case "number":
       return typeof value === "string" && decimal.test(value) && Number.isFinite(Number(value));
-    default:
+    case "text":
+    case "textarea":
       return typeof value === "string" && value.length <= 4000;
   }
 }
@@ -352,7 +358,8 @@ const parsers: Record<string, (card: Fields) => ReplyCard | null> = {
 function replyCard(value: unknown): ReplyCard | null {
   if (!isFields(value) || typeof value.type !== "string" || !Object.hasOwn(parsers, value.type))
     return null;
-  return parsers[value.type](value);
+  const parser = parsers[value.type];
+  return parser ? parser(value) : null;
 }
 function replyDocument(value: unknown): ReplyDocument | null {
   if (!isFields(value) || !only(value, ["version", "cards"]) || value.version !== 1) return null;
@@ -586,7 +593,7 @@ const answered = (value: FormValue | undefined) =>
       : value !== undefined;
 /** What stops the answers from going, by field ID: a required field left empty, or a value that doesn't fit its field. */
 export function formProblems(card: FormCard, answers: FormAnswers): Record<string, string> {
-  const problems: Record<string, string> = Object.create(null);
+  const problems = Object.create(null) as Record<string, string>;
   const reasons: Record<FormFieldKind, string> = {
     text: "Keep this under 4,000 characters.",
     textarea: "Keep this under 4,000 characters.",

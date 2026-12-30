@@ -92,7 +92,7 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
     const [first, ...rest] = highlightPieces(code);
     expect(rest.length).toBeGreaterThan(1);
     expect(html.startsWith('<span class="hljs-keyword">const</span> spent')).toBe(true);
-    expect(first.plain).toBe(false);
+    expect(first!.plain).toBe(false);
     // Every piece after the first is plain escaped text: no keyword in them got a span.
     expect(html.endsWith("\n" + escaped(rest.map((piece) => piece.text).join("\n")))).toBe(true);
   });
@@ -153,7 +153,7 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
     // Just under half a chunk of top-level lines, so the tail's first line still joins them.
     const lead = "x = 1\n".repeat((HIGHLIGHT_LIMITS.CHUNK / 2 - 4) / 6);
     const code = lead + tail;
-    expect(highlightPieces(code)[1].text.startsWith(inside)).toBe(true);
+    expect(highlightPieces(code)[1]!.text.startsWith(inside)).toBe(true);
     const html = highlight(code, language)!;
     expect(text(html)).toBe(code);
     expect(html).toContain(expected);
@@ -171,8 +171,8 @@ export async function loadUser(id: string, options: { fresh?: boolean } = {}) {
       // longer than a single piece and no longer than the limit, and plain words after it.
       const spans = [...html.matchAll(/<span class="hljs-string">([^<]*)<\/span>/g)];
       expect(spans).toHaveLength(1);
-      expect(spans[0][1].length).toBeGreaterThan(HIGHLIGHT_LIMITS.CHUNK);
-      expect(spans[0][1].length).toBeLessThanOrEqual(3_000);
+      expect(spans[0]![1]!.length).toBeGreaterThan(HIGHLIGHT_LIMITS.CHUNK);
+      expect(spans[0]![1]!.length).toBeLessThanOrEqual(3_000);
     } finally {
       HIGHLIGHT_LIMITS.JOINED = original;
     }

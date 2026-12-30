@@ -63,15 +63,18 @@ export function fileIdentity(id: string): string {
     parts.length === 4 && parts[0] === "v2" ? parts[2] : parts.length === 2 ? parts[0] : undefined;
   if (!body) return id;
   try {
-    const value = JSON.parse(Buffer.from(body, "base64url").toString());
+    const value: unknown = JSON.parse(Buffer.from(body, "base64url").toString());
     if (
       !value ||
       typeof value !== "object" ||
+      !("path" in value) ||
+      !("botId" in value) ||
       typeof value.path !== "string" ||
       typeof value.botId !== "string"
     )
       return id;
-    return JSON.stringify([value.path, value.botId, value.kind]);
+    const kind = "kind" in value ? value.kind : undefined;
+    return JSON.stringify([value.path, value.botId, kind]);
   } catch {
     return id;
   }
@@ -94,8 +97,8 @@ export function fileSigner(keys: FileKeys) {
     if (parts.length !== 4 || parts[0] !== "v2") throw refuse("format");
     const [, keyId, body, signature] = parts;
     const signed = parts.slice(0, 3).join(".");
+    if (!keyId || !body || !signature) throw refuse("format");
     const secret = keys.find(keyId)?.secret;
-    if (!body || !signature) throw refuse("format");
     if (!secret) throw refuse("key");
     const expected = hmac(secret, signed);
     const actual = Buffer.from(signature, "base64url");

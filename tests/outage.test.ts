@@ -20,7 +20,7 @@ const advance = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 const set = (down: boolean, definite = false, scope?: string) =>
-  mount.render(createElement(Probe, { down, definite, scope }));
+  mount.render(createElement(Probe, { down, definite, ...(scope !== undefined ? { scope } : {}) }));
 const now = () => seen.at(-1)!;
 const everShown = () => seen.some((outage) => outage.shown);
 

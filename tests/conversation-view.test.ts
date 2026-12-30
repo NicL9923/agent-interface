@@ -54,7 +54,7 @@ it("attributes a whole window by indexed message then request ID before redactin
     ]);
     expect(canonical.origin?.handle).toBe("secret");
     expect(prepare).toHaveBeenCalledOnce();
-    const sql = prepare.mock.calls[0][0];
+    const sql = prepare.mock.calls[0]![0];
     prepare.mockRestore();
     const plan = store.db
       .prepare("EXPLAIN QUERY PLAN " + sql)

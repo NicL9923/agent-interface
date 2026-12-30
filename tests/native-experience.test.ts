@@ -270,8 +270,8 @@ describe("native HarnessRuntime experience & automation migration", () => {
     const [first, duplicate] = await Promise.all(
       [1, 2].map(() => s.app.inject({ ...trial, headers: s.headers })),
     );
-    expect(first.statusCode).toBe(200);
-    expect(duplicate.json().executionId).toBe(first.json().executionId);
+    expect(first!.statusCode).toBe(200);
+    expect(duplicate!.json().executionId).toBe(first!.json().executionId);
     const result = await vi.waitFor(async () => {
       const reply = await s.app.inject({ ...receipt, headers: s.headers });
       expect(reply.json().status).toBe("completed");
@@ -614,7 +614,7 @@ it("rejects a stale search scope before reading transcripts for an archived assi
   store.managedBots.upsertManagedBot({ ...ranch, id: "archived", archivedAt: Date.now() });
   const search = vi.spyOn(store.transcripts, "search");
   await expect(
-    runtime.searchTranscripts!(["ranch", "archived"], "haystack", undefined, () => true),
+    runtime.searchTranscripts(["ranch", "archived"], "haystack", undefined, () => true),
   ).rejects.toMatchObject({
     statusCode: 404,
     code: "assistant_not_found",
@@ -635,7 +635,7 @@ it("paginates equal-time search hits without losing older replies when new ones 
     (await app.inject({ url: "/api/search?q=haystack" + cursor, headers })).json();
   const first = await get();
   expect(first.nextCursor).toBeTruthy();
-  store.transcripts.appendMessages("ranch", [{ ...replies[0], id: "late" }], "native");
+  store.transcripts.appendMessages("ranch", [{ ...replies[0]!, id: "late" }], "native");
   const second = await get("&cursor=" + first.nextCursor);
   expect([...first.hits, ...second.hits].map((hit) => hit.messageId)).toEqual(
     replies.reverse().map((row) => row.id),
@@ -660,7 +660,7 @@ it("finds a partial match even when several newer windows are entirely private",
     ],
     "native",
   );
-  const hits = await runtime.searchTranscripts!(["ranch"], "hay missing", undefined, () => false);
+  const hits = await runtime.searchTranscripts(["ranch"], "hay missing", undefined, () => false);
   expect(hits.map((hit) => hit.messageId)).toEqual(["readable"]);
 });
 
@@ -697,7 +697,7 @@ it("continues a legacy cursor through older ranked windows without including lat
     Array.from({ length: 20 }, (_, i) => 47 - i),
   );
   expect(first.nextCursor).toBeTruthy();
-  store.transcripts.appendMessages("ranch", [{ ...replies[0], id: "late" }], "native");
+  store.transcripts.appendMessages("ranch", [{ ...replies[0]!, id: "late" }], "native");
   const middle = await page(first.nextCursor);
   expect(middle.hits.map((hit: { seq: number }) => hit.seq)).toEqual(
     Array.from({ length: 20 }, (_, i) => 27 - i),
@@ -750,7 +750,7 @@ it("checks delivered routine messages against the original owner even in older s
       { id: "old", role: "user", text: "haystack" },
       delivery,
       { ...delivery, id: "origin-only" },
-      { ...delivery, id: "routine-run-" + legacy.id, origin: undefined },
+      (({ origin: _, ...rest }) => ({ ...rest, id: "routine-run-" + legacy.id }))(delivery),
       { id: "routine-run-" + publicRun.id, role: "assistant", text: "public" },
     ],
     "native",

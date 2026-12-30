@@ -144,7 +144,10 @@ describe("finding what was said", () => {
     const pages: string[] = [];
     let before: Parameters<typeof store.transcripts.search>[2]["before"];
     for (let page = 0; page < 6; page++) {
-      const hits = store.transcripts.search([bot], "fence posts", { ...options, before });
+      const hits = store.transcripts.search([bot], "fence posts", {
+        ...options,
+        ...(before !== undefined ? { before } : {}),
+      });
       if (!hits.length) break;
       pages.push(...hits.map((hit) => hit.messageId));
       const last = hits.at(-1)!;
@@ -190,7 +193,7 @@ describe("finding what was said", () => {
     add(store, ...Array.from({ length: 1500 }, (_, i) => said("m" + i, "hay " + i)));
     const hits = store.transcripts.search([bot], "hay", { limit: 2000 });
     expect(hits).toHaveLength(1000);
-    expect(hits[0].messageId).toBe("m1499");
+    expect(hits[0]!.messageId).toBe("m1499");
   });
 
   it("pages partial matches past a window without reintroducing whole matches", () => {
@@ -205,7 +208,10 @@ describe("finding what was said", () => {
     let before: Parameters<typeof store.transcripts.search>[2]["before"];
     const ids: string[] = [];
     for (let i = 0; i < 8; i++) {
-      const hits = store.transcripts.search([bot], "fence post", { ...options, before });
+      const hits = store.transcripts.search([bot], "fence post", {
+        ...options,
+        ...(before !== undefined ? { before } : {}),
+      });
       if (!hits.length) break;
       ids.push(...hits.map((hit) => hit.messageId));
       const last = hits.at(-1)!;
@@ -297,7 +303,7 @@ describe("the ranked index on an existing database", () => {
   it("stays right after the previous release writes to it", () => {
     const path = database();
     add(open(path), said("a", "first"));
-    close(stores[0]);
+    close(stores[0]!);
     // The previous release knows nothing of the new index; the database's triggers keep it.
     using previous = new DatabaseSync(path);
     previous

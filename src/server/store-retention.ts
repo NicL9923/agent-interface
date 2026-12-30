@@ -144,17 +144,23 @@ export class RetentionRepository {
             ...section,
             botIds: section.botIds.filter(kept),
           })),
-          hiddenRoutineRuns: value.hiddenRoutineRuns?.filter((entry) => entry.botId !== botId),
-          defaultBotId: value.defaultBotId === botId ? undefined : value.defaultBotId,
+          ...(value.hiddenRoutineRuns
+            ? {
+                hiddenRoutineRuns: value.hiddenRoutineRuns.filter((entry) => entry.botId !== botId),
+              }
+            : {}),
           // Its check-ins went with its profile, so it stops being anyone's main assistant.
           ...(value.mainBotId === botId
             ? {
-                mainBotId: undefined,
-                checkIns: value.checkIns && { ...value.checkIns, enabled: false },
-                morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
+                ...(value.checkIns ? { checkIns: { ...value.checkIns, enabled: false } } : {}),
+                ...(value.morningBrief
+                  ? { morningBrief: { ...value.morningBrief, enabled: false } }
+                  : {}),
               }
             : {}),
         };
+        if (value.mainBotId === botId) delete next.mainBotId;
+        if (value.defaultBotId === botId) delete next.defaultBotId;
         if (JSON.stringify(next) !== JSON.stringify(value))
           this.personal.savePreferences(user.id, next);
       }

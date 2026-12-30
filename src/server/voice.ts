@@ -99,7 +99,7 @@ export async function registerVoiceRoutes(
       })) {
         if (part.type !== "file")
           throw httpError(400, "Send one audio recording without extra fields.");
-        const mime = part.mimetype.split(";", 1)[0]!.trim().toLowerCase();
+        const mime = (part.mimetype.split(";", 1)[0] ?? "").trim().toLowerCase();
         if (!VOICE_MIMES.has(mime)) {
           part.file.resume();
           throw httpError(415, "Choose a WebM, Ogg, WAV, MP4, AAC, MP3 or FLAC audio recording.");
@@ -139,7 +139,7 @@ export async function registerVoiceRoutes(
         if (message.text.length > MAX_SPOKEN_TEXT)
           throw httpError(400, "This reply is too long to read aloud. Ask for a shorter summary.");
         const result = await runtime.synthesizeVoice!(botId, message.text);
-        const mime = result.mime.split(";", 1)[0]!.trim().toLowerCase();
+        const mime = (result.mime.split(";", 1)[0] ?? "").trim().toLowerCase();
         if (
           !VOICE_MIMES.has(mime) ||
           !Buffer.isBuffer(result.data) ||
@@ -172,7 +172,7 @@ export async function registerVoiceRoutes(
   );
   app.get("/api/voice/audio/:audioId", async (req, reply) => {
     const userId = signedIn(req).id;
-    const { audioId } = z.object({ audioId: z.string().uuid() }).parse(req.params);
+    const { audioId } = z.object({ audioId: z.uuid() }).parse(req.params);
     prune();
     const entry = audio.get(audioId);
     if (!entry || entry.userId !== userId)

@@ -235,7 +235,7 @@ describe("durable queue", () => {
     expect(queue.markRunningInterrupted("family")).toBe(1);
     expect(queue.markRunningInterrupted("family")).toBe(0);
     expect(queue.version("family")).toBe(4);
-    expect(queue.list("other")[0].status).toBe("running");
+    expect(queue.list("other")[0]!.status).toBe("running");
     const [interrupted] = queue.list("family", { includeSettled: true });
     expect(interrupted).toMatchObject({
       text: "In progress",
@@ -243,7 +243,7 @@ describe("durable queue", () => {
       settledAt: expect.any(Number),
     });
     expect({
-      ...db.prepare("SELECT run_id FROM bot_queue WHERE id=?").get(interrupted.id),
+      ...db.prepare("SELECT run_id FROM bot_queue WHERE id=?").get(interrupted!.id),
     }).toEqual({ run_id: "run-family" });
     expect(queue.list("family").map(({ text }) => text)).toEqual(["Waiting"]);
     expect(queue.markRunningInterrupted()).toBe(1);
@@ -253,7 +253,7 @@ describe("durable queue", () => {
       text: "Waiting",
       status: "running",
     });
-    expect(() => queue.complete("family", interrupted.id)).toThrow(
+    expect(() => queue.complete("family", interrupted!.id)).toThrow(
       expect.objectContaining({
         statusCode: 409,
         code: "queue_item_not_running",

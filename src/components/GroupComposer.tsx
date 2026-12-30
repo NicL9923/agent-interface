@@ -72,7 +72,7 @@ export const GroupComposer = memo(function GroupComposer({
   const draftRef = useRef(draft);
   const draftRevRef = useRef(initial?.rev || "");
   const lastWrittenRevRef = useRef(initial?.rev || "");
-  const targetRef = useRef<{ threadId?: string; replyToId?: string }>({
+  const targetRef = useRef<{ threadId?: string | undefined; replyToId?: string | undefined }>({
     threadId: threadId || initial?.threadId,
     replyToId: replyToId || initial?.replyToId,
   });
@@ -95,7 +95,7 @@ export const GroupComposer = memo(function GroupComposer({
       targetKey: string,
       text: string,
       rev: string,
-      target: { threadId?: string; replyToId?: string },
+      target: { threadId?: string | undefined; replyToId?: string | undefined },
     ) => {
       clearTimeout(draftTimer.current);
       draftTimer.current = undefined;
@@ -290,27 +290,34 @@ export const GroupComposer = memo(function GroupComposer({
           Message the group
         </label>
         {suggesting && (
-          <ul
-            className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] list-none overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
+          <div
+            className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
             id={mentionList}
             role="listbox"
             aria-label="Assistants in this group"
           >
             {suggestions.map((member) => (
-              <li
+              <div
                 key={member.member_id}
                 id={`${mentionList}-${member.member_id}`}
                 className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-2 text-sm aria-selected:bg-accent-soft [&_small]:text-muted-text"
                 role="option"
+                tabIndex={-1}
                 aria-selected={member === chosen}
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => accept(member.handle)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    accept(member.handle);
+                  }
+                }}
               >
                 <strong>{member.display_name || member.profile}</strong>
                 <small>@{member.handle}</small>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
         <textarea
           ref={field}

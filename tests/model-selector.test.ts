@@ -71,8 +71,8 @@ it("loads actual profile models, uses provider disclosures, preserves aliases an
   );
   expect(container.querySelectorAll("details.model-provider")).toHaveLength(2);
   const groups = container.querySelectorAll<HTMLDetailsElement>("details.model-provider");
-  expect(groups[0].open).toBe(true);
-  expect(groups[1].open).toBe(false);
+  expect(groups[0]!.open).toBe(true);
+  expect(groups[1]!.open).toBe(false);
   expect(button("Saved model").getAttribute("aria-pressed")).toBe("true");
   expect(button("Offline modelCheck provider credentials to use this model").disabled).toBe(true);
   await act(async () => button("New model").click());
@@ -334,9 +334,9 @@ it("skips models inside closed provider disclosures when navigating with ArrowDo
   const groups = container.querySelectorAll<HTMLDetailsElement>("details.model-provider");
   expect(groups).toHaveLength(3);
   // Open first and last providers; keep middle closed.
-  groups[0].open = true;
-  groups[1].open = false;
-  groups[2].open = true;
+  groups[0]!.open = true;
+  groups[1]!.open = false;
+  groups[2]!.open = true;
 
   const firstChoice = button("First model");
   const lastChoice = button("Last model");

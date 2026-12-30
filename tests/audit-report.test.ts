@@ -65,7 +65,7 @@ it("files an issue without failing when nothing is high or critical", () => {
   expect(result.writes.map((call) => call.args)).toEqual([
     ["issue", "create", "--title", TITLE, "--body-file", "-"],
   ]);
-  expect(result.writes[0].body).toContain(
+  expect(result.writes[0]!.body).toContain(
     "| moderate | semver | 1.0.0 | >=2.0.0 | [semver: a \\| b](https://example.test/semver) |",
   );
 });
@@ -74,7 +74,7 @@ it.each(["high", "critical"])("fails for a %s advisory and lists it first", (sev
   const result = audit(report(advisory("semver", "low"), advisory("ws", severity)));
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("1 high or critical advisories.");
-  const { body } = result.writes[0];
+  const { body } = result.writes[0]!;
   expect(body.indexOf("| ws |")).toBeLessThan(body.indexOf("| semver |"));
 });
 
@@ -86,7 +86,7 @@ it("rewrites the issue an earlier run opened, and only that one", () => {
   expect(result.writes.map((call) => call.args)).toEqual([
     ["issue", "edit", "7", "--body-file", "-"],
   ]);
-  expect(result.calls[0].args).toContain("app/github-actions");
+  expect(result.calls[0]!.args).toContain("app/github-actions");
 });
 
 it("closes the issue once nothing is left", () => {
@@ -132,15 +132,15 @@ it("merges production and dev reports, labels duplicates, keeps prod-only blocki
   const devHigh = { ...advisory("build-only", "high"), id: 202 };
   const merged = runDual(report(shared), report(shared, devHigh));
   expect(merged.status, merged.stderr).toBe(0);
-  const body = merged.writes[0].body;
+  const body = merged.writes[0]!.body;
   expect(body).toContain("| dev | high | build-only |");
   expect(body).toContain("| production, dev | moderate | shared-pkg |");
   expect(body.split("\n").filter((line) => line.includes("shared-pkg"))).toHaveLength(1);
 
   const noId = (item: ReturnType<typeof advisory>) => ({ ...item, id: null });
   const noIds = runDual(report(noId(shared)), report(noId(devHigh)));
-  expect(noIds.writes[0].body).toContain("shared-pkg");
-  expect(noIds.writes[0].body).toContain("build-only");
+  expect(noIds.writes[0]!.body).toContain("shared-pkg");
+  expect(noIds.writes[0]!.body).toContain("build-only");
   // Temporary registry failure in --dev fails without modifying any issue.
   const failed = runDual(report(), '{"error":{"code":"ERR_PNPM_AUDIT_BAD_RESPONSE"}}', [
     { number: 7, title: TITLE },

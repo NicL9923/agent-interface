@@ -23,7 +23,7 @@ async function useTheme(page: Page, theme: string) {
 for (const [width, height] of [
   [390, 844],
   [1280, 800],
-]) {
+] as const) {
   for (const theme of ["light", "dark"]) {
     test(`WCAG accessibility at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -95,20 +95,27 @@ const contrastOnFill = (text: Locator, ink: "color" | "borderLeftColor" = "color
       return [...context.getImageData(0, 0, 1, 1).data];
     };
     const over = (top: number[], under: number[]) =>
-      [0, 1, 2].map((at) => (top[at] * top[3] + under[at] * (255 - top[3])) / 255).concat(255);
+      [0, 1, 2]
+        .map(
+          (at) => ((top[at] ?? 0) * (top[3] ?? 0) + (under[at] ?? 0) * (255 - (top[3] ?? 0))) / 255,
+        )
+        .concat(255);
     const fills: number[][] = [];
     for (let node: Element | null = element; node; node = node.parentElement) {
       const fill = bytes(getComputedStyle(node).backgroundColor);
-      if (fill[3] > 0) fills.push(fill);
-      if (fill[3] === 255) break;
+      const alpha = fill[3] ?? 0;
+      if (alpha > 0) fills.push(fill);
+      if (alpha === 255) break;
     }
     const behind = fills.reduceRight((under, fill) => over(fill, under), [255, 255, 255, 255]);
     const ink = over(bytes(getComputedStyle(element)[inkColor]), behind);
     const channel = (value: number) =>
       value / 255 <= 0.04045 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4;
     const light = (color: number[]) =>
-      0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2]);
-    const [upper, lower] = [light(ink), light(behind)].sort((a, b) => b - a);
+      0.2126 * channel(color[0] ?? 0) +
+      0.7152 * channel(color[1] ?? 0) +
+      0.0722 * channel(color[2] ?? 0);
+    const [upper = 0, lower = 0] = [light(ink), light(behind)].sort((a, b) => b - a);
     return (upper + 0.05) / (lower + 0.05);
   }, ink);
 
@@ -261,10 +268,12 @@ test.describe("solid bubble fill", () => {
         const channel = (value: number) =>
           value / 255 <= 0.04045 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4;
         const light = (color: number[]) =>
-          0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2]);
+          0.2126 * channel(color[0] ?? 0) +
+          0.7152 * channel(color[1] ?? 0) +
+          0.0722 * channel(color[2] ?? 0);
         const fill = bytes(style.backgroundColor);
         const ink = bytes(style.color);
-        const [upper, lower] = [light(ink), light(fill)].sort((a, b) => b - a);
+        const [upper = 0, lower = 0] = [light(ink), light(fill)].sort((a, b) => b - a);
         return {
           fill: hex(fill),
           opaque: fill[3] === 255,
@@ -477,7 +486,7 @@ test("Today keeps summary jumps and task deletion usable at 200% text", async ({
             button.scrollWidth <= button.clientWidth &&
             (!index ||
               button.getBoundingClientRect().top >=
-                buttons[index - 1].getBoundingClientRect().bottom),
+                (buttons[index - 1]?.getBoundingClientRect().bottom ?? -Infinity)),
         ),
       );
     expect(fits).toBe(true);

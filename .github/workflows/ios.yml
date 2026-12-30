@@ -1,8 +1,8 @@
 name: iOS
 
 # Builds the app and its tests and runs the unit tests once. `Checks` calls this when a change
-# touches `ios/**` or another input of the Swift tests (scripts/ci-changes.mjs). After the run,
-# `ios/tools/ci-gate-tests.mjs` reads the xcresult bundle, names the tests that failed, and fails
+# touches `ios/**` or another input of the Swift tests (scripts/ci-changes.ts). After the run,
+# `ios/tools/ci-gate-tests.ts` reads the xcresult bundle, names the tests that failed, and fails
 # the job if a contract or parity class is missing. Any failed unit test blocks. UI tests and
 # release validation stay on the Mac mini.
 #
@@ -37,6 +37,17 @@ jobs:
       # a new modification time, so restored build products would mostly be rebuilt.
       - name: Show the toolchain
         run: xcodebuild -version
+      - name: Lint Swift sources (SwiftLint correctness gate)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip -o "$RUNNER_TEMP/swiftlint.zip"
+          echo "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  $RUNNER_TEMP/swiftlint.zip" | shasum -a 256 -c -
+          unzip -qo "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
+          "$RUNNER_TEMP/swiftlint/swiftlint" lint --strict --config .swiftlint.yml --baseline .swiftlint.baseline.json \
+            ios/AgentInterface ios/AgentInterfaceShare ios/AgentInterfaceWidgets \
+            ios/AgentInterfaceNotifications ios/AgentInterfaceWatch ios/AgentInterfaceWatchWidgets \
+            ios/Shared ios/AgentInterfaceTests ios/AgentInterfaceUITests
       - name: Build the app and tests
         id: build
         shell: bash
@@ -65,7 +76,7 @@ jobs:
             -skip-testing:AgentInterfaceTests/LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns
       - name: Name failed tests and check that contract and parity tests ran
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node ios/tools/ci-gate-tests.mjs check build/unit.xcresult
+        run: node ios/tools/ci-gate-tests.ts check build/unit.xcresult
       - name: Keep the result bundle
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

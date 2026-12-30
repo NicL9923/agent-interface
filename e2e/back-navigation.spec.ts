@@ -133,15 +133,17 @@ test.describe("on a phone", () => {
       );
     await expect(nav).toBeVisible();
     const normal = await rows();
-    expect(normal[0].top).toBe(normal[2].top);
+    expect(normal).toHaveLength(3);
+    expect(normal[0]?.top).toBe(normal[2]?.top);
     await page.evaluate(async () => {
       document.documentElement.style.fontSize = "200%";
       await document.fonts.ready;
     });
     const large = await rows();
+    expect(large).toHaveLength(3);
     expect(large.every((row) => row.fits && row.right <= 390)).toBe(true);
-    expect(large[0].bottom).toBeLessThanOrEqual(large[1].top);
-    expect(large[1].bottom).toBeLessThanOrEqual(large[2].top);
+    expect(large[0]?.bottom).toBeLessThanOrEqual(large[1]?.top ?? -Infinity);
+    expect(large[1]?.bottom).toBeLessThanOrEqual(large[2]?.top ?? -Infinity);
     const automations = nav.getByRole("button", { name: "Automations" });
     await automations.click();
     await expect(automations).toHaveAttribute("aria-pressed", "true");

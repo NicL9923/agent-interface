@@ -1,8 +1,9 @@
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -31,11 +32,12 @@ const onlyBunsOn = (path: string, home: string) => ({
 
 /** A release directory with just what the build script needs. */
 async function buildRelease(name: string) {
-  const release = await mkdtemp(join(root, "node_modules", name));
+  // Outside node_modules so Node strips types in copied .ts scripts.
+  const release = await mkdtemp(join(tmpdir(), name));
   await mkdir(join(release, "scripts"), { recursive: true });
   await mkdir(join(release, "dist", "server"), { recursive: true });
   await Promise.all(
-    [build, "scripts/ascii-bundle.mjs", "scripts/pinned-bun.mjs", ".bun-version"].map((file) =>
+    [build, "scripts/ascii-bundle.mjs", "scripts/pinned-bun.ts", ".bun-version"].map((file) =>
       cp(join(root, file), join(release, file)),
     ),
   );
@@ -174,19 +176,20 @@ it(
   { timeout: 45_000 },
   async ({ skip }) => {
     const bun = await pinnedBun(skip);
-    // Each run gets its own dist and database. Bun resolves dependencies from the worktree's pnpm install.
-    const release = await mkdtemp(join(root, "node_modules", ".wildbots-bun-"));
+    // Outside node_modules so Node strips types in copied .ts scripts; symlink shares the pnpm install.
+    const release = await mkdtemp(join(tmpdir(), "wildbots-bun-"));
     try {
       await mkdir(join(release, "scripts"));
+      await symlink(join(root, "node_modules"), join(release, "node_modules"));
       await Promise.all([
         cp(join(root, build), join(release, build)),
         cp(join(root, "scripts/ascii-bundle.mjs"), join(release, "scripts/ascii-bundle.mjs")),
-        cp(join(root, "scripts/pinned-bun.mjs"), join(release, "scripts/pinned-bun.mjs")),
+        cp(join(root, "scripts/pinned-bun.ts"), join(release, "scripts/pinned-bun.ts")),
         cp(join(root, check), join(release, check)),
         cp(join(root, "src"), join(release, "src"), { recursive: true }),
         cp(join(root, "mac/version.json"), join(release, "mac/version.json")),
         // The server shares these rules with the deployment tools.
-        ...["assistant-account.mjs", "backup-name.mjs"].map((name) =>
+        ...["assistant-account.ts", "backup-name.ts"].map((name) =>
           cp(join(root, ".agents/tools", name), join(release, ".agents/tools", name)),
         ),
         cp(join(root, ".bun-version"), join(release, ".bun-version")),

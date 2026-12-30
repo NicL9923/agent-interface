@@ -6,7 +6,7 @@ import { apiRoute } from "./api-route.js";
 import { Roster, notFound, redactAgents, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { queuePause } from "./queue-pause.js";
-import { queueEditBody, queueListQuery, queueReorderBody } from "./schemas.js";
+import { queueEditBody, queueListQuery, queueReorderBody, stripUndefined } from "./schemas.js";
 import type { Store } from "./store.js";
 import { PRIVATE_MESSAGE_TEXT, queuedOrigin } from "./turn-privacy.js";
 
@@ -41,7 +41,12 @@ export function installQueueRoutes(
     const redact = await redactAgents(store, roster, userId);
     return (item: QueueItem): WireQueueItem => {
       const origin = queuedOrigin(item, (id) => store.presentations.privateOwner(id));
-      const shown = redact.shows({ id: item.id, role: "user", text: item.text, origin })
+      const shown = redact.shows({
+        id: item.id,
+        role: "user",
+        text: item.text,
+        ...(origin !== undefined ? { origin } : {}),
+      })
         ? item
         : {
             ...item,
@@ -74,7 +79,7 @@ export function installQueueRoutes(
     wireItem: (item: QueueItem) => WireQueueItem,
     options: { includeSettled?: boolean } = {},
   ) => {
-    const snap = store.queue.snapshot(botId, options);
+    const snap = store.queue.snapshot(botId, stripUndefined(options));
     const items = options.includeSettled
       ? snap.items
       : snap.items.filter((entry) => entry.status === "queued");
@@ -93,7 +98,7 @@ export function installQueueRoutes(
   apiRoute(app, "GET /bots/:id/queue", { before: access }, async (req) => {
     const query = queueListQuery.parse(req.query);
     const wireItem = await reader(visibleUser(req).id);
-    return wireSnapshot(req.params.id, wireItem, query);
+    return wireSnapshot(req.params.id, wireItem, stripUndefined(query));
   });
 
   apiRoute(
@@ -109,7 +114,7 @@ export function installQueueRoutes(
           id,
           store.queue.edit(id, itemId, user.id, text, {
             allowHousehold: store.presentations.presentation(id).shared !== false,
-            expectedRevision,
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
           }),
           user.id,
         );

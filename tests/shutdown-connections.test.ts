@@ -393,7 +393,7 @@ it("sends 1001 restart close frames to computer and Mac link sockets and settles
       // Direct listener stopped accepting new connections during preClose before the primary stream drained.
       await expect(
         new Promise<void>((resolve, reject) => {
-          const req = httpsRequest(`${direct.url}/api/health`, { rejectUnauthorized: false }, () =>
+          const req = httpsRequest(`${direct!.url}/api/health`, { rejectUnauthorized: false }, () =>
             resolve(),
           );
           req.on("error", reject);

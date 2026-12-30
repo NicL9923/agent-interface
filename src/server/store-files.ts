@@ -98,17 +98,18 @@ export class FileKeyRepository {
         .prepare(`SELECT rowid AS id,${column} AS value FROM ${table} WHERE ${where}`)
         .all() as { id: number; value: string }[];
       for (const row of rows) {
-        let value: Record<string, unknown>;
+        let parsed: unknown;
         try {
-          value = JSON.parse(row.value);
+          parsed = JSON.parse(row.value);
         } catch {
           count.unreadable++;
           continue;
         }
-        if (!value || typeof value !== "object") {
+        if (!parsed || typeof parsed !== "object") {
           count.unreadable++;
           continue;
         }
+        const value = parsed as Record<string, unknown>;
         change(value);
         const next = JSON.stringify(value);
         if (next !== row.value)

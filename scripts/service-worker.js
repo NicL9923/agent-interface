@@ -1,4 +1,4 @@
-/* Build placeholders are replaced by build-worker.mjs. No private data belongs in this cache. */
+/* Build placeholders are replaced by build-worker.ts. No private data belongs in this cache. */
 const CACHE = "agent-interface-__BUILD_ID__";
 const INSTALL_FILES = __PRECACHE__;
 const INSTALL_PATHS = new Set(INSTALL_FILES);

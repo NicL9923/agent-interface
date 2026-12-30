@@ -159,11 +159,11 @@ describe("assistant Markdown", () => {
     expect(container.querySelector("img, picture, source")).toBeNull();
     const links = container.querySelectorAll("a");
     expect(links).toHaveLength(1);
-    expect(links[0].textContent).toBe("Open image: Reference");
-    expect(links[0].getAttribute("href")).toBe(
+    expect(links[0]!.textContent).toBe("Open image: Reference");
+    expect(links[0]!.getAttribute("href")).toBe(
       "https://other.example/collect?private=conversation",
     );
-    expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
+    expect(links[0]!.getAttribute("rel")).toBe("noopener noreferrer");
     expect(container.textContent).toContain("Unsafe");
     expect(container.textContent).toContain("Embedded");
   });
@@ -415,9 +415,9 @@ describe("streaming Markdown", () => {
     expect(status()).toBe("");
     await copy();
     expect(writeText).toHaveBeenLastCalledWith("const x = 1234;\n");
-    await act(async () => finish[0]());
+    await act(async () => finish[0]!());
     expect(container.querySelector("button")?.textContent).toBe("Copying…");
-    await act(async () => finish[1]());
+    await act(async () => finish[1]!());
     expect(status()).toBe("Code copied.");
   });
 
@@ -793,7 +793,7 @@ describe("a streamed reply once saved", () => {
     for (let run = 0; run < runs && diverged.length < 3; run++) {
       const text = Array.from(
         { length: 3 + pick(12) },
-        () => lines[pick(lines.length)] + endings[pick(endings.length)],
+        () => lines[pick(lines.length)]! + endings[pick(endings.length)]!,
       ).join("");
       await renderAs(createElement(ReplyMarkdown, { key: `s-${run}`, text, live: true }));
       const saved = await renderAs(
@@ -814,7 +814,7 @@ describe("reply bubbles", () => {
       .map((run) =>
         run.bubble
           ? `bubble:${run.pieces.flatMap((piece) => piece.tag ?? []).join(",")}`
-          : run.pieces[0].tag,
+          : run.pieces[0]!.tag,
       );
 
   it("puts a reply of only prose in one bubble", () => {
@@ -1012,9 +1012,9 @@ describe("openableHref file paths", () => {
 describe("markdown anchors", () => {
   it("keeps in-page anchors in the same tab", async () => {
     await render("[top](#section) [site](https://example.test)");
-    const [anchor, external] = [...container.querySelectorAll("a")];
-    expect(anchor.getAttribute("target")).toBeNull();
-    expect(external.getAttribute("target")).toBe("_blank");
+    const anchors = container.querySelectorAll("a");
+    expect(anchors[0]!.getAttribute("target")).toBeNull();
+    expect(anchors[1]!.getAttribute("target")).toBe("_blank");
   });
 });
 
@@ -1237,9 +1237,9 @@ describe("a reply that is still streaming", () => {
       expect(getSelection()!.toString()).toBe("Feed the horses");
     }
     await show("- Feed the horses\n- Check the gate\n- Close up", true);
-    const second = container.querySelectorAll("li")[1].firstChild;
+    const second = container.querySelectorAll("li")[1]!.firstChild;
     await show("- Feed the horses\n- Check the gate\n- Close up", false);
-    expect(container.querySelectorAll("li")[1].firstChild).toBe(second);
+    expect(container.querySelectorAll("li")[1]!.firstChild).toBe(second);
     expect(getSelection()!.toString()).toBe("Feed the horses");
   });
 

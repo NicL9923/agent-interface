@@ -427,7 +427,7 @@ struct DiscoveryView: View {
   static let queryLimit = 200
   static let historyPageSize = 100
   static func clip(_ value:String)->String { Utf16Limit.clip(value, to: queryLimit) }
-  static func trimmed(_ value:String)->String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
+  nonisolated static func trimmed(_ value:String)->String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
   private static let savedNotice = "Saved. Find it in Saved items."
   private func bookmark(_ page: HistoryPage, _ message: String? = nil) -> Bookmark {
     Bookmark(botId: page.botId, sessionId: page.sessionId, messageId: message)

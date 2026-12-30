@@ -23,8 +23,6 @@ import { Icon } from "./Icon";
 import { MessageMarkdown, loadCodeHighlighter } from "./MessageMarkdown";
 import { cn } from "../lib/utils";
 
-export { artifactLanguage, isMarkdownArtifact } from "../shared/artifacts";
-
 const kinds: { value: FileKind | "all"; label: string }[] = [
   { value: "all", label: "All types" },
   { value: "image", label: "Images" },
@@ -141,11 +139,11 @@ export function ArtifactsPanel({
   onClose,
 }: {
   bot: Pick<Bot, "id" | "name">;
-  conversation?: ConversationWindow | null;
-  unavailable?: boolean;
-  focus?: string;
-  onJumpToMessage?: (messageId: string) => void;
-  onAttachToDraft?: (file: FileRef) => void;
+  conversation?: ConversationWindow | null | undefined;
+  unavailable?: boolean | undefined;
+  focus?: string | undefined;
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
+  onAttachToDraft?: ((file: FileRef) => void) | undefined;
   onClose: () => void;
 }) {
   const current = conversation?.botId === bot.id ? conversation : undefined;
@@ -211,11 +209,11 @@ function ArtifactsView({
   bot: Pick<Bot, "id" | "name">;
   artifacts: Artifact[];
   reloading: boolean;
-  earlier?: "loading" | "failed";
+  earlier?: "loading" | "failed" | undefined;
   unavailable: boolean;
-  focus?: string;
-  onJumpToMessage?: (messageId: string) => void;
-  onAttachToDraft?: (file: FileRef) => void;
+  focus?: string | undefined;
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
+  onAttachToDraft?: ((file: FileRef) => void) | undefined;
   onClose: () => void;
 }) {
   const titleId = useId();
@@ -405,8 +403,8 @@ function ArtifactDetail({
   onClose,
 }: {
   artifact: Artifact;
-  onJumpToMessage?: (messageId: string) => void;
-  onAttachToDraft?: (file: FileRef) => void;
+  onJumpToMessage?: ((messageId: string) => void) | undefined;
+  onAttachToDraft?: ((file: FileRef) => void) | undefined;
   onClose: () => void;
 }) {
   const { file, source, messageId } = artifact;
@@ -546,6 +544,7 @@ function FilePreview({ file, url }: { file: FileRef; url: string }) {
           onError={error}
         />
       ) : kind === "audio" ? (
+        // oxlint-disable-next-line jsx-a11y/media-has-caption -- arbitrary artifact media has no separate caption track
         <audio
           key={attempt}
           src={url}
@@ -556,6 +555,7 @@ function FilePreview({ file, url }: { file: FileRef; url: string }) {
           aria-label={file.name}
         />
       ) : (
+        // oxlint-disable-next-line jsx-a11y/media-has-caption -- arbitrary artifact media has no separate caption track
         <video
           key={attempt}
           src={url}

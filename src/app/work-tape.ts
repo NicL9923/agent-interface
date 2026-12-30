@@ -18,7 +18,7 @@ export function toolGlyph(name: string): IconName {
       return "file";
     case "write":
       return "pencil";
-    default:
+    case undefined:
       return /agent|delegate|subagent/i.test(name) ? "robot" : "sparkle";
   }
 }

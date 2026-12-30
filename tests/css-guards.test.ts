@@ -64,7 +64,7 @@ describe("CSS keyframes", () => {
 
   it("defines each keyframe name once across the app's stylesheets", () => {
     const seen = new Map<string, string[]>();
-    for (const { name, path } of defined) seen.set(name, [...(seen.get(name) ?? []), path]);
+    for (const { name, path } of defined) seen.set(name!, [...(seen.get(name!) ?? []), path]);
     expect([...seen].filter(([, paths]) => paths.length > 1)).toEqual([]);
   });
 
@@ -202,7 +202,7 @@ describe("the cascade layer order", () => {
   it("is the order ui.css names", () => {
     const names = (text: string) =>
       statement
-        .exec(text)?.[1]
+        .exec(text)?.[1]!
         .split(",")
         .map((name) => name.trim());
     expect(names(head)).toEqual(["theme", "base", "components", "motion", "utilities"]);
@@ -218,7 +218,7 @@ describe("the motion layer's stylesheet order", () => {
   // must not be set on that selector by any other stylesheet, or dev and the built app show different things.
   const before = [
     ...readFileSync("src/main.tsx", "utf8")
-      .split(/import\s+["']\.\/motion\.css["']/)[0]
+      .split(/import\s+["']\.\/motion\.css["']/)[0]!
       .matchAll(/import\s+["']\.\/([\w./-]+\.css)["']/g),
   ].map((match) => `src/${match[1]}`);
 

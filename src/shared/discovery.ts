@@ -180,5 +180,5 @@ export function routineResultLabel(status: string): string {
     cancelled: "Canceled",
     missed: "Didn't run",
   };
-  return Object.hasOwn(labels, status) ? labels[status] : status;
+  return (Object.hasOwn(labels, status) ? labels[status] : undefined) ?? status;
 }

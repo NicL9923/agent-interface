@@ -64,7 +64,18 @@ interface Recorded {
   env?: Record<string, string | undefined>;
   mcpPath?: string;
   mcpConfig?: unknown;
-  stdin?: Record<string, any>;
+  stdin?: {
+    type?: string;
+    message?: { content?: unknown };
+    response?: {
+      response?: {
+        behavior?: string;
+        updatedInput?: { answers?: unknown; questions?: { question?: string }[] };
+      };
+    };
+    request?: { subtype?: string };
+    [key: string]: unknown;
+  };
   wake?: boolean;
   authStatus?: boolean;
   authLogout?: boolean;
@@ -347,7 +358,7 @@ describe("session launch", () => {
       expect(statSync(promptFile).mode & 0o777).toBe(0o600);
       expect(statSync(dirname(promptFile)).mode & 0o777).toBe(0o700);
     }
-    expect(JSON.parse(flag("--settings"))).toEqual({ fastMode: true });
+    expect(JSON.parse(flag("--settings") ?? "")).toEqual({ fastMode: true });
     expect(argv).not.toContain("--resume");
     expect(argv).not.toContain("--permission-mode");
     expect(flag("--session-id")).toBe(session.providerSessionId);
@@ -472,7 +483,7 @@ describe("turns", () => {
     await session.startTurn({ turnId: "t1", text: "hello" });
     await until(events, "turn.completed");
     const user = stdinFrames().find((frame) => frame.type === "user");
-    expect(user?.message.content).toEqual([{ type: "text", text: "hello" }]);
+    expect(user?.message?.content).toEqual([{ type: "text", text: "hello" }]);
     expect(events.filter((event) => event.type !== "session.ready")).toEqual([
       { type: "turn.started", turnId: "t1" },
       { type: "reasoning.delta", turnId: "t1", delta: "Let me think." },
@@ -496,7 +507,7 @@ describe("turns", () => {
     await session.startTurn({ turnId: "t1", text: "/compact" });
     await until(events, "turn.completed");
     const user = stdinFrames().find((frame) => frame.type === "user");
-    expect(user?.message.content).toEqual([{ type: "text", text: " /compact" }]);
+    expect(user?.message?.content).toEqual([{ type: "text", text: " /compact" }]);
   });
 
   it("sends images as base64 blocks and other files as path references", async () => {
@@ -512,12 +523,14 @@ describe("turns", () => {
       ],
     });
     await until(events, "turn.completed");
-    const content = stdinFrames().find((frame) => frame.type === "user")?.message.content;
-    expect(content[0]).toEqual({
+    const content = stdinFrames().find((frame) => frame.type === "user")?.message?.content as
+      | { type: string; text?: string }[]
+      | undefined;
+    expect(content?.[0]).toEqual({
       type: "image",
       source: { type: "base64", media_type: "image/png", data: "AQID" },
     });
-    expect(content[1].text).toContain("notes.pdf (application/pdf): /data/notes.pdf");
+    expect(content?.[1]?.text).toContain("notes.pdf (application/pdf): /data/notes.pdf");
     expect(content).toHaveLength(2);
   });
 
@@ -532,8 +545,10 @@ describe("turns", () => {
       attachments: [{ id: "a1", name: "pic.png", mime: "image/png", path: mislabeled }],
     });
     await until(events, "turn.completed");
-    const content = stdinFrames().find((frame) => frame.type === "user")?.message.content;
-    expect(content[0]).toEqual({
+    const content = stdinFrames().find((frame) => frame.type === "user")?.message?.content as
+      | { type: string; text?: string }[]
+      | undefined;
+    expect(content?.[0]).toEqual({
       type: "image",
       source: {
         type: "base64",
@@ -651,7 +666,7 @@ describe("turns", () => {
       error: expect.stringContaining("Bash needs approval"),
     });
     const answer = stdinFrames().find((frame) => frame.type === "control_response");
-    expect(answer?.response.response.behavior).toBe("deny");
+    expect(answer?.response?.response?.behavior).toBe("deny");
   });
 
   it("asks AskUserQuestion questions and returns the answers keyed by question text", async () => {
@@ -672,8 +687,8 @@ describe("turns", () => {
     await session.answerQuestion(asked.requestId, { q1: "Blue" });
     expect(await until(events, "turn.completed")).toMatchObject({ text: "You chose Blue" });
     const answer = stdinFrames().find((frame) => frame.type === "control_response");
-    expect(answer?.response.response.updatedInput.answers).toEqual({ "Which color?": "Blue" });
-    expect(answer?.response.response.updatedInput.questions[0].question).toBe("Which color?");
+    expect(answer?.response?.response?.updatedInput?.answers).toEqual({ "Which color?": "Blue" });
+    expect(answer?.response?.response?.updatedInput?.questions?.[0]?.question).toBe("Which color?");
     await expect(session.answerQuestion(asked.requestId, { q1: "Red" })).rejects.toThrow(
       /No pending/,
     );

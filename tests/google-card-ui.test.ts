@@ -46,7 +46,7 @@ beforeEach(() => {
     hasPersonalAssistant: true,
     services: [service("calendar"), service("gmail")],
   };
-  vi.mocked(api).mockImplementation(async () => status as never);
+  vi.mocked(api).mockImplementation(async () => status);
   ({ container, root } = mountRoot());
 });
 const render = () => act(async () => root.render(createElement(GoogleCard)));
@@ -75,9 +75,9 @@ describe("the Connect Google card", () => {
     await click("Copy redirect address");
     expect(copied).toHaveBeenCalledWith("https://home.example/google/callback");
     const [clientId, secret] = container.querySelectorAll("input");
-    expect(secret.type).toBe("password");
-    await typeInto(clientId, "id.apps.googleusercontent.com");
-    await typeInto(secret, "secret-value");
+    expect(secret!.type).toBe("password");
+    await typeInto(clientId!, "id.apps.googleusercontent.com");
+    await typeInto(secret!, "secret-value");
     await act(async () => container.querySelector("form")!.requestSubmit());
     expect(write).toHaveBeenCalledWith(
       "/google/client",

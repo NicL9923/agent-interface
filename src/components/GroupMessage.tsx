@@ -18,8 +18,8 @@ import {
 
 export interface GroupMessageProps {
   event: GroupEvent;
-  previous?: GroupEvent;
-  root?: GroupEvent;
+  previous?: GroupEvent | undefined;
+  root?: GroupEvent | undefined;
   members: GroupMember[];
   bots: Bot[];
   userId: string;

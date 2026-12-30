@@ -59,7 +59,7 @@ it("names the assistant and quotes the reply in queued notifications", () => {
     ],
     "cursor-1",
   );
-  expect(JSON.parse(store.notifications.outbox()[0].payload)).toMatchObject({
+  expect(JSON.parse(store.notifications.outbox()[0]!.payload)).toMatchObject({
     title: "Nic's Chief",
     body: "Tailscale is up on the NAS. Run tailscale __status__.",
   });
@@ -132,7 +132,7 @@ it("recovers admission receipts before event discovery so recovered completions 
   );
   await worker.tick();
   expect(store.submissions.submission("request")!.receipt.status).toBe("accepted");
-  expect(store.notifications.outbox()[0].user_id).toBe("one");
+  expect(store.notifications.outbox()[0]!.user_id).toBe("one");
   expect(store.events.cursor()).toBe("recovered");
   store.close();
 });
@@ -142,7 +142,7 @@ it("retains a discovered completion until admission attribution arrives, even af
   expect(store.notifications.outbox()).toHaveLength(0);
   store.submissions.participate("run", "one");
   store.events.enqueueKnownEvents();
-  expect(store.notifications.outbox()[0].user_id).toBe("one");
+  expect(store.notifications.outbox()[0]!.user_id).toBe("one");
   expect(store.events.cursor()).toBe("advanced");
   store.close();
 });
@@ -861,7 +861,7 @@ it("never replaces settled admission with a delayed uncertain or conflicting rec
       const settled = {
         requestId: status,
         status,
-        messageId: status === "accepted" ? "message" : undefined,
+        ...(status === "accepted" ? { messageId: "message" } : {}),
       };
       store.submissions.receipt(settled);
       store.submissions.receipt({ requestId: status, status: "uncertain" });

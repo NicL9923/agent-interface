@@ -108,22 +108,17 @@ async function main(): Promise<void> {
   }
 
   // A missing supervisor must fail rather than spawn a server in the app unit.
-  const baseCommand = ["tmux", "-N", "-f", "/dev/null", "-S", socket];
+  const baseArgs = ["-N", "-f", "/dev/null", "-S", socket];
   if (end) {
-    const exists = spawnSync(
-      baseCommand[0],
-      [...baseCommand.slice(1), "has-session", "-t", `=${session}`],
-      {
+    const exists = spawnSync("tmux", [...baseArgs, "has-session", "-t", `=${session}`], {
+      env,
+      stdio: "ignore",
+    });
+    if (exists.status === 0) {
+      const killed = spawnSync("tmux", [...baseArgs, "kill-session", "-t", `=${session}`], {
         env,
         stdio: "ignore",
-      },
-    );
-    if (exists.status === 0) {
-      const killed = spawnSync(
-        baseCommand[0],
-        [...baseCommand.slice(1), "kill-session", "-t", `=${session}`],
-        { env, stdio: "ignore" },
-      );
+      });
       if (killed.status !== 0) {
         throw new Error("Could not kill terminal session");
       }
@@ -135,7 +130,18 @@ async function main(): Promise<void> {
   // Bursty commands write hundreds of small PTY reads a second; each message carries a burst instead.
   const output = coalesceOutput((data) => emit({ type: "output", data }));
   const child = Bun.spawn(
-    [...baseCommand, "new-session", "-A", "-s", session!, "-c", cwd, env.SHELL, "-l"],
+    [
+      "tmux",
+      ...baseArgs,
+      "new-session",
+      "-A",
+      "-s",
+      session!,
+      "-c",
+      cwd,
+      env.SHELL ?? "/bin/sh",
+      "-l",
+    ],
     {
       cwd,
       env,

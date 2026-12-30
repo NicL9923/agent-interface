@@ -339,7 +339,7 @@ export function createApnsSender(
         } catch {
           /* Empty successful response. */
         }
-        done(undefined, { statusCode, reason });
+        done(undefined, { statusCode, ...(reason !== undefined ? { reason } : {}) });
       });
       request.end(body);
     });
@@ -385,11 +385,12 @@ export function createApnsSender(
   const send: ApnsSender = async (device, payload) => {
     // The collapse ID only replaces a resend of the same notification; clears still match the payload's tag.
     const tag = (JSON.parse(payload) as { tag?: unknown }).tag;
+    const collapseId = typeof tag === "string" && tag ? apnsCollapseId(tag) : undefined;
     await push(device, {
       type: "alert",
       priority: 10,
       ttlSeconds: 86400,
-      collapseId: typeof tag === "string" && tag ? apnsCollapseId(tag) : undefined,
+      ...(collapseId !== undefined ? { collapseId } : {}),
       body: apnsPayload(payload),
       what: "notification",
     });

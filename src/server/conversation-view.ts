@@ -21,7 +21,9 @@ export function shownMessages(
   );
   return messages.map((message) => {
     const sender = senders.get(message.id);
-    return redact.message(sender ? { ...message, origin: undefined, sender } : message);
+    if (!sender) return redact.message(message);
+    const { origin: _origin, ...rest } = message;
+    return redact.message({ ...rest, sender });
   });
 }
 

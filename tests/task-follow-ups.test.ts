@@ -313,7 +313,7 @@ it("links only the active chat and refreshes an existing managed routine at exec
               turns.push({
                 text,
                 key: spec.sessionKey,
-                system: spec.systemPrompt,
+                ...(spec.systemPrompt !== undefined ? { system: spec.systemPrompt } : {}),
                 finish: () => emit({ type: "turn.completed", turnId, text: "Done" }),
               });
             },
@@ -365,10 +365,10 @@ it("links only the active chat and refreshes an existing managed routine at exec
     attachments: [],
   });
   await vi.waitFor(() => expect(turns[0]?.system).toContain(utc));
-  expect(turns[0].system).toContain("task_update");
-  expect(turns[0].system).toContain("use `reminder_create`");
-  expect(turns[0].system).toContain("Sam: America/Chicago");
-  expect(turns[0].system).not.toContain("never promise an exact-time alert");
+  expect(turns[0]!.system).toContain("task_update");
+  expect(turns[0]!.system).toContain("use `reminder_create`");
+  expect(turns[0]!.system).toContain("Sam: America/Chicago");
+  expect(turns[0]!.system).not.toContain("never promise an exact-time alert");
   const tools = createTaskMcpTools(store.tasks, runtime.taskSourceMessageId);
   const track = (sessionKey: string) =>
     tools.callTool(
@@ -381,13 +381,13 @@ it("links only the active chat and refreshes an existing managed routine at exec
     sourceMessageId: null,
   });
   expect(receipt.messageId).toEqual(expect.any(String));
-  expect((await track(turns[0].key)).structuredContent?.task).toMatchObject({
+  expect((await track(turns[0]!.key)).structuredContent?.task).toMatchObject({
     sourceMessageId: receipt.messageId,
   });
   // Only the turn answering this member's message speaks for them.
-  expect(runtime.turnRequester(botId, turns[0].key)).toBe("one");
+  expect(runtime.turnRequester(botId, turns[0]!.key)).toBe("one");
   expect(runtime.turnRequester(botId, "unrelated")).toBeUndefined();
-  turns[0].finish();
+  turns[0]!.finish();
   const saved = await runtime.saveRoutine({
     botId,
     name: "Check-ins",
@@ -408,9 +408,9 @@ it("links only the active chat and refreshes an existing managed routine at exec
     expect(store.nativeRoutines.listRuns(saved.id)[0]?.error).toBeNull();
     expect(turns[1]?.text).toContain("followUpAt");
   });
-  expect(turns[1].text).toContain("America/Chicago");
-  expect(turns[1].text).toContain("[SILENT]");
-  turns[1].finish();
+  expect(turns[1]!.text).toContain("America/Chicago");
+  expect(turns[1]!.text).toContain("[SILENT]");
+  turns[1]!.finish();
 });
 
 it("trims task titles before enforcing TASK_LIMITS on POST /api/tasks", async () => {

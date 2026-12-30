@@ -194,7 +194,8 @@ export function DiscoveryPanel({
         );
       } catch (cause) {
         if (controller.signal.aborted) return;
-        if (connectionLost(cause)) lostSearch.current = [text, filterBot, cursor];
+        if (connectionLost(cause))
+          lostSearch.current = cursor !== undefined ? [text, filterBot, cursor] : [text, filterBot];
         setSearchError((cause as Error).message);
       } finally {
         if (!controller.signal.aborted) {
@@ -322,7 +323,11 @@ export function DiscoveryPanel({
       try {
         value = await request("GET /bots/:botId/history/:sessionId", {
           params,
-          query: { offset, messageId, afterSeq },
+          query: {
+            offset,
+            ...(messageId !== undefined ? { messageId } : {}),
+            ...(afterSeq !== undefined ? { afterSeq } : {}),
+          },
         });
       } catch (error) {
         if (!searchHit || !messageId || !(error instanceof ApiError) || error.status !== 404)
@@ -383,8 +388,11 @@ export function DiscoveryPanel({
                 botId,
                 title,
                 sessionId: item.sessionId!,
-                messageId: item.messageId,
-                offset: item.messageId ? undefined : item.offset,
+                ...(item.messageId !== undefined
+                  ? { messageId: item.messageId }
+                  : item.offset !== undefined
+                    ? { offset: item.offset }
+                    : {}),
               }
             : {
                 kind: "routine",
@@ -407,7 +415,7 @@ export function DiscoveryPanel({
   }
   /** Saves a conversation, or a reply titled from `reply`, its Markdown. */
   async function pin(item: HistorySave, reply?: string) {
-    const key = pinKey(item.botId, item.sessionId!, item.messageId);
+    const key = pinKey(item.botId, item.sessionId, item.messageId);
     if (busy || pinned.has(key)) return;
     await run(
       async ({ current }) => {
@@ -428,7 +436,7 @@ export function DiscoveryPanel({
     );
   }
   const saveControl = (item: HistorySave, reply?: string) => {
-    const key = pinKey(item.botId, item.sessionId!, item.messageId),
+    const key = pinKey(item.botId, item.sessionId, item.messageId),
       done = pinned.has(key);
     return (
       <button
@@ -582,8 +590,9 @@ export function DiscoveryPanel({
                   ))}
                 </article>
               ));
-              return isAgentExchange(run[0]) ? (
-                <AgentExchangeGroup key={run[0].id} messages={run} recipient={name(page.botId)}>
+              const first = run[0];
+              return first && isAgentExchange(first) ? (
+                <AgentExchangeGroup key={first.id} messages={run} recipient={name(page.botId)}>
                   {rows}
                 </AgentExchangeGroup>
               ) : (
@@ -762,6 +771,7 @@ export function DiscoveryPanel({
                   className="saved-row flex items-center gap-2 max-[600px]:items-start"
                   key={item.id}
                 >
+                  {/* oxlint-disable-next-line jsx-a11y/control-has-associated-label -- button text is inside nested span/strong children */}
                   <button
                     className="today-row min-w-0 flex-1"
                     onClick={() =>

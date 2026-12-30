@@ -395,9 +395,12 @@ describe("creating an assistant", () => {
       ["/bots", undefined],
       ["/bots/ranch-hand/avatar", "PUT"],
     ]);
-    expect(vi.mocked(write).mock.calls[0][1]).toMatchObject({ name: "Ranch hand", model: "test" });
-    expect(vi.mocked(write).mock.calls[0][1]).not.toHaveProperty("enabledMcpServers");
-    expect(vi.mocked(write).mock.calls[1][1]).toMatchObject({ mode: "geometric", shape: "cactus" });
+    expect(vi.mocked(write).mock.calls[0]![1]).toMatchObject({ name: "Ranch hand", model: "test" });
+    expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty("enabledMcpServers");
+    expect(vi.mocked(write).mock.calls[1]![1]).toMatchObject({
+      mode: "geometric",
+      shape: "cactus",
+    });
     expect(h.onClose).toHaveBeenCalledTimes(1);
     // The new assistant's chat opens, rather than leaving the person where they were.
     expect(h.onCreated).toHaveBeenCalledWith("ranch-hand");
@@ -487,7 +490,7 @@ describe("creating an assistant", () => {
     });
     await toRole();
     await act(async () => button("Create assistant")!.click());
-    expect(vi.mocked(write).mock.calls[0][1]).not.toHaveProperty("enabledMcpServers");
+    expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty("enabledMcpServers");
     vi.mocked(write).mockClear();
     h.serveWrite("PATCH /bots/ranch-hand");
     h.serveWrite("PUT /bots/ranch-hand/avatar");

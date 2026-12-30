@@ -4,13 +4,13 @@
  * contract and web parity classes, found by name so a new one joins without editing CI, must also
  * have run.
  *
- *   node ios/tools/ci-gate-tests.mjs check build/unit.xcresult
+ *   node ios/tools/ci-gate-tests.ts check build/unit.xcresult
  *
  * Reads the xcresult bundle via xcresulttool and fails closed when the bundle is missing or
  * unreadable, any required class is missing or has no passing tests, or any test fails.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,38 @@ export const TEST_DIRECTORY = fileURLToPath(new URL(`../${TARGET}`, import.meta.
 const PASSING_CASE_RESULTS = new Set(["Passed", "Expected Failure"]);
 const NON_FAILING_CASE_RESULTS = new Set(["Passed", "Expected Failure", "Skipped"]);
 
-export function gateClasses(directory = TEST_DIRECTORY) {
+export interface GateCheckOutcome {
+  ok: boolean;
+  reason: string;
+  gateFailures: string[];
+  missingGateClasses: string[];
+  otherFailures: string[];
+}
+
+interface XcresultNode {
+  name?: unknown;
+  nodeType?: unknown;
+  result?: unknown;
+  children?: unknown;
+}
+
+interface CollectedCase {
+  name: string;
+  result: string;
+}
+
+interface CollectedSuite {
+  results: string[];
+  cases: CollectedCase[];
+}
+
+type ExecFileSyncStringFn = (
+  file: string,
+  args: readonly string[],
+  options: ExecFileSyncOptionsWithStringEncoding,
+) => string;
+
+export function gateClasses(directory = TEST_DIRECTORY): string[] {
   const classes = readdirSync(directory)
     .filter((name) => name.endsWith(".swift"))
     .flatMap((name) => [
@@ -28,35 +59,41 @@ export function gateClasses(directory = TEST_DIRECTORY) {
         /^(?:@MainActor )?final class (\w*(?:Contract\w*|Parity)Tests)\b/gm,
       ),
     ])
-    .map((match) => match[1])
+    .flatMap((match) => (match[1] ? [match[1]] : []))
     .sort();
   // An empty selection would make xcodebuild run nothing, or everything, and pass.
   if (!classes.length) throw new Error(`No contract or parity test class in ${directory}.`);
   return classes;
 }
 
-function isTargetBundle(node) {
-  const type = typeof node?.nodeType === "string" ? node.nodeType.toLowerCase() : "";
+function isTargetBundle(node: XcresultNode): boolean {
+  const type = typeof node.nodeType === "string" ? node.nodeType.toLowerCase() : "";
   if (!type.includes("bundle")) return true;
   return node.name === TARGET || node.name === `${TARGET}.xctest`;
 }
 
-function collectTestCases(node, cases) {
+function collectTestCases(node: unknown, cases: CollectedCase[]): void {
   if (!node || typeof node !== "object") return;
-  if (node.nodeType === "Test Case") {
+  const entry = node as XcresultNode;
+  if (entry.nodeType === "Test Case") {
     cases.push({
-      name: typeof node.name === "string" ? node.name : "(unnamed test)",
-      result: typeof node.result === "string" ? node.result : "Unknown",
+      name: typeof entry.name === "string" ? entry.name : "(unnamed test)",
+      result: typeof entry.result === "string" ? entry.result : "Unknown",
     });
     return;
   }
-  if (!Array.isArray(node.children)) return;
-  for (const child of node.children) collectTestCases(child, cases);
+  if (!Array.isArray(entry.children)) return;
+  for (const child of entry.children) collectTestCases(child, cases);
 }
 
-function collectSuites(nodes, suites, looseFailures) {
-  for (const node of nodes) {
-    if (!node || typeof node !== "object") continue;
+function collectSuites(
+  nodes: readonly unknown[],
+  suites: Map<string, CollectedSuite>,
+  looseFailures: string[],
+): void {
+  for (const rawNode of nodes) {
+    if (!rawNode || typeof rawNode !== "object") continue;
+    const node = rawNode as XcresultNode;
     if (!isTargetBundle(node)) continue;
     if (node.nodeType === "Test Suite" && typeof node.name === "string") {
       let suite = suites.get(node.name);
@@ -73,7 +110,8 @@ function collectSuites(nodes, suites, looseFailures) {
     if (node.nodeType === "Test Case") {
       const result = typeof node.result === "string" ? node.result : "Unknown";
       if (!NON_FAILING_CASE_RESULTS.has(result)) {
-        looseFailures.push(`${node.name ?? "(unnamed test)"} (${result})`);
+        const name = typeof node.name === "string" ? node.name : "(unnamed test)";
+        looseFailures.push(`${name} (${result})`);
       }
       continue;
     }
@@ -81,15 +119,19 @@ function collectSuites(nodes, suites, looseFailures) {
   }
 }
 
-export function evaluateGateResults(payload, requiredClasses) {
+export function evaluateGateResults(
+  payload: unknown,
+  requiredClasses: readonly string[],
+): GateCheckOutcome {
   const required = [...requiredClasses];
-  if (
-    !payload ||
-    typeof payload !== "object" ||
-    Array.isArray(payload) ||
-    !Array.isArray(payload.testNodes) ||
-    payload.testNodes.length === 0
-  ) {
+  const testNodes =
+    payload &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    Array.isArray((payload as { testNodes?: unknown }).testNodes)
+      ? ((payload as { testNodes: unknown[] }).testNodes ?? [])
+      : null;
+  if (!testNodes || testNodes.length === 0) {
     return {
       ok: false,
       reason: "Test result bundle has no testNodes.",
@@ -99,13 +141,13 @@ export function evaluateGateResults(payload, requiredClasses) {
     };
   }
 
-  const suites = new Map();
-  const looseFailures = [];
-  collectSuites(payload.testNodes, suites, looseFailures);
+  const suites = new Map<string, CollectedSuite>();
+  const looseFailures: string[] = [];
+  collectSuites(testNodes, suites, looseFailures);
 
   const requiredSet = new Set(required);
-  const missingGateClasses = [];
-  const gateFailures = [];
+  const missingGateClasses: string[] = [];
+  const gateFailures: string[] = [];
   const otherFailures = [...looseFailures];
 
   for (const className of required) {
@@ -169,7 +211,10 @@ export function evaluateGateResults(payload, requiredClasses) {
   };
 }
 
-export function readResultBundle(bundlePath, execFileSyncImpl = execFileSync) {
+export function readResultBundle(
+  bundlePath: string,
+  execFileSyncImpl: ExecFileSyncStringFn = execFileSync,
+): unknown {
   if (!bundlePath || !existsSync(bundlePath)) {
     throw new Error(`Result bundle not found: ${bundlePath || "(empty path)"}`);
   }
@@ -182,16 +227,25 @@ export function readResultBundle(bundlePath, execFileSyncImpl = execFileSync) {
 }
 
 export function runGateCheck(
-  bundlePath,
+  bundlePath: string,
   {
     directory = TEST_DIRECTORY,
     execFileSyncImpl = execFileSync,
-    writeStdout = (text) => process.stdout.write(text),
-    writeStderr = (text) => process.stderr.write(text),
+    writeStdout = (text: string) => {
+      process.stdout.write(text);
+    },
+    writeStderr = (text: string) => {
+      process.stderr.write(text);
+    },
+  }: {
+    directory?: string;
+    execFileSyncImpl?: ExecFileSyncStringFn;
+    writeStdout?: (text: string) => void;
+    writeStderr?: (text: string) => void;
   } = {},
-) {
+): number {
   const required = gateClasses(directory);
-  let payload;
+  let payload: unknown;
   try {
     payload = readResultBundle(bundlePath, execFileSyncImpl);
   } catch (error) {
@@ -215,7 +269,7 @@ export function runGateCheck(
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, bundlePath] = process.argv.slice(2);
   if (command !== "check" || !bundlePath) {
-    console.error("Usage: ci-gate-tests.mjs check <result-bundle.xcresult>");
+    console.error("Usage: ci-gate-tests.ts check <result-bundle.xcresult>");
     process.exit(2);
   }
   process.exitCode = runGateCheck(bundlePath);

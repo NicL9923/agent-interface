@@ -1,4 +1,4 @@
-/** scripts/pinned-bun.mjs: the one way builds, tests, check-all, the doctor and CI get the pinned Bun. */
+/** scripts/pinned-bun.ts: the one way builds, tests, check-all, the doctor and CI get the pinned Bun. */
 
 import { createHash } from "node:crypto";
 import {
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cachedBun, ensurePinnedBun, findPinnedBun } from "../scripts/pinned-bun.mjs";
+import { cachedBun, ensurePinnedBun, findPinnedBun } from "../scripts/pinned-bun.ts";
 
 const PIN = "7.8.9";
 let root: string;

@@ -63,8 +63,6 @@ export { listOwnerPersonalBots, type HarnessTurnUsage };
 
 /** The runtime ID native harness bots run under. */
 export const harnessRuntimeId = "harness";
-/** How long one round of harness probes answers `/api/bootstrap` before the binaries run again. */
-export const HARNESS_PROBE_TTL_MS = DEFAULT_PROBE_TTL_MS;
 
 const runtimeId = harnessRuntimeId;
 const eventPrefix = `${runtimeId}:`;
@@ -104,7 +102,7 @@ export interface HarnessRuntimeOptions {
   grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
   /** Starts the background native routine scheduler. Default false. */
   startScheduler?: boolean;
-  maxScheduledRuns?: number;
+  maxScheduledRuns?: number | undefined;
   /** Runs crash-recovery queue sweep, initial drain, and optional scheduler on construction. Default true. */
   autoStart?: boolean;
   /** Enables background checkpointing, pre-rotation memory flush, and periodic consolidation. Defaults to `startScheduler`. */
@@ -594,7 +592,12 @@ export function createHarnessRuntime({
     },
     activeTurn(botId) {
       const turn = turnEngine.active(botId);
-      return turn && { runId: turn.runId, origin: turn.handoffOrigin };
+      return turn
+        ? {
+            runId: turn.runId,
+            ...(turn.handoffOrigin !== undefined ? { origin: turn.handoffOrigin } : {}),
+          }
+        : undefined;
     },
     listBots: botManager.listBots,
     botDetail: botManager.botDetail,
@@ -632,11 +635,11 @@ export function createHarnessRuntime({
       return {
         ...result,
         botId,
-        sessionId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
         activity: state,
         version: version(botId),
-        attention,
-        toolCalls: current && [...current.tools.values()],
+        ...(attention !== undefined ? { attention } : {}),
+        ...(current ? { toolCalls: [...current.tools.values()] } : {}),
         files: [
           ...new Map(
             result.messages.flatMap(({ files }) => files ?? []).map((file) => [file.id, file]),
@@ -742,7 +745,17 @@ export function createHarnessRuntime({
         .listRosterBots()
         .filter((bot) => scope.has(bot.id) && availableBot(bot));
       if (bots.length !== scope.size) throw missingBot();
-      return store.search.routineRuns(botIds, query, options);
+      return store.search.routineRuns(botIds, query, options).map((run) => ({
+        id: run.id,
+        routineId: run.routineId,
+        botId: run.botId,
+        routineName: run.routineName,
+        title: run.title,
+        ...(run.preview !== undefined ? { preview: run.preview } : {}),
+        ...(run.error !== undefined ? { error: run.error } : {}),
+        startedAt: run.startedAt,
+        ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
+      }));
     },
     requestSecret,
     requestLogin,
@@ -808,9 +821,11 @@ export function createHarnessRuntime({
       // A routine or group can run alongside a direct chat. Only an unambiguous member turn
       // in the calling session is evidence for the task.
       const turn = turnEngine.toolTurn(botId, sessionKey);
-      if (!turn || !("messages" in turn) || turn.steering) return;
+      if (!turn || !("messages" in turn) || turn.steering) return undefined;
       const prompts = turn.messages.filter((message) => message.role === "user");
-      if (prompts.length === 1 && prompts[0].sender) return prompts[0].id;
+      const first = prompts[0];
+      if (prompts.length === 1 && first?.sender) return first.id;
+      return undefined;
     },
     /** The hand-off the calling session's turn answers, or nothing for any other turn. */
     turnOrigin: (botId: string, sessionKey: string | undefined) => {
@@ -820,14 +835,15 @@ export function createHarnessRuntime({
     turnRequester: (botId: string, sessionKey: string) => {
       // Only a turn answering one member's own messages speaks for them.
       const turn = turnEngine.toolTurn(botId, sessionKey);
-      if (!turn) return;
+      if (!turn) return undefined;
       // A group round speaks for the member whose message started it.
       if (!("messages" in turn)) return turn.requester;
-      if (turn.steering) return;
+      if (turn.steering) return undefined;
       const senders = new Set(
         turn.messages.filter((message) => message.role === "user").map((m) => m.sender?.id),
       );
       if (senders.size === 1) return [...senders][0];
+      return undefined;
     },
     start,
     close() {
@@ -859,7 +875,7 @@ export function createHarnessRuntime({
         turnFollowers.clear();
         rosterWatchers.clear();
         workspaceFiles.clearAclCache();
-        const failures = [...results, ...driverResults].flatMap((result) =>
+        const failures = [...results, ...driverResults].flatMap((result): unknown[] =>
           result.status === "rejected" ? [result.reason] : [],
         );
         if (failures.length) throw new AggregateError(failures, "Harness runtime teardown failed.");
@@ -867,16 +883,16 @@ export function createHarnessRuntime({
     },
   } satisfies Runtime & {
     readonly sweptQueueItems: number;
-    readonly computer?: NativeComputerService;
+    readonly computer?: NativeComputerService | undefined;
     harnessOptions(): Promise<HarnessOption[]>;
     warmSession(botId: string): Promise<void>;
     retireCredentialSessions(credentialId: string): Promise<void>;
     deliverBotMessage(input: {
       sourceBotId: string;
-      sourceSessionKey?: string;
+      sourceSessionKey?: string | undefined;
       targetBotId: string;
       message: string;
-      mayAct?: boolean;
+      mayAct?: boolean | undefined;
     }): Promise<void>;
     requestSecret(
       input: { botId: string; name: string; prompt: string },

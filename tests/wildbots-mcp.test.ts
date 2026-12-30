@@ -199,7 +199,7 @@ describe("WildBots loopback MCP", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const mcp = await listen({ sessionTtlMs: 60_000 });
     const session = mcp.createSessionSpec(personal);
-    const authorization = session.spec.headers!.Authorization;
+    const authorization = session.spec.headers!.Authorization!;
     const incorrect = authorization.slice(0, -1) + (authorization.endsWith("A") ? "B" : "A");
     expect(new URL(session.spec.url!).hostname).toBe("127.0.0.1");
     for (const token of ["", "Bearer malformed", incorrect]) {
@@ -506,7 +506,9 @@ describe("WildBots loopback MCP", () => {
     expect((await send(session, rpc("ping"), { Origin: "https://untrusted.example" })).status).toBe(
       403,
     );
-    const get = await fetch(session.spec.url!, { headers: session.spec.headers });
+    const get = await fetch(session.spec.url!, {
+      headers: session.spec.headers ?? {},
+    });
     expect(get.status).toBe(405);
     expect(get.headers.get("allow")).toBe("POST");
     const wrongType = await send(session, rpc("ping"), { "Content-Type": "text/plain" });
@@ -555,7 +557,7 @@ describe("WildBots loopback MCP", () => {
     const relayCalls: unknown[] = [];
     store.presentations.savePresentation(personal.botId, {
       shared: false,
-      ownerId: personal.ownerId,
+      ...(personal.ownerId !== undefined ? { ownerId: personal.ownerId } : {}),
     });
     const workspaceDir = join(directory, "workspace");
     await mkdir(workspaceDir, { recursive: true });
@@ -692,7 +694,7 @@ describe("WildBots loopback MCP", () => {
                 { name: "wait", description: "Wait", inputSchema: { type: "object" } },
               ],
               callTool(_ctx, _name, _args, signal) {
-                started.resolve(signal!);
+                started.resolve(signal);
                 return finished.promise;
               },
             },
@@ -706,7 +708,7 @@ describe("WildBots loopback MCP", () => {
       signal: client.signal,
       headers: {
         "Content-Type": "application/json",
-        Authorization: session.spec.headers!.Authorization,
+        Authorization: session.spec.headers!.Authorization!,
       },
       body: JSON.stringify(rpc("tools/call", { name: "wait" }, 11)),
     }).catch(() => undefined);
@@ -924,7 +926,7 @@ describe("WildBots mini-vault", () => {
       ["short", "abcde"],
       ["inner", "synthetic.*credential"],
       ["outer", "synthetic.*credential++"],
-    ])
+    ] as const)
       secrets.setSecret(botScope(personal.botId), name, value, "alice");
     expect(
       secrets.redactForBot(
@@ -1209,11 +1211,13 @@ describe("WildBots MCP callbacks", () => {
     const provider = createServer((req, res) => {
       if (req.url === "/generated.webp") {
         downloads.push(req.headers.authorization);
-        return res.end(webp);
+        res.end(webp);
+        return;
       }
       if (req.url !== "/v1/images/generations" || req.method !== "POST") {
         res.statusCode = 404;
-        return res.end();
+        res.end();
+        return;
       }
       const parts: Buffer[] = [];
       req.on("data", (part: Buffer) => parts.push(part));
@@ -1388,7 +1392,8 @@ describe("WildBots MCP callbacks", () => {
     const provider = createServer((req, res) => {
       if (req.url !== "/v1/images/generations" || req.method !== "POST") {
         res.statusCode = 404;
-        return res.end();
+        res.end();
+        return;
       }
       res.end(JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }));
     });
@@ -1468,9 +1473,9 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
   it("advertises RE2-safe object schemas without $schema across all MCP providers for personal and shared contexts", async () => {
     store.presentations.savePresentation(personal.botId, {
       shared: false,
-      ownerId: personal.ownerId,
+      ...(personal.ownerId !== undefined ? { ownerId: personal.ownerId } : {}),
     });
-    store.presentations.savePresentation(shared.botId, { shared: true, ownerId: undefined });
+    store.presentations.savePresentation(shared.botId, { shared: true });
 
     const files = fileSigner(store.files.fileKeys());
     const artifactsDir = join(directory, "artifacts");

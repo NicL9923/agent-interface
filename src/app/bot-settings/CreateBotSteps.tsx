@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import type { ReactNode, SubmitEvent } from "react";
 import { BOT_LIMITS } from "../../shared/limits";
 import type { Avatar as AvatarConfig, Bootstrap } from "../../shared/types";
 import type { BotForm } from "../harness";
@@ -53,7 +53,7 @@ export function CreateBotLookStep({
       }}
     >
       {unavailable}
-      <label>
+      <label htmlFor="create-name">
         Name
         <Input
           id="create-name"
@@ -124,7 +124,7 @@ export function CreateBotRoleStep({
   bootstrap: Bootstrap;
   catalogRefresh: number;
   unavailable: ReactNode;
-  onSubmit: (event: FormEvent) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   onBack: () => void;
   onModelChange: () => void;
   onFavoritesSaved: () => void;

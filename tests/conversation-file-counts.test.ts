@@ -84,7 +84,7 @@ async function setup() {
     return async (query = "?turns=2") => {
       const response = await app.inject({ url: `/api/bots/helper/conversation${query}`, headers });
       expect(response.statusCode).toBe(200);
-      return response.json() as { files: FileRef[]; earlier: number; earlierFiles: number };
+      return response.json<{ files: FileRef[]; earlier: number; earlierFiles: number }>();
     };
   };
   return { store, app, append, reader };

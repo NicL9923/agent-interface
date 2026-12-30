@@ -100,8 +100,8 @@ function MemoryEditor({
   document: MemoryDocument;
   botId: string;
   busy: boolean;
-  filter?: string;
-  notice?: string;
+  filter?: string | undefined;
+  notice?: string | undefined;
   onSaved: (target: string, memory: ProfileMemory) => void;
   onDirty: (target: string, dirty: boolean) => void;
   onEdit: (target: string) => void;
@@ -469,20 +469,21 @@ export function MemoryPanel({
       ...previous,
       [target]: result.refresh?.message || "Saved.",
     }));
-    setMemory((previous) =>
-      previous
-        ? {
-            ...previous,
-            refresh: result.refresh,
-            notice: result.notice,
-            documents: previous.documents.map((document) =>
-              document.target === target
-                ? result.documents.find((updated) => updated.target === target) || document
-                : document,
-            ),
-          }
-        : result,
-    );
+    setMemory((previous) => {
+      if (!previous) return result;
+      const next: ProfileMemory = {
+        ...previous,
+        notice: result.notice,
+        documents: previous.documents.map((document) =>
+          document.target === target
+            ? result.documents.find((updated) => updated.target === target) || document
+            : document,
+        ),
+      };
+      if (result.refresh !== undefined) next.refresh = result.refresh;
+      else delete next.refresh;
+      return next;
+    });
   };
   const reload = () => {
     setConfirmReload(false);

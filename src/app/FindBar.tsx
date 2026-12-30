@@ -52,10 +52,10 @@ export function FindBar({
   const [remote, setRemote] = useState<{
     query: string;
     hits: SearchHit[];
-    cursor?: string;
-    loading?: boolean;
-    partial?: boolean;
-    failed?: boolean;
+    cursor?: string | undefined;
+    loading?: boolean | undefined;
+    partial?: boolean | undefined;
+    failed?: boolean | undefined;
   } | null>(null);
   const [selected, setSelected] = useState<FindMatch | null>(null);
   const needle = query.trim();
@@ -66,7 +66,7 @@ export function FindBar({
   const scanState = useRef<{
     query: string;
     scroll: HTMLDivElement | null;
-    timer?: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout> | undefined;
   }>({ query: "", scroll: null });
   useEffect(() => () => clearTimeout(scanState.current.timer), []);
   const runScan = useStableCallback(() => {
@@ -150,14 +150,15 @@ export function FindBar({
     () => (localResult.needle === needle ? localResult.matches : []),
     [localResult, needle],
   );
+  const sessionId = conversation?.sessionId;
   const matches = useMemo(
     () =>
       mergeFindMatches(local, remote?.query === needle ? remote.hits : [], {
         botId,
-        sessionId: conversation?.sessionId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
         loadedIds: localResult.loadedIds,
       }),
-    [local, remote, needle, botId, conversation?.sessionId, localResult.loadedIds],
+    [local, remote, needle, botId, sessionId, localResult.loadedIds],
   );
   const chosen = selected
     ? matches.findIndex(
@@ -212,6 +213,7 @@ export function FindBar({
       return;
     }
     const next = matches[(index + delta + matches.length) % matches.length];
+    if (!next) return;
     setSelected(next);
     setOpenedRemoteId(next.loaded ? null : next.messageId);
     openMessage(next.messageId, true, needle, next.occurrence);
@@ -233,6 +235,7 @@ export function FindBar({
             ? "0 loaded · older history unavailable"
             : "No matches";
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Delegates Escape from the search input and toolbar buttons inside the search landmark.
     <div
       className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(500px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
       role="search"

@@ -10,11 +10,11 @@ import type {
 
 /** One harness session whose turns finish only when the test says so. */
 export class ScriptedSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
+  private listener: ((event: HarnessEvent) => void) | undefined;
   readonly providerSessionId = `provider-${randomUUID()}`;
   readonly turns: HarnessTurnInput[] = [];
   readonly steers: HarnessTurnInput[] = [];
-  steer?: HarnessSession["steer"];
+  steer?: (input: HarnessTurnInput) => Promise<void>;
 
   constructor(
     readonly id: string,

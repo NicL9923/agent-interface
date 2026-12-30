@@ -91,7 +91,7 @@ function LearningProposalCard({
 }: {
   item: TodayLearningProposal;
   onDone: () => void;
-  onOpenMemory?: () => void;
+  onOpenMemory?: (() => void) | undefined;
   onError: (message: string) => void;
 }) {
   const review = useAction();
@@ -456,15 +456,16 @@ export function TodayPanel({
   function refreshTasks(saved?: NativeTask) {
     // Keep the acknowledged revision usable even if the subsequent overview fails.
     if (saved) {
-      today.setData(
-        (current) =>
-          current && {
-            ...current,
-            tasks: current.tasks?.map((item) =>
-              item.id === saved.id && item.revision <= saved.revision ? saved : item,
-            ),
-          },
-      );
+      today.setData((current) => {
+        if (!current) return current;
+        if (!current.tasks) return current;
+        return {
+          ...current,
+          tasks: current.tasks.map((item) =>
+            item.id === saved.id && item.revision <= saved.revision ? saved : item,
+          ),
+        };
+      });
     }
     return reload();
   }
@@ -515,20 +516,20 @@ export function TodayPanel({
   function reviewed(entry: TodayReadyDraft) {
     // Drop any poll started before this receipt. Keep other cards and newer revisions.
     const key = draftKey(entry);
-    today.setData(
-      (current) =>
-        current && {
-          ...current,
-          readyDrafts: current.readyDrafts?.filter((item) => draftKey(item) !== key),
-        },
-    );
+    today.setData((current) => {
+      if (!current || !current.readyDrafts) return current;
+      return {
+        ...current,
+        readyDrafts: current.readyDrafts.filter((item) => draftKey(item) !== key),
+      };
+    });
     void reload();
   }
 
   const pendingTaskRequest = useRef<{ key: string; requestId: string } | null>(null);
   const taskEdits = useEditRevision();
 
-  function submitNewTask(event: React.FormEvent) {
+  function submitNewTask(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const target = assigned?.id;
     const title = taskTitle.trim();

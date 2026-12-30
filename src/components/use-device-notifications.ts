@@ -65,6 +65,7 @@ function environmentIssue(vapid?: string): { message: string; blocked?: boolean 
         "Notifications are blocked for this app. Allow them in your browser or device settings, then return here.",
       blocked: true,
     };
+  return undefined;
 }
 const initialState = {
   enabled: false,

@@ -6,18 +6,14 @@ import { createGrokDriver, type GrokDriverOptions } from "./grok-driver.js";
 import { createPiDriver, type PiDriverOptions } from "./pi-driver.js";
 
 export * from "./driver.js";
-export { createAntigravityDriver, type AntigravityDriverOptions } from "./antigravity-driver.js";
-export { createClaudeDriver, type ClaudeDriverOptions } from "./claude-driver.js";
-export { createCodexDriver, type CodexDriverOptions } from "./codex-driver.js";
-export { createGrokDriver, type GrokDriverOptions } from "./grok-driver.js";
-export { createPiDriver, type PiDriverOptions } from "./pi-driver.js";
+export { type AntigravityDriverOptions } from "./antigravity-driver.js";
+export { type ClaudeDriverOptions } from "./claude-driver.js";
+export { type CodexDriverOptions } from "./codex-driver.js";
+export { type GrokDriverOptions } from "./grok-driver.js";
+export { type PiDriverOptions } from "./pi-driver.js";
 export {
   createHarnessRuntime,
-  harnessRuntimeId,
-  HARNESS_PROBE_TTL_MS,
   listOwnerPersonalBots,
-  type HarnessRuntime,
-  type HarnessRuntimeOptions,
   type HarnessVoiceDelegate,
 } from "./runtime.js";
 export * from "./session-coordinator.js";

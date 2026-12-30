@@ -309,7 +309,7 @@ describe("phone navigation", () => {
       ["Memory & learning", "What it remembers and learns"],
     ]);
     expect(title().textContent).toBe("Shared");
-    await act(async () => rows()[1].click());
+    await act(async () => rows()[1]!.click());
     expect(title().textContent).toBe("Behavior");
     expect(document.activeElement).toBe(title());
     expect(h.container.querySelector("#assistant-instructions")).not.toBeNull();
@@ -322,7 +322,7 @@ describe("phone navigation", () => {
 
   it("keeps unsaved changes and Save across the list", async () => {
     await compact();
-    await act(async () => rows()[1].click());
+    await act(async () => rows()[1]!.click());
     await typeInto(
       h.container.querySelector<HTMLTextAreaElement>("#assistant-instructions")!,
       "Phone edit",
@@ -331,7 +331,7 @@ describe("phone navigation", () => {
       h.container.querySelector<HTMLButtonElement>('[aria-label="All settings"]')!.click(),
     );
     expect(h.saveButton().disabled).toBe(false);
-    await act(async () => rows()[1].click());
+    await act(async () => rows()[1]!.click());
     expect(h.container.querySelector<HTMLTextAreaElement>("#assistant-instructions")!.value).toBe(
       "Phone edit",
     );
@@ -339,7 +339,7 @@ describe("phone navigation", () => {
 
   it("switches layouts on viewport changes and cleans up its media listener", async () => {
     const media = await compact();
-    const changed = media.addEventListener.mock.calls[0][1] as () => void;
+    const changed = media.addEventListener.mock.calls[0]![1] as () => void;
     media.matches = false;
     await act(async () => changed());
     expect(
@@ -447,7 +447,8 @@ it("loads roster detail before showing a writable settings form", async () => {
       finish = resolve;
     }),
   );
-  await h.render({ bot: { ...bot, instructions: undefined } });
+  const { instructions: _omit, ...noInstructions } = bot;
+  await h.render({ bot: noInstructions });
   expect(h.container.querySelector("form")).toBeNull();
   await act(async () =>
     finish({ ...bot, instructions: "Saved instructions", enabledMcpServers: ["calendar"] }),

@@ -70,6 +70,7 @@ async function setup(
     const id = target.env?.TEST_ACCOUNT_ID ?? target.harness;
     probeCalls.push(id);
     const result = probes[id];
+    if (result === undefined) throw new Error(`No usage probe configured for ${id}`);
     if (result instanceof Error) throw result;
     return await result;
   });
@@ -257,10 +258,10 @@ it("lists visible provider accounts ordered by tightest account-wide limit and h
   const s = await setup();
   const response = await s.get();
   expect(response.statusCode).toBe(200);
-  const { accounts, unavailableBots } = response.json() as {
+  const { accounts, unavailableBots } = response.json<{
     accounts: UsageAccount[];
     unavailableBots: string[];
-  };
+  }>();
   expect(unavailableBots).toEqual([]);
   // Codex is at 95% weekly, Claude's account-wide week is 85% (Opus 99% is model-scoped).
   expect(accounts.map((row) => [row.provider, row.botIds, row.bankedResets])).toEqual([
@@ -268,7 +269,7 @@ it("lists visible provider accounts ordered by tightest account-wide limit and h
     ["anthropic", ["helper"], 0],
   ]);
   // Owner "two" sees their private account as well.
-  const own = (await s.get("", s.owner)).json() as { accounts: UsageAccount[] };
+  const own = (await s.get("", s.owner)).json<{ accounts: UsageAccount[] }>();
   expect(own.accounts.find((row) => row.botIds.includes("private"))?.title).toBe("Two's Claude");
 });
 
@@ -307,7 +308,7 @@ it("keeps transient probe failures for 15 seconds and retries after the refresh 
     },
   });
   const reads = (id: string) => s.probeCalls.filter((entry) => entry === id).length;
-  const first = (await s.get()).json() as { accounts: UsageAccount[] };
+  const first = (await s.get()).json<{ accounts: UsageAccount[] }>();
   expect(first.accounts.find((row) => row.provider === "anthropic")).not.toHaveProperty(
     "transient",
   );
@@ -323,7 +324,7 @@ it("keeps transient probe failures for 15 seconds and retries after the refresh 
   await s.get();
   expect([reads("cred-codex"), reads("cred-claude")]).toEqual([1, 1]);
   s.advance(USAGE_REFRESH_MS);
-  const after = (await s.get()).json() as { accounts: UsageAccount[] };
+  const after = (await s.get()).json<{ accounts: UsageAccount[] }>();
   expect([reads("cred-codex"), reads("cred-claude")]).toEqual([2, 2]);
   expect(
     after.accounts.find((row) => row.provider === "openai-codex")?.windows[0]?.usedPercent,
@@ -370,7 +371,7 @@ const codex = (body: Overview) => body.accounts.find((row) => row.provider === "
 
 it("answers a read past its minute at once from the last one while one background read replaces it", async () => {
   const s = await setup({ probes: { "cred-codex": weekly(40) } });
-  const first = (await s.get()).json() as Overview;
+  const first = (await s.get()).json<Overview>();
   expect(first).not.toHaveProperty("refreshing");
   const firstFetchedAt = codex(first).fetchedAt;
   const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
@@ -381,7 +382,7 @@ it("answers a read past its minute at once from the last one while one backgroun
   // The provider has not answered, yet both readers get the last read now, told it is being replaced.
   const [a, b] = await Promise.all([s.get(), s.get()]);
   for (const response of [a, b]) {
-    const body = response.json() as Overview;
+    const body = response.json<Overview>();
     expect(body.refreshing).toBe(true);
     expect(codex(body).windows[0]?.usedPercent).toBe(40);
     expect(codex(body).fetchedAt).toBe(firstFetchedAt);
@@ -390,7 +391,7 @@ it("answers a read past its minute at once from the last one while one backgroun
 
   next.settle(weekly(70));
   await vi.waitFor(async () => {
-    const body = (await s.get()).json() as Overview;
+    const body = (await s.get()).json<Overview>();
     expect(body).not.toHaveProperty("refreshing");
     expect(codex(body).windows[0]?.usedPercent).toBe(70);
   });
@@ -402,21 +403,21 @@ it("waits for the provider on Refresh rather than answering from an older read",
   await s.get();
   s.advance(USAGE_REFRESH_MS);
   s.probes["cred-codex"] = weekly(55);
-  const body = (await s.get("?refresh=1")).json() as Overview;
+  const body = (await s.get("?refresh=1")).json<Overview>();
   expect(body).not.toHaveProperty("refreshing");
   expect(codex(body).windows[0]?.usedPercent).toBe(55);
 });
 
 it("opens on the kept read after a restart, and asks the provider again only once it is a minute old", async () => {
   const s = await setup({ probes: { "cred-codex": weekly(40) } });
-  const before = (await s.get()).json() as Overview;
+  const before = (await s.get()).json<Overview>();
   const reads = () => s.probeCalls.filter((id) => id === "cred-codex").length;
   expect(reads()).toBe(1);
 
   // A restart within the minute answers from the database without asking the provider.
   s.advance(USAGE_KEPT_MS - 1);
   await s.restart();
-  const soon = (await s.get()).json() as Overview;
+  const soon = (await s.get()).json<Overview>();
   expect(soon).not.toHaveProperty("refreshing");
   expect(codex(soon).windows).toEqual(codex(before).windows);
   expect(codex(soon).fetchedAt).toBe(codex(before).fetchedAt);
@@ -427,17 +428,17 @@ it("opens on the kept read after a restart, and asks the provider again only onc
   await s.restart();
   const next = held();
   s.probes["cred-codex"] = next.promise;
-  const later = (await s.get()).json() as Overview;
+  const later = (await s.get()).json<Overview>();
   expect(later.refreshing).toBe(true);
   expect(codex(later).windows[0]?.usedPercent).toBe(40);
   expect(reads()).toBe(2);
   next.settle(weekly(80));
   await vi.waitFor(async () =>
-    expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(80),
+    expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(80),
   );
   // The new read is the one kept for the next restart.
   await s.restart();
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(80);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(80);
   expect(reads()).toBe(2);
 });
 
@@ -447,10 +448,10 @@ it("never keeps a failed read across a restart, so it cannot replace the last go
   s.advance(USAGE_KEPT_MS);
   s.probes["cred-codex"] = { ...weekly(0), windows: [], transient: true };
   // The stale good read answers; the background read fails.
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(s.probeCalls.filter((id) => id === "cred-codex")).toHaveLength(2));
   await s.restart();
-  const body = (await s.get()).json() as Overview;
+  const body = (await s.get()).json<Overview>();
   expect(codex(body).windows[0]?.usedPercent).toBe(40);
 });
 
@@ -460,25 +461,25 @@ it("keeps showing the last good read after a failed background read, and asks ag
   await s.get();
   s.advance(USAGE_KEPT_MS);
   s.probes["cred-codex"] = { ...weekly(0), windows: [], transient: true };
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(reads()).toBe(2));
 
   // Within the retry window the good read still answers, marked as waiting on a newer one.
   s.advance(1_000);
-  const held = (await s.get()).json() as Overview;
+  const held = (await s.get()).json<Overview>();
   expect(held.refreshing).toBe(true);
   expect(codex(held).windows[0]?.usedPercent).toBe(40);
   // Refresh is throttled by the same window rather than waiting on the provider again.
-  const refreshed = (await s.get("?refresh=1")).json() as Overview;
+  const refreshed = (await s.get("?refresh=1")).json<Overview>();
   expect(codex(refreshed).windows[0]?.usedPercent).toBe(40);
   expect(reads()).toBe(2);
 
   // Once the window passes the provider is asked again, and its good answer replaces the kept one.
   s.advance(USAGE_REFRESH_MS);
   s.probes["cred-codex"] = weekly(65);
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(async () => {
-    const body = (await s.get()).json() as Overview;
+    const body = (await s.get()).json<Overview>();
     expect(body).not.toHaveProperty("refreshing");
     expect(codex(body).windows[0]?.usedPercent).toBe(65);
   });
@@ -491,7 +492,7 @@ it("returns the same held reading on a failed explicit refresh and the next back
   s.advance(USAGE_REFRESH_MS);
   s.probes["cred-codex"] = { windows: [], transient: true };
   for (const query of ["?refresh=1", ""]) {
-    const body = (await s.get(query)).json() as Overview;
+    const body = (await s.get(query)).json<Overview>();
     expect(codex(body).windows[0]?.usedPercent).toBe(40);
     expect(body.refreshing).toBe(true);
   }
@@ -506,17 +507,17 @@ it("expires a held reading during the retry window without probing again early",
   s.probes["cred-codex"] = { windows: [], transient: true };
   await s.get("?refresh=1");
   s.advance(USAGE_HELD_MS - 1);
-  const last = (await s.get("?refresh=1")).json() as Overview;
+  const last = (await s.get("?refresh=1")).json<Overview>();
   expect(codex(last).windows[0]?.usedPercent).toBe(40);
   expect(last.refreshing).toBe(true);
   s.advance(1);
-  const expired = (await s.get("?refresh=1")).json() as Overview;
+  const expired = (await s.get("?refresh=1")).json<Overview>();
   expect(codex(expired).windows).toEqual([]);
   expect(expired).not.toHaveProperty("refreshing");
   expect(reads()).toBe(3);
   s.advance(USAGE_REFRESH_MS);
   s.probes["cred-codex"] = weekly(72);
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(72);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(72);
   expect(reads()).toBe(4);
 });
 
@@ -527,20 +528,20 @@ it("shows the failure once reads have failed for five minutes, so a signed-out a
   // Every read from here fails the way a signed-out CLI does. The first failure starts the clock.
   s.probes["cred-codex"] = { windows: [], transient: true };
   s.advance(USAGE_KEPT_MS);
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(reads()).toBe(2));
 
   // A failure short of five minutes in still leaves the good read standing in.
   s.advance(USAGE_HELD_MS - USAGE_REFRESH_MS - 1);
-  expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+  expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
   await vi.waitFor(() => expect(reads()).toBe(3));
-  const young = (await s.get()).json() as Overview;
+  const young = (await s.get()).json<Overview>();
   expect(young.refreshing).toBe(true);
   expect(codex(young).windows[0]?.usedPercent).toBe(40);
 
   // The failure that lands exactly five minutes after the first one takes its place.
   s.advance(USAGE_REFRESH_MS + 1);
-  const old = (await s.get()).json() as Overview;
+  const old = (await s.get()).json<Overview>();
   expect(reads()).toBe(4);
   expect(old).not.toHaveProperty("refreshing");
   expect(codex(old).windows).toEqual([]);
@@ -548,7 +549,7 @@ it("shows the failure once reads have failed for five minutes, so a signed-out a
   // A good answer replaces the failure as soon as the provider gives one.
   s.advance(USAGE_REFRESH_MS);
   s.probes["cred-codex"] = weekly(65);
-  const back = (await s.get()).json() as Overview;
+  const back = (await s.get()).json<Overview>();
   expect(back).not.toHaveProperty("refreshing");
   expect(codex(back).windows[0]?.usedPercent).toBe(65);
 });
@@ -566,11 +567,11 @@ it.each([
     s.advance(USAGE_HELD_MS + USAGE_KEPT_MS);
     if (restart) await s.restart();
     s.probes["cred-codex"] = { windows: [], transient: true };
-    expect(codex((await s.get()).json() as Overview).windows[0]?.usedPercent).toBe(40);
+    expect(codex((await s.get()).json<Overview>()).windows[0]?.usedPercent).toBe(40);
     await vi.waitFor(() => expect(reads()).toBe(2));
 
     // One blip does not blank the panel; the old numbers stay, marked as waiting on newer ones.
-    const after = (await s.get()).json() as Overview;
+    const after = (await s.get()).json<Overview>();
     expect(after.refreshing).toBe(true);
     expect(codex(after).windows[0]?.usedPercent).toBe(40);
 
@@ -578,7 +579,7 @@ it.each([
     s.probes["cred-codex"] = weekly(65);
     await s.get();
     await vi.waitFor(async () => {
-      const body = (await s.get()).json() as Overview;
+      const body = (await s.get()).json<Overview>();
       expect(body).not.toHaveProperty("refreshing");
       expect(codex(body).windows[0]?.usedPercent).toBe(65);
     });

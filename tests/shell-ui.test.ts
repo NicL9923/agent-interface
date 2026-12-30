@@ -85,22 +85,20 @@ beforeEach(() => {
     files: [],
     activity: { state: "idle" },
   };
-  vi.mocked(api).mockImplementation(
-    async <T>(path: string) =>
-      (path === "/bootstrap?roster=lean"
-        ? boot
-        : path.endsWith("/draft")
-          ? { text: "", attachments: [] }
-          : /^\/bots\/\w+\/conversation\?/.test(path)
-            ? { ...conversation, botId: path.split("/")[2] }
-            : path.startsWith("/search")
-              ? { hits: [], unavailableBots: [] }
-              : null) as T,
+  vi.mocked(api).mockImplementation(async (path: string) =>
+    path === "/bootstrap?roster=lean"
+      ? boot
+      : path.endsWith("/draft")
+        ? { text: "", attachments: [] }
+        : /^\/bots\/\w+\/conversation\?/.test(path)
+          ? { ...conversation, botId: path.split("/")[2] }
+          : path.startsWith("/search")
+            ? { hits: [], unavailableBots: [] }
+            : null,
   );
   const preferences = preferenceServer(() => boot.preferences);
-  vi.mocked(write).mockImplementation(
-    async <T>(path: string, value?: unknown) =>
-      (path === "/preferences" ? preferences(value) : {}) as T,
+  vi.mocked(write).mockImplementation(async (path: string, value?: unknown) =>
+    path === "/preferences" ? preferences(value) : {},
   );
   mount = mountRoot();
 });
@@ -152,6 +150,7 @@ describe("command palette", () => {
     expect(activeOption()).toBe('Search messages for "kitch"');
     await key({ key: "ArrowUp" }, paletteInput());
     // Safari's Enter that confirms an IME word reports isComposing false and keyCode 229. It only confirms the word.
+    // oxlint-disable-next-line typescript/no-deprecated -- Safari IME keydown reports keyCode 229 (WebKit bug 165004)
     await key({ key: "Enter", keyCode: 229 }, paletteInput());
     expect(palette()?.open).toBe(true);
     await key({ key: "Enter" }, paletteInput());
@@ -339,7 +338,7 @@ describe("keyboard shortcuts", () => {
   });
 
   it("never names another assistant's run, even from the commit that opens an assistant before its own conversation replaces the last one", async () => {
-    boot.bots[1].activity = "working";
+    boot.bots[1]!.activity = "working";
     conversation = { ...conversation, activity: { state: "working", runId: "shared-run" } };
     await render();
     // The commit that first shows Kitchen still holds Shared's conversation, and its Stop handler is live until the next one.
@@ -426,9 +425,8 @@ describe("undo toast", () => {
   it("saves a pin and its undo as the pins alone, keeping another device's newer theme", async () => {
     const server = preferenceServer(() => ({ ...boot.preferences, theme: "dark" }));
     let stored = boot.preferences;
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, value?: unknown) =>
-        (path === "/preferences" ? (stored = server(value)) : {}) as T,
+    vi.mocked(write).mockImplementation(async (path: string, value?: unknown) =>
+      path === "/preferences" ? (stored = server(value)) : {},
     );
     await render();
     await pinFromMenu("Shared", "Pin to top");
@@ -481,7 +479,7 @@ describe("undo toast", () => {
   });
 
   it("leaves with the account that made the change, and its Undo never acts for another", async () => {
-    boot.bots[0] = { ...boot.bots[0], shared: false, ownerId: "one", name: "Private ledger" };
+    boot.bots[0] = { ...boot.bots[0]!, shared: false, ownerId: "one", name: "Private ledger" };
     await render();
     await pinFromMenu("Private ledger", "Pin to top");
     expect(toast()?.textContent).toContain("Pinned Private ledger");
@@ -490,7 +488,7 @@ describe("undo toast", () => {
     boot = {
       ...boot,
       user: { id: "two", name: "Two", email: "two@example.test" },
-      bots: [boot.bots[1]],
+      bots: [boot.bots[1]!],
       preferences: { ...defaultPreferences, startPage: "assistant" },
     };
     await act(async () => window.dispatchEvent(new Event("focus")));
@@ -509,8 +507,8 @@ describe("undo toast", () => {
 
   it("is dismissed by signing out, and does not come back when the same person signs in again", async () => {
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
-      path === "/auth/config" ? ({ localDevAuth: true } as T) : (original(path) as Promise<T>),
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path === "/auth/config" ? { localDevAuth: true } : original(path),
     );
     await render();
     await pinFromMenu("Shared", "Pin to top");
@@ -673,14 +671,19 @@ describe("composer", () => {
       });
     const sends = () =>
       vi.mocked(write).mock.calls.filter(([path]) => path === "/bots/shared/messages");
+    const withKeyCode = (init: KeyboardEventInit, keyCode: number): KeyboardEventInit => ({
+      ...init,
+      // oxlint-disable-next-line typescript/no-deprecated -- Safari IME keydown reports keyCode 229 (WebKit bug 165004)
+      keyCode,
+    });
     // Safari ends the composition first, so this keydown has isComposing false and only keyCode 229 gives it away.
-    await press({ key: "ArrowUp", isComposing: false, keyCode: 229 });
+    await press(withKeyCode({ key: "ArrowUp", isComposing: false }, 229));
     expect(field().value).toBe("");
     await typeInto(field(), "こんにちは");
-    await press({ key: "Enter", isComposing: false, keyCode: 229 });
+    await press(withKeyCode({ key: "Enter", isComposing: false }, 229));
     expect(sends()).toEqual([]);
     expect(field().value).toBe("こんにちは");
-    await press({ key: "Enter", keyCode: 13 });
+    await press(withKeyCode({ key: "Enter" }, 13));
     expect(sends().map(([, body]) => (body as { text: string }).text)).toEqual(["こんにちは"]);
   });
 
@@ -715,11 +718,17 @@ describe("composer", () => {
      * Presses a key in the message box, then does what a browser does when the page leaves the key
      * alone: Enter inserts a line break at the caret. Returns whether the page left it alone.
      */
+    const withKeyCode = (init: KeyboardEventInit, keyCode: number): KeyboardEventInit => ({
+      ...init,
+      // oxlint-disable-next-line typescript/no-deprecated -- Safari IME keydown reports keyCode 229 (WebKit bug 165004)
+      keyCode,
+    });
     const press = (init: KeyboardEventInit) =>
       act(async () => {
         const unhandled = field().dispatchEvent(
           new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
         );
+        // oxlint-disable-next-line typescript/no-deprecated -- matches Safari IME keyCode 229 check in src/app/ime.ts
         if (unhandled && init.key === "Enter" && init.keyCode !== 229) {
           const value = `${field().value}\n`;
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
@@ -736,7 +745,7 @@ describe("composer", () => {
       await render();
       expect(hint()).toBe("enter");
       await typeInto(field(), "Feed the horses");
-      expect(await press({ key: "Enter", keyCode: 13 })).toBe(true);
+      expect(await press(withKeyCode({ key: "Enter" }, 13))).toBe(true);
       expect(field().value).toBe("Feed the horses\n");
       expect(sends()).toEqual([]);
       await typeInto(field(), "Feed the horses\nand the dogs");
@@ -754,10 +763,10 @@ describe("composer", () => {
       await render();
       expect(hint()).toBe("send");
       await typeInto(field(), "Feed the horses");
-      expect(await press({ key: "Enter", shiftKey: true, keyCode: 13 })).toBe(true);
+      expect(await press(withKeyCode({ key: "Enter", shiftKey: true }, 13))).toBe(true);
       expect(field().value).toBe("Feed the horses\n");
       expect(sends()).toEqual([]);
-      expect(await press({ key: "Enter", keyCode: 13 })).toBe(false);
+      expect(await press(withKeyCode({ key: "Enter" }, 13))).toBe(false);
       expect(sends()).toEqual(["Feed the horses\n"]);
     });
 
@@ -769,7 +778,7 @@ describe("composer", () => {
       for (const key of ["Shift", "CapsLock", "Tab"])
         await press({ key, shiftKey: key === "Shift" });
       expect(hint()).toBe("enter");
-      expect(await press({ key: "Enter", keyCode: 13 })).toBe(true);
+      expect(await press(withKeyCode({ key: "Enter" }, 13))).toBe(true);
       expect(field().value).toBe("Feed the horses\n");
       expect(sends()).toEqual([]);
     });
@@ -792,12 +801,16 @@ describe("composer", () => {
       await render();
       await typeInto(field(), "Feed the horses");
       expect(
-        await press({
-          key: "Enter",
-          keyCode: 13,
-          ctrlKey: modifier === "Ctrl",
-          metaKey: modifier === "Cmd",
-        }),
+        await press(
+          withKeyCode(
+            {
+              key: "Enter",
+              ctrlKey: modifier === "Ctrl",
+              metaKey: modifier === "Cmd",
+            },
+            13,
+          ),
+        ),
       ).toBe(false);
       expect(sends()).toEqual(["Feed the horses"]);
     });
@@ -826,7 +839,7 @@ describe("composer", () => {
       await connect(false);
       expect(hint()).toBe("enter");
       await typeInto(field(), "Feed the horses");
-      expect(await press({ key: "Enter", keyCode: 13 })).toBe(true);
+      expect(await press(withKeyCode({ key: "Enter" }, 13))).toBe(true);
       expect(sends()).toEqual([]);
     });
 
@@ -872,12 +885,16 @@ describe("composer", () => {
         await render();
         await typeInto(field(), "こんにちは");
         expect(
-          await press({
-            key: "Enter",
-            ctrlKey: keys === "Ctrl+Enter",
-            isComposing: false,
-            keyCode: 229,
-          }),
+          await press(
+            withKeyCode(
+              {
+                key: "Enter",
+                ctrlKey: keys === "Ctrl+Enter",
+                isComposing: false,
+              },
+              229,
+            ),
+          ),
         ).toBe(true);
         expect(field().value).toBe("こんにちは");
         expect(sends()).toEqual([]);
@@ -890,7 +907,9 @@ describe("composer", () => {
     vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) =>
       path === "/bots/shared/messages"
         ? new Promise<T>(() => {})
-        : ((path === "/preferences" ? preferenceServer(() => boot.preferences)(value) : {}) as T),
+        : path === "/preferences"
+          ? preferenceServer(() => boot.preferences)(value)
+          : {},
     );
     await render();
     await typeInto(field(), "Feed the horses");
@@ -944,7 +963,7 @@ describe("composer", () => {
     await paste("short");
     expect(uploadFile).not.toHaveBeenCalled();
     await paste("a".repeat(40_000));
-    const file = vi.mocked(uploadFile).mock.calls[0]![1] as File;
+    const file = vi.mocked(uploadFile).mock.calls[0]![1];
     expect([file.name, file.type, file.size]).toEqual(["Pasted text.txt", "text/plain", 40_000]);
     expect(mount.container.querySelector("#composer-paste-status")?.textContent).toContain(
       "attached as Pasted text.txt",
@@ -953,25 +972,23 @@ describe("composer", () => {
   });
 
   it("discards an unconfirmed send after a warning and keeps its text in the draft", async () => {
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, value?: unknown) =>
-        (path === "/bots/shared/messages"
-          ? { requestId: (value as { requestId: string }).requestId, status: "uncertain" }
-          : path === "/preferences"
-            ? preferenceServer(() => boot.preferences)(value)
-            : {}) as T,
+    vi.mocked(write).mockImplementation(async (path: string, value?: unknown) =>
+      path === "/bots/shared/messages"
+        ? { requestId: (value as { requestId: string }).requestId, status: "uncertain" }
+        : path === "/preferences"
+          ? preferenceServer(() => boot.preferences)(value)
+          : {},
     );
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bootstrap?roster=lean"
-          ? boot
-          : path.endsWith("/draft")
-            ? { text: "", attachments: [] }
-            : path.startsWith("/submissions/")
-              ? { status: "uncertain" }
-              : /^\/bots\/\w+\/conversation\?/.test(path)
-                ? conversation
-                : null) as T,
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path === "/bootstrap?roster=lean"
+        ? boot
+        : path.endsWith("/draft")
+          ? { text: "", attachments: [] }
+          : path.startsWith("/submissions/")
+            ? { status: "uncertain" }
+            : /^\/bots\/\w+\/conversation\?/.test(path)
+              ? conversation
+              : null,
     );
     await render();
     await typeInto(field(), "Feed the horses");
@@ -1084,7 +1101,7 @@ describe("preferences while saves wait", () => {
       );
     expect(offered()).toEqual(["None", "Around the house"]);
     await key({ key: "Escape" });
-    await held.saves[0].refuse();
+    await held.saves[0]!.refuse();
     expect(toastText()).toContain("The server refused that change.");
     expect(held.stored().sections.map((section) => section.name)).toEqual([
       "Around the house",
@@ -1106,8 +1123,8 @@ describe("preferences while saves wait", () => {
     expect(settingsOrder()).toEqual(["B", "A", "C"]);
     await tap(document.body.querySelector('[aria-label="Move C up"]')!);
     expect(settingsOrder()).toEqual(["B", "C", "A"]);
-    await held.saves[0].land();
-    await held.saves[1].land();
+    await held.saves[0]!.land();
+    await held.saves[1]!.land();
     expect(held.stored().sections.map((section) => section.id)).toEqual(["B", "C", "A"]);
     expect(settingsOrder()).toEqual(["B", "C", "A"]);
   });
@@ -1123,7 +1140,7 @@ describe("preferences while saves wait", () => {
       ".bot-details-action[aria-pressed]",
     )!;
     expect([pin.textContent, pin.getAttribute("aria-pressed")]).toEqual(["Unpin", "true"]);
-    await held.saves[0].land();
+    await held.saves[0]!.land();
     expect(held.stored().favorites).toEqual(["kitchen", "shared"]);
   });
 
@@ -1135,8 +1152,8 @@ describe("preferences while saves wait", () => {
     await key({ key: "Enter" }, paletteInput());
     await menuFor("Shared");
     await tap(menuItem("Pin to top"));
-    await held.saves[0].land();
-    await held.saves[1].refuse();
+    await held.saves[0]!.land();
+    await held.saves[1]!.refuse();
     expect(toastText()).toContain("The server refused that change.");
     expect(toastText()).not.toContain("Pinned Shared");
     const pinned = [...mount.container.querySelectorAll(".pinned-bot")].map(
@@ -1155,7 +1172,7 @@ describe("preferences while saves wait", () => {
     await render();
     await openSettings();
     await tap(document.body.querySelector('[aria-label="Move B up"]')!);
-    await held.saves[0].refuse();
+    await held.saves[0]!.refuse();
     const alert = (sheet: string) =>
       document.body.querySelector(`${sheet} [role="alert"]`)?.textContent ?? "";
     expect(alert(".settings-sheet")).toBe(
@@ -1166,7 +1183,7 @@ describe("preferences while saves wait", () => {
     await tap(mount.container.querySelector(".chat-identity")!);
     await loaded();
     await tap(document.body.querySelector(".bot-details-action[aria-pressed]")!);
-    await held.saves[1].refuse();
+    await held.saves[1]!.refuse();
     expect(alert(".bot-details")).toBe("Your change didn't save. The server refused that change.");
   });
 
@@ -1190,7 +1207,7 @@ describe("preferences while saves wait", () => {
     await render();
     await openSettings();
     await tap(document.body.querySelector('[aria-label="Move B up"]')!);
-    await held.saves[0].refuse();
+    await held.saves[0]!.refuse();
     expect(scrolled).toHaveBeenCalledWith(
       document.body.querySelector('.settings-sheet [role="alert"]'),
     );
@@ -1202,7 +1219,7 @@ describe("preferences while saves wait", () => {
     await key({ key: "k", ctrlKey: true });
     await typeInto(paletteInput(), "dark");
     await key({ key: "Enter" }, paletteInput());
-    await held.saves[0].refuse();
+    await held.saves[0]!.refuse();
     expect(toastText()).toContain("The server refused that change.");
     expect(held.stored().theme).toBe("system");
   });
@@ -1216,14 +1233,14 @@ describe("household navigation", () => {
   };
 
   it("creates a personal assistant from setup and returns with that assistant selected", async () => {
-    const created = { ...boot.bots[0], id: "sage", name: "Sage", shared: false, ownerId: "one" };
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
+    const created = { ...boot.bots[0]!, id: "sage", name: "Sage", shared: false, ownerId: "one" };
+    vi.mocked(write).mockImplementation(async (path: string) => {
       if (path === "/bots") {
         boot = { ...boot, bots: [...boot.bots, created] };
-        return created as T;
+        return created;
       }
-      if (path === "/bots/sage/avatar") return {} as T;
-      if (path === "/preferences/main") return { ...boot.preferences, mainBotId: "sage" } as T;
+      if (path === "/bots/sage/avatar") return {};
+      if (path === "/preferences/main") return { ...boot.preferences, mainBotId: "sage" };
       throw new Error(`Unexpected write ${path}`);
     });
     await render();
@@ -1255,10 +1272,10 @@ describe("household navigation", () => {
 
   it("returns from the current chat to the filtered second page and focused result, including on phone Back", async () => {
     stubMatchMedia(true);
-    boot.bots[0].sessionId = "current";
+    boot.bots[0]!.sessionId = "current";
     const fallback = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
-      if (!path.startsWith("/search")) return fallback(path, options) as Promise<T>;
+    vi.mocked(api).mockImplementation(async (path: string, options?: RequestInit) => {
+      if (!path.startsWith("/search")) return fallback(path, options);
       const id = path.includes("cursor=more") ? "second" : "first";
       return {
         hits: [
@@ -1266,7 +1283,7 @@ describe("household navigation", () => {
         ],
         nextCursor: id === "first" ? "more" : undefined,
         unavailableBots: [],
-      } as T;
+      };
     });
     await render();
     await press("Search & saved");
@@ -1302,9 +1319,9 @@ describe("household navigation", () => {
   });
 
   it("restores Saved and its source row, then forgets results and query when the account changes", async () => {
-    boot.bots[0].sessionId = "current";
+    boot.bots[0]!.sessionId = "current";
     const fallback = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+    vi.mocked(api).mockImplementation(async (path: string, options?: RequestInit) => {
       if (path === "/saved")
         return [
           {
@@ -1316,8 +1333,8 @@ describe("household navigation", () => {
             sessionId: "current",
             createdAt: "2026-10-01T12:00:00Z",
           },
-        ] as T;
-      return fallback(path, options) as Promise<T>;
+        ];
+      return fallback(path, options);
     });
     await render();
     await press("Search & saved");
@@ -1356,7 +1373,7 @@ describe("household navigation", () => {
     };
     const fallback = vi.mocked(api).getMockImplementation()!;
     let open = [task];
-    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+    vi.mocked(api).mockImplementation(async (path: string, options?: RequestInit) => {
       if (path.startsWith("/today"))
         return {
           events: [],
@@ -1364,18 +1381,18 @@ describe("household navigation", () => {
           unavailableBots: [],
           generatedAt: new Date().toISOString(),
           tasks: open,
-        } as T;
-      return fallback(path, options) as Promise<T>;
+        };
+      return fallback(path, options);
     });
     let stale = false;
-    vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown) => {
+    vi.mocked(write).mockImplementation(async (path: string, body: unknown) => {
       if (path !== "/tasks/feed") throw new Error(`Unexpected write ${path}`);
       const change = body as { revision: number; status?: string; reopen?: true };
       if (stale && change.reopen) throw new ApiError("This task changed. Refresh it.", 409);
       const status = change.reopen ? "working" : change.status!;
       const saved = { ...task, revision: change.revision + 1, status };
       open = status === "done" ? [] : [saved];
-      return { task: saved } as T;
+      return { task: saved };
     });
     const patches = () => vi.mocked(write).mock.calls.map(([, body]) => body);
     const toast = () => mount.container.querySelector(".toast");
@@ -1404,7 +1421,7 @@ describe("household navigation", () => {
   it("opens an output as its own view on a phone and backs out to the same place in the list", async () => {
     stubMatchMedia(true);
     const fallback = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+    vi.mocked(api).mockImplementation(async (path: string, options?: RequestInit) => {
       if (path.startsWith("/deliverables"))
         return {
           items: ["Map", "Ticket"].map((title) => ({
@@ -1415,8 +1432,8 @@ describe("household navigation", () => {
             botName: "Shared",
             messageId: "answer",
           })),
-        } as T;
-      return fallback(path, options) as Promise<T>;
+        };
+      return fallback(path, options);
     });
     await render();
     await click("Outputs", mount.container.querySelector('[aria-label="Household"]')!);
@@ -1446,14 +1463,14 @@ describe("household navigation", () => {
 
   it("returns through Outputs to Today with selection, filter, scroll and focus intact", async () => {
     const fallback = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+    vi.mocked(api).mockImplementation(async (path: string, options?: RequestInit) => {
       if (path.startsWith("/today"))
         return {
           events: [],
           items: [],
           unavailableBots: [],
           generatedAt: new Date().toISOString(),
-        } as T;
+        };
       if (path.startsWith("/deliverables"))
         return {
           items: ["Map", "Ticket"].map((title) => ({
@@ -1464,8 +1481,8 @@ describe("household navigation", () => {
             botName: "Shared",
             messageId: "answer",
           })),
-        } as T;
-      return fallback(path, options) as Promise<T>;
+        };
+      return fallback(path, options);
     });
     await render();
     await click("Today", mount.container.querySelector('[aria-label="Household"]')!);
@@ -1476,7 +1493,7 @@ describe("household navigation", () => {
     await loaded();
     const outputs = mount.container.querySelector<HTMLElement>(".outputs-panel")!;
     await click("Files", outputs);
-    await act(async () => outputs.querySelectorAll<HTMLButtonElement>(".outputs-item")[1].click());
+    await act(async () => outputs.querySelectorAll<HTMLButtonElement>(".outputs-item")[1]!.click());
     outputs.scrollTop = 340;
     await click("Open in chat", outputs);
     await press("Back to Outputs");

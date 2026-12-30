@@ -87,7 +87,8 @@ export function useStopResponse(botId: string, report: (message: string) => void
       setStoppingBots(new Set(pending.current));
       void request("POST /bots/:id/stop", { params: { id: target }, body: runId ? { runId } : {} })
         .catch((error) => {
-          if (shown.current === target) report(error.message);
+          if (shown.current === target)
+            report(error instanceof Error ? error.message : "Could not stop the assistant.");
         })
         .finally(() => {
           pending.current.delete(target);
@@ -112,7 +113,11 @@ export function useOwnPrompts(
   const privateAssistant = options?.privateAssistant;
   const saved = useSavedMessages(messages as Message[] | undefined);
   return useMemo(
-    () => ownPrompts(saved, userId ?? "", { ownRows, privateAssistant }),
+    () =>
+      ownPrompts(saved, userId ?? "", {
+        ...(ownRows !== undefined ? { ownRows } : {}),
+        ...(privateAssistant !== undefined ? { privateAssistant } : {}),
+      }),
     [saved, userId, ownRows, privateAssistant],
   );
 }
@@ -663,8 +668,9 @@ export const Composer = memo(function Composer({
       count++;
     }
     const remaining = waiting.slice(count);
+    const firstRemaining = remaining[0];
     setHeldMove(
-      remaining.length ? { botId, reason: moveProblem(remaining[0], attachments) } : null,
+      firstRemaining ? { botId, reason: moveProblem(firstRemaining, attachments) } : null,
     );
     if (!count) return;
     const ready = waiting.slice(0, count);
@@ -775,7 +781,10 @@ export const Composer = memo(function Composer({
       {drop.over &&
         drop.panel &&
         createPortal(
-          <DropOverlay botName={selected.name} unavailable={attachUnavailable} />,
+          <DropOverlay
+            botName={selected.name}
+            {...(attachUnavailable !== undefined ? { unavailable: attachUnavailable } : {})}
+          />,
           drop.panel,
         )}
       <StatusDock items={notices} />
@@ -907,7 +916,7 @@ export const Composer = memo(function Composer({
               : (waiting ??
                 (queueOnlyActive ? "Queue for next turn…" : active ? "Guide…" : "Message…"))
           }
-          describedBy={shownStatus || textTooLong ? "composer-paste-status" : undefined}
+          {...(shownStatus || textTooLong ? { describedBy: "composer-paste-status" } : {})}
           handedOff={handedOff}
           submitting={submitting}
           disabled={!draftReady || !draftShown}
@@ -920,41 +929,45 @@ export const Composer = memo(function Composer({
         />
 
         <VoiceControls
-          avatar={selected.avatar}
+          {...(selected.avatar !== undefined ? { avatar: selected.avatar } : {})}
           name={selected.name}
           key={`${boot.user.id}:${botId}`}
           botId={botId}
           disabled={!draftReady || !draftShown || pending !== null || sending || talking}
           connectionLost={connectionLost}
-          dictation={dictation}
-          extra={
-            liveVoice && (
-              <button
-                type="button"
-                className="talk-start aria-pressed:!text-brand"
-                aria-label={`Talk live with ${selected.name}`}
-                aria-pressed={talking}
-                disabled={(connectionLost && !talking) || voiceState !== "idle" || !!dictating}
-                title={
-                  talking
-                    ? "End the live conversation"
-                    : liveVoice.supported
-                      ? `Talk with ${selected.name} out loud. It hears you and answers as you go.`
-                      : liveVoice.reason
-                }
-                onClick={() =>
-                  talking
-                    ? talk.end()
-                    : liveVoice.supported
-                      ? talk.start()
-                      : talk.explain(liveVoice.reason ?? "Live talk is unavailable on this server.")
-                }
-              >
-                <Icon name="talk" size={18} />
-                <span className="tool-label">Talk</span>
-              </button>
-            )
-          }
+          {...(dictation !== undefined ? { dictation } : {})}
+          {...(liveVoice
+            ? {
+                extra: (
+                  <button
+                    type="button"
+                    className="talk-start aria-pressed:!text-brand"
+                    aria-label={`Talk live with ${selected.name}`}
+                    aria-pressed={talking}
+                    disabled={(connectionLost && !talking) || voiceState !== "idle" || !!dictating}
+                    title={
+                      talking
+                        ? "End the live conversation"
+                        : liveVoice.supported
+                          ? `Talk with ${selected.name} out loud. It hears you and answers as you go.`
+                          : liveVoice.reason
+                    }
+                    onClick={() =>
+                      talking
+                        ? talk.end()
+                        : liveVoice.supported
+                          ? talk.start()
+                          : talk.explain(
+                              liveVoice.reason ?? "Live talk is unavailable on this server.",
+                            )
+                    }
+                  >
+                    <Icon name="talk" size={18} />
+                    <span className="tool-label">Talk</span>
+                  </button>
+                ),
+              }
+            : {})}
           onStateChange={setVoiceState}
           onTranscript={(text) => setDraft((previous) => withTranscript(previous, text))}
         />
@@ -1075,6 +1088,9 @@ function DraftChoice({
               >
                 <h3 className="m-0 text-sm">{draft === other ? "Other device" : "This device"}</h3>
                 <div
+                  role="region"
+                  aria-label={draft === other ? "Other device draft" : "This device draft"}
+                  // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps the scrollable draft preview keyboard-scrollable (WCAG 2.1.1).
                   tabIndex={0}
                   className="max-h-[24dvh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
                 >

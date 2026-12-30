@@ -28,7 +28,7 @@ export function earlierFileIndex(store: Store) {
         rows: saved.map(({ seq, files }, index) => ({
           seq,
           all: ids(files),
-          visible: ids(shown[index].files),
+          visible: ids(shown[index]?.files),
         })),
       };
     }

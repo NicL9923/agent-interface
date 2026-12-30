@@ -83,8 +83,8 @@ describe("Macs in Settings", () => {
       ]),
     );
     const rows = Array.from((await render()).querySelectorAll(".settings-row"));
-    expect(rows[0].textContent).toContain("Update available: version 1.1");
-    expect(rows[1].textContent).not.toContain("Update available");
+    expect(rows[0]!.textContent).toContain("Update available: version 1.1");
+    expect(rows[1]!.textContent).not.toContain("Update available");
   });
 
   it("explains how to link a first Mac", async () => {

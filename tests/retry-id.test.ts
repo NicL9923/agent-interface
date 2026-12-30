@@ -22,11 +22,11 @@ describe("retry request IDs", () => {
         ["ranch", "n", "r"],
         ["ranch", "m", "s"],
         ["ranch", "m", ""],
-      ].map(([botId, messageId, runId]) => retryRequestId(botId, messageId, runId)),
+      ].map(([botId, messageId, runId]) => retryRequestId(botId!, messageId!, runId)),
     );
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) {
-      expect(z.string().uuid().safeParse(id).success).toBe(true);
+      expect(z.uuid().safeParse(id).success).toBe(true);
       expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     }
     // Field boundaries count: "ab" + "c" is not "a" + "bc".
@@ -68,7 +68,7 @@ describe("form request IDs", () => {
     const ids = await Promise.all(parts.map((part) => formRequestId(...part)));
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) {
-      expect(z.string().uuid().safeParse(id).success).toBe(true);
+      expect(z.uuid().safeParse(id).success).toBe(true);
       expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
       expect(isRetryRequestId(id)).toBe(false);
     }

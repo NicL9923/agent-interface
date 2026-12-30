@@ -25,7 +25,7 @@ import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { assertCredentialSelectableBy } from "./credential-policy.js";
 import type { SharedSignInAdmin } from "./shared-sign-in.js";
 import { httpError } from "./http-error.js";
-import { avatar, botSaveRequest, id } from "./schemas.js";
+import { avatar, botSaveRequest, id, stripUndefined } from "./schemas.js";
 import { ALL_TALK_VOICES } from "../shared/voice.js";
 import type { Store } from "./store.js";
 import { readRoster } from "./runtime-snapshot.js";
@@ -262,7 +262,7 @@ export function installBotRoutes(
     { ...configurable, body: inference },
     async (req, update) => {
       if (!runtime.inferenceSettings) throw httpError(409, "Inference controls are unavailable.");
-      return runtime.inferenceSettings(req.params.id, update);
+      return runtime.inferenceSettings(req.params.id, stripUndefined(update));
     },
   );
   apiRoute(app, "GET /bots", {}, async (req) => {
@@ -287,7 +287,8 @@ export function installBotRoutes(
       body: botSaveRequest,
     },
     async (req, body) => {
-      const { confirmPrivate: _, confirmMainCleared: __, ...input } = body;
+      const { confirmPrivate: _, confirmMainCleared: __, ...rawInput } = body;
+      const input = stripUndefined(rawInput);
       const userId = signedIn(req).id;
       if (input.credentialId !== undefined)
         assertCredentialSelectableBy(
@@ -296,7 +297,9 @@ export function installBotRoutes(
           userId,
           directory.administersSharedSignIn,
         );
-      const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
+      const next: { shared: boolean; ownerId?: string } = input.shared
+        ? { shared: true }
+        : { shared: false, ownerId: userId };
       // Its sharing is recorded before the runtime creates it, so a personal one is never briefly
       // public and a recreated ID never inherits an old record. An existing assistant's is never touched.
       const id = botIdFor(input.name);
@@ -317,7 +320,8 @@ export function installBotRoutes(
     return directory.decorate(directory.remember(value), signedIn(req).id);
   });
   apiRoute(app, "PATCH /bots/:id", { ...configurable, body: botSaveRequest }, async (req, body) => {
-    const { confirmPrivate, confirmMainCleared, ...input } = body;
+    const { confirmPrivate, confirmMainCleared, ...rawInput } = body;
+    const input = stripUndefined(rawInput);
     // Only its owner reaches a private assistant, so a personal one always belongs to the
     // person saving it. Claiming one everyone could see hides it from them, so it needs a yes.
     const id = req.params.id,
@@ -342,7 +346,9 @@ export function installBotRoutes(
     const sharingOwnedPrivate =
       input.shared && previous.shared === false && previous.ownerId === userId;
     // Claim the new sharing before changing anything, and only if nobody changed it first.
-    const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
+    const next: { shared: boolean; ownerId?: string } = input.shared
+      ? { shared: true }
+      : { shared: false, ownerId: userId };
     let bot;
     try {
       bot = await serialDelivery(store, async () => {
@@ -411,7 +417,8 @@ export function installBotRoutes(
     roster.forget();
     return { ok: true };
   });
-  apiRoute(app, "PUT /bots/:id/avatar", { body: avatar }, async (req, value) => {
+  apiRoute(app, "PUT /bots/:id/avatar", { body: avatar }, async (req, rawValue) => {
+    const value: Avatar = stripUndefined(rawValue);
     const bot = await listed(req.params.id);
     store.presentations.saveAvatar(bot.id, value, bot.shared);
     return value;

@@ -51,7 +51,7 @@ const report = {
 const post = (headers: Record<string, string> | undefined, payload: object = report) => ({
   method: "POST" as const,
   url: "/api/client-errors",
-  headers,
+  ...(headers ? { headers } : {}),
   payload,
 });
 
@@ -100,8 +100,9 @@ it("logs no URL query or hash from a report's message or stack, whatever the cli
   };
   expect((await s.app.inject(post(s.one, leaky))).statusCode).toBe(200);
   const [line] = s.logged();
+  expect(line).toBeDefined();
   expect(JSON.stringify(line)).not.toMatch(/SENTINEL|private-draft/);
-  expect(line.clientError).toMatchObject({
+  expect(line!.clientError).toMatchObject({
     message: "TypeError: failed https://app.example.invalid/native/callback",
     stack: "at load (/api/search)\nat Home (https://app.example.invalid/assets/index-abc.js:1:2)",
   });
@@ -134,7 +135,7 @@ it("drops the query and hash of absolute, relative and blob URLs and file names"
       "Failed to load script at https://x.invalid/app.js",
     ],
     ["Failed (https://x.invalid/app.js?token=account:1:2)", "Failed (https://x.invalid/app.js)"],
-  ])
+  ] as const)
     expect(withoutUrlQueries(text), text).toBe(safe);
 });
 

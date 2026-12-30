@@ -3,8 +3,8 @@
 // so editing the range can never quietly turn the check off.
 const caret = /^\^(\d+)\.(\d+)\.(\d+)$/;
 
-export function satisfiesEngine(version, range) {
-  const [major, minor, patch] = version.replace(/^v/, "").split(".").map(Number);
+export function satisfiesEngine(version: string, range: string): boolean {
+  const [major = NaN, minor = NaN, patch = NaN] = version.replace(/^v/, "").split(".").map(Number);
   return range
     .split("||")
     .map((part) => part.trim())
@@ -12,9 +12,11 @@ export function satisfiesEngine(version, range) {
       const match = caret.exec(part);
       if (!match)
         throw new Error(
-          `engines.node uses "${part}"; scripts/node-engine.mjs only understands ^MAJOR.MINOR.PATCH alternatives.`,
+          `engines.node uses "${part}"; scripts/node-engine.ts only understands ^MAJOR.MINOR.PATCH alternatives.`,
         );
-      const [, wantMajor, wantMinor, wantPatch] = match.map(Number);
+      const wantMajor = Number(match[1]);
+      const wantMinor = Number(match[2]);
+      const wantPatch = Number(match[3]);
       return (
         major === wantMajor && (minor > wantMinor || (minor === wantMinor && patch >= wantPatch))
       );

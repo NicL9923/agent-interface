@@ -27,7 +27,7 @@ import {
 } from "./collaboration.js";
 import { allowedIdentity, type Config } from "./config.js";
 import { httpError } from "./http-error.js";
-import { ianaTimezone, id, quietHoursSchema } from "./schemas.js";
+import { ianaTimezone, id, quietHoursSchema, stripUndefined } from "./schemas.js";
 import { assertRoutineRevision, assertValidRoutineBody } from "./store-native-routines.js";
 import type { Store } from "./store.js";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
@@ -163,7 +163,7 @@ export function installRoutineRoutes(
     allowUnattendedActions: z.boolean().optional(),
   });
   const createRoutineSchema = routineSchema.extend({
-    requestId: z.string().uuid().optional(),
+    requestId: z.uuid().optional(),
   });
   const createPayloadHash = (input: ApiBody<"PUT /routines/:id">) => {
     const sorted = (items: readonly string[] | null | undefined) =>
@@ -373,9 +373,9 @@ export function installRoutineRoutes(
     const effective = { ...previous, ...input };
     assertValidRoutineBody({
       prompt: effective.prompt,
-      scriptCommand: effective.script,
-      skills: effective.skills,
-      noAgent: effective.noAgent,
+      ...(effective.script !== undefined ? { scriptCommand: effective.script } : {}),
+      ...(effective.skills !== undefined ? { skills: effective.skills } : {}),
+      ...(effective.noAgent !== undefined ? { noAgent: effective.noAgent } : {}),
     });
     if (
       input.contextFrom?.some(
@@ -493,7 +493,7 @@ export function installRoutineRoutes(
     const [saved] = await routinesFor(runtime, store, roster, userId, [
       { ...effective, ...routine, recipientIds: input.recipientIds },
     ]);
-    return saved;
+    return saved ?? routine;
   };
   apiRoute(
     app,
@@ -502,7 +502,7 @@ export function installRoutineRoutes(
       body: createRoutineSchema,
       before: async (req) => requireCapability("routines", namedBot(req.body)),
     },
-    async (req, input) => saveRoutine(req, input),
+    async (req, input) => saveRoutine(req, stripUndefined(input)),
   );
   // A save names its assistant, so a trial of another assistant's routine with the same ID never blocks it.
   apiRoute(
@@ -520,7 +520,7 @@ export function installRoutineRoutes(
         );
       },
     },
-    async (req, input) => saveRoutine(req, input, req.params.id),
+    async (req, input) => saveRoutine(req, stripUndefined(input), req.params.id),
   );
   apiRoute(app, "DELETE /routines/:id", {}, async (req) => {
     // The ID names its assistant only once the routines are read, so the default runtime answers first.
@@ -607,7 +607,7 @@ export function installRoutineRoutes(
         operation: "preview",
         profile: body.botId,
         schedule: body.schedule,
-        timezone: body.timezone,
+        ...(body.timezone !== undefined ? { timezone: body.timezone } : {}),
       });
     },
   );
@@ -619,7 +619,7 @@ export function installRoutineRoutes(
   apiRoute(
     app,
     "POST /routines/:id/run",
-    { body: z.object({ requestId: z.string().uuid() }).strict() },
+    { body: z.object({ requestId: z.uuid() }).strict() },
     async (req, { requestId }) => {
       const params = z.object({ id }).parse(req.params);
       const userId = signedIn(req).id;
@@ -663,7 +663,7 @@ export function installRoutineRoutes(
     },
   );
   apiRoute(app, "GET /routines/:id/runs/:requestId", {}, async (req) => {
-    const params = z.object({ id, requestId: z.string().uuid() }).parse(req.params);
+    const params = z.object({ id, requestId: z.uuid() }).parse(req.params);
     const userId = signedIn(req).id;
     const row = store.routines.routineTrial(params.requestId);
     if (!row || row.userId !== userId || row.routineId !== params.id)

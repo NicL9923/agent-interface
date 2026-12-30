@@ -44,12 +44,12 @@ describe("group catalog watch", () => {
     expect(read).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(read).toHaveBeenCalledTimes(2);
-    stops[0]();
-    stops[1]();
+    stops[0]!();
+    stops[1]!();
     await vi.advanceTimersByTimeAsync(GROUP_CATALOG_POLL_MS);
     expect(read).toHaveBeenCalledTimes(3);
     expect(read).toHaveBeenLastCalledWith(["two"]);
-    stops[2]();
+    stops[2]!();
     expect(watch.watching).toBe(0);
     await vi.advanceTimersByTimeAsync(10 * GROUP_CATALOG_POLL_MS);
     expect(read).toHaveBeenCalledTimes(3);
@@ -331,7 +331,7 @@ describe("groups notices on the household stream", () => {
   }
   // Reads a stream as it arrives, so a test can check what it has said so far.
   async function listen(base: string, path: string, headers: Record<string, string>) {
-    const response = await fetch(`${base}${path}`, { headers: { cookie: headers.cookie } });
+    const response = await fetch(`${base}${path}`, { headers: { cookie: headers.cookie! } });
     expect(response.status).toBe(200);
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     const heard = { text: "", close: () => reader.cancel() };
@@ -373,7 +373,7 @@ describe("groups notices on the household stream", () => {
       await wait(GROUP_CATALOG_POLL_MS);
       expect([notices(one), notices(two), notices(room)]).toEqual([3, 2, 2]);
       // A renamed room is a change; a quiet interval is not.
-      s.rooms[0].name = "Sunday supper";
+      s.rooms[0]!.name = "Sunday supper";
       await wait(2 * GROUP_CATALOG_POLL_MS);
       expect([notices(one), notices(two), notices(room)]).toEqual([4, 3, 3]);
       await Promise.all([one.close(), two.close(), room.close()]);

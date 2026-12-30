@@ -517,12 +517,12 @@ class FakeSession implements HarnessSession {
     }
   }
 
-  steer?: HarnessSession["steer"];
+  steer?: (input: HarnessTurnInput) => Promise<void>;
 
   events(listener: (event: HarnessEvent) => void) {
     this.listener = listener;
     return () => {
-      this.listener = undefined;
+      delete this.listener;
     };
   }
 
@@ -554,7 +554,9 @@ class FakeDriver implements HarnessDriver {
   readonly capabilities;
   readonly opened: { spec: HarnessSessionSpec; session: FakeSession }[] = [];
   private readonly turnWaiters = new Map<string, (session: FakeSession) => void>();
-  onTurn?: (spec: HarnessSessionSpec, session: FakeSession, input: HarnessTurnInput) => void;
+  onTurn?:
+    | ((spec: HarnessSessionSpec, session: FakeSession, input: HarnessTurnInput) => void)
+    | undefined;
 
   constructor(
     readonly id: HarnessDriverId,
@@ -977,7 +979,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
   } satisfies ProviderAccountsOverview;
   const providerUpdateResult = {
     method: {
-      ...providerOverview.methods[0],
+      ...providerOverview.methods[0]!,
       cliVersion: "0.120.0",
       update: {
         latestVersion: "0.120.0",
@@ -1034,7 +1036,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       const completed = await app.inject({
         method: "POST",
         url: "/api/auth/native/complete",
-        headers: { origin, cookie: `native_flow=${started.cookies[0].value}` },
+        headers: { origin, cookie: `native_flow=${started.cookies[0]!.value}` },
         payload: { member },
       });
       const code = new URL(completed.json().callback).searchParams.get("code");
@@ -1059,7 +1061,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       const response = await app.inject({
         method,
         url,
-        payload: payload as string | object | undefined,
+        ...(payload !== undefined ? { payload: payload as string | object } : {}),
         headers: { authorization, ...headers },
       });
       expect(response.statusCode, `${method} ${url}: ${response.body}`).toBe(200);

@@ -150,7 +150,7 @@ it("reads routine results while the native search is still running, and lists na
   const searching = new Promise<void>((resolve) => {
     finishSearch = resolve;
   });
-  s.experienceRequest.mockImplementation((async (input: { profile: string }) => {
+  s.experienceRequest.mockImplementation(async (input: { profile: string }) => {
     await searching;
     return [
       {
@@ -161,7 +161,7 @@ it("reads routine results while the native search is still running, and lists na
         snippet: "Dinner plan",
       },
     ];
-  }) as never);
+  });
   const response = s.app.inject({ url: "/api/search?q=dinners", headers: s.headers });
   await vi.waitFor(() => expect(s.routineResults).toHaveBeenCalledWith("shared", "routine"));
   finishSearch();
@@ -351,7 +351,7 @@ it("redacts a hidden assistant named only where flattening would drop it, such a
   const s = await setup();
   s.store.presentations.savePresentation("private", { shared: false, ownerId: "two" });
   const original = s.experienceRequest.getMockImplementation()!;
-  s.experienceRequest.mockImplementation((async (input: { operation: string; profile: string }) =>
+  s.experienceRequest.mockImplementation(async (input: { operation: string; profile: string }) =>
     input.operation === "search"
       ? [
           {
@@ -362,7 +362,8 @@ it("redacts a hidden assistant named only where flattening would drop it, such a
             snippet: "[Ledger](https://private.example.test) balance: 42",
           },
         ]
-      : original(input as never)) as never);
+      : original(input as never),
+  );
   const hits = (
     await s.app.inject({ url: "/api/search?q=42&botId=shared", headers: s.headers })
   ).json().hits;
@@ -582,8 +583,8 @@ it("searches full routine output with bounded statements and preserves names, sa
       id: run.id,
       title: rt.name,
       startedAt: new Date(run.startedAt).toISOString(),
-      finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
-      preview: run.outputHead ? excerpt(run.outputHead) : undefined,
+      ...(run.finishedAt ? { finishedAt: new Date(run.finishedAt).toISOString() } : {}),
+      ...(run.outputHead ? { preview: excerpt(run.outputHead) } : {}),
       previewOnly: false,
     }));
   };
@@ -599,14 +600,18 @@ it("searches full routine output with bounded statements and preserves names, sa
 
   // Enable the single-query batch path and verify statement count and exact hit parity.
   s.runtime.searchRoutineRuns = async (botIds, query, options) =>
-    s.store.search.routineRuns(botIds, query, options);
+    s.store.search.routineRuns(botIds, query, options).map(({ preview, finishedAt, ...rest }) => ({
+      ...rest,
+      ...(preview !== undefined ? { preview } : {}),
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+    }));
 
   let statements = 0;
   const origPrepare = s.store.db.prepare.bind(s.store.db);
-  s.store.db.prepare = ((sql: string) => {
+  s.store.db.prepare = (sql: string) => {
     statements++;
     return origPrepare(sql);
-  }) as typeof s.store.db.prepare;
+  };
   try {
     const miss = await search("zzz");
     expect(miss.hits).toEqual([]);
@@ -652,19 +657,21 @@ it("paginates across gaps and the legacy history ceiling and saves the last repl
   s.store.db.exec(
     "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<100101) INSERT INTO transcript_messages(bot_id,seq,message_id,role,text,updated_at,source_runtime) SELECT 'shared',2*x,'m'||x,'assistant','hello',1,'local' FROM c",
   );
-  s.history.mockImplementation(
-    (input: { offset: number; messageId?: string; afterSeq?: number }) => ({
+  s.history.mockImplementation((input) => {
+    const { targetMessageId, ...rest } = s.store.transcripts.historyPage(
+      "shared",
+      input.offset,
+      100,
+      (input as { messageId?: string }).messageId,
+      (input as { afterSeq?: number }).afterSeq,
+    );
+    return {
       botId: "shared",
       sessionId: "history",
-      ...s.store.transcripts.historyPage(
-        "shared",
-        input.offset,
-        100,
-        input.messageId,
-        input.afterSeq,
-      ),
-    }),
-  );
+      ...rest,
+      ...(targetMessageId !== undefined ? { targetMessageId } : {}),
+    };
+  });
   const get = (query: string) =>
     s.app.inject({ url: "/api/bots/shared/history/history?" + query, headers: s.headers });
   const first = (await get("offset=100000")).json();
@@ -707,7 +714,8 @@ it("returns only this reader's visible bookmark IDs for one conversation", async
   });
   s.store.personalState.saveItem("two", item);
   s.store.personalState.saveItem("one", { ...item, sessionId: "another" });
-  s.store.personalState.saveItem("one", { ...item, messageId: undefined });
+  const { messageId: _omit, ...withoutMessage } = item;
+  s.store.personalState.saveItem("one", withoutMessage);
   const read = (bot: string, session: string) =>
     s.app.inject({ url: `/api/bots/${bot}/history/${session}/saved`, headers: s.headers });
   expect((await read("shared", "s")).json()).toEqual([{ id, messageId: "reply" }]);
@@ -802,7 +810,11 @@ it("redacts hidden group chat room references in routine error search hits", asy
     } as never;
   };
   s.runtime.searchRoutineRuns = async (botIds, query, options) =>
-    s.store.search.routineRuns(botIds, query, options);
+    s.store.search.routineRuns(botIds, query, options).map(({ preview, finishedAt, ...rest }) => ({
+      ...rest,
+      ...(preview !== undefined ? { preview } : {}),
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+    }));
 
   const base = Date.parse("2026-12-29T12:00:00Z");
   const rt = s.store.nativeRoutines.create(
@@ -832,7 +844,7 @@ it("redacts hidden group chat room references in routine error search hits", asy
   const search = async (q: string) =>
     (
       await s.app.inject({ url: `/api/search?q=${encodeURIComponent(q)}`, headers: s.headers })
-    ).json() as { hits: { resultId?: string; snippet: string }[] };
+    ).json<{ hits: { resultId?: string; snippet: string }[] }>();
 
   // Searching the hidden room token never returns its run.
   expect((await search("hidden-room")).hits.filter((h) => h.resultId)).toEqual([]);

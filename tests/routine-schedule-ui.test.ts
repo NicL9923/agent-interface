@@ -236,7 +236,7 @@ it("keeps Check run status enabled and preserves errors while a background statu
   vi.mocked(api)
     .mockResolvedValueOnce({ requestId: "run-1", status: "accepted" })
     .mockRejectedValueOnce(new Error("Temporary network hiccup"))
-    .mockReturnValueOnce(pollReply.promise as never);
+    .mockReturnValueOnce(pollReply.promise);
 
   await render(createElement(RoutineEnhancements, { routine, userId: "one" }));
 

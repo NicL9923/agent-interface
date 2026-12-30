@@ -63,8 +63,7 @@ function setup() {
   };
   const { handle } = createNativeVaultService({ store, requireBot });
   // These cases act as a household administrator unless they say otherwise.
-  const vault = (input: Unsaid<VaultRequest>) =>
-    handle({ canManageHousehold: true, ...input } as VaultRequest);
+  const vault = (input: Unsaid<VaultRequest>) => handle({ canManageHousehold: true, ...input });
   cleanups.push(() => store.close());
   return { store, vault, handle, requireBot };
 }
@@ -312,7 +311,7 @@ describe("native vault adapter", () => {
       secretAbort.signal,
     );
     expect(service.hasPending("alpha")).toBe(true);
-    const [pendingSecret] = service.listPending("alpha");
+    const pendingSecret = service.listPending("alpha")[0]!;
     expect(pendingSecret.secure).toMatchObject({
       method: "secret",
       envVar: "WEATHER_KEY",
@@ -373,7 +372,7 @@ describe("native vault adapter", () => {
       },
       loginAbort.signal,
     );
-    const [pendingLogin] = service.listPending("alpha");
+    const pendingLogin = service.listPending("alpha")[0]!;
 
     // Another household member cannot answer or cancel.
     await expect(
@@ -895,7 +894,7 @@ describe("native vault adapter", () => {
       },
       abort.signal,
     );
-    const [card] = service.listPending("alpha");
+    const card = service.listPending("alpha")[0]!;
     expect(card.title).toBe("Verification code for login.bank.example.test:8443");
     expect(card.secure).toMatchObject({
       method: "vault.code",
@@ -936,7 +935,7 @@ describe("native vault adapter", () => {
       },
       abort.signal,
     );
-    const [card] = service.listPending("alpha");
+    const card = service.listPending("alpha")[0]!;
     expect(card.title).toBe("Save login for sign-in.example.test:8443");
     expect(card.detail).toBe(
       "Enter your sign-in for sign-in.example.test:8443. WildBots fills the password only on that website.",
@@ -982,7 +981,7 @@ describe("native vault adapter", () => {
       });
 
     const owned = ask("one");
-    const [card] = service.listPending("alpha");
+    const card = service.listPending("alpha")[0]!;
     expect(card.secure).toMatchObject({ requestedBy: { id: "one" } });
     await expect(respond(card.id, "two")).rejects.toThrow(Conflict);
     await expect(respond(card.id, "two", true)).rejects.toThrow(Conflict);
@@ -993,7 +992,7 @@ describe("native vault adapter", () => {
 
     // A request with no member behind it, such as one from another assistant's hand-off, is anyone's.
     const open = ask();
-    const [anyones] = service.listPending("alpha");
+    const anyones = service.listPending("alpha")[0]!;
     expect(anyones.secure).not.toHaveProperty("requestedBy");
     expect(await respond(anyones.id, "two")).toEqual({ status: "ok" });
     expect(await open).toMatchObject({ status: "submitted", save: { createdBy: "two" } });

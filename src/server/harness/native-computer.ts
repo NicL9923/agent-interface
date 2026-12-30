@@ -64,7 +64,7 @@ export {
   buildFillLoginExpression,
   buildFillTotpExpression,
 } from "./browser-eval.js";
-export { CdpClient, CdpPipe, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+export { CdpClient, CdpPipe } from "./cdp-client.js";
 export { RfbBridge } from "./rfb-bridge.js";
 
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
@@ -123,7 +123,7 @@ export async function assertSafeBrowserUrlAsync(
     allowPrivateNonLoopback,
     label: "shared browser navigation",
     blockedMessage: BLOCKED_BROWSER_HOST_MESSAGE,
-    lookupFn,
+    ...(lookupFn !== undefined ? { lookupFn } : {}),
   });
   return href;
 }

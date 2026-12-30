@@ -163,7 +163,7 @@ describe("conversation state", () => {
       ),
     ).toEqual(["First", "Write my own answer", "Write my own answer"]);
     expect(submit.disabled).toBe(true);
-    await act(async () => options()[2].click());
+    await act(async () => options()[2]!.click());
     const custom = container.querySelector<HTMLInputElement>(
       '[aria-label="Your answer: Which plan?"]',
     )!;
@@ -192,7 +192,7 @@ describe("conversation state", () => {
     });
     expect(custom.value).toBe("A different plan");
     // An option that happens to read "Write my own answer" is still an option, not the field.
-    await act(async () => options()[1].click());
+    await act(async () => options()[1]!.click());
     expect(container.querySelector('[aria-label="Your answer: Which plan?"]')).toBeNull();
     await act(async () => submit.click());
     expect(write).toHaveBeenLastCalledWith("/bots/shared/requests/ask", {
@@ -342,7 +342,7 @@ describe("conversation state", () => {
         appendText,
         activity: run,
       });
-    const count = (text: string) => container.textContent!.split(text).length - 1;
+    const count = (text: string) => container.textContent.split(text).length - 1;
     async function opened() {
       conversation = {
         ...conversation,
@@ -466,9 +466,9 @@ describe("conversation state", () => {
           if (held || !path.startsWith("/bots/shared/conversation?"))
             return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
           held = true;
-          return (await new Promise<Conversation>((resolve) => {
+          return await new Promise<Conversation>((resolve) => {
             answer = resolve;
-          })) as T;
+          });
         });
         return async (value: Conversation) => {
           await act(async () => answer(value));
@@ -665,7 +665,7 @@ describe("conversation state", () => {
         vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
           !path.startsWith("/bots/shared/conversation?")
             ? (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest)
-            : ((await new Promise<Conversation>((resolve) => waiting.push(resolve))) as T),
+            : await new Promise<Conversation>((resolve) => waiting.push(resolve)),
         );
         return {
           held: () => waiting.length,
@@ -870,7 +870,7 @@ describe("conversation state", () => {
         expect(reads()).toBe(before + 2);
       });
       it("leaves a held turn behind when the person switches chats", async () => {
-        const other = { ...bootstrap.bots[0], id: "other", name: "Other" };
+        const other = { ...bootstrap.bots[0]!, id: "other", name: "Other" };
         bootstrap.bots.push(other);
         try {
           const serve = vi.mocked(api).getMockImplementation()!;
@@ -984,7 +984,7 @@ describe("conversation state", () => {
     await typeInto(password, "synthetic-pending-secret");
     conversation = {
       ...conversation,
-      attention: [{ ...conversation.attention![0], secure: { ...secure } }],
+      attention: [{ ...conversation.attention![0]!, secure: { ...secure } }],
     };
     await advance(8000);
     expect(
@@ -996,7 +996,7 @@ describe("conversation state", () => {
     conversation = {
       ...conversation,
       attention: [
-        { ...conversation.attention![0], secure: { ...secure, sessionId: "replacement" } },
+        { ...conversation.attention![0]!, secure: { ...secure, sessionId: "replacement" } },
       ],
     };
     await changed();
@@ -1153,7 +1153,7 @@ describe("conversation state", () => {
     expect(after).toHaveLength(settled.length);
     expect(
       after.filter(
-        ([element, props], index) => element !== settled[index][0] || props !== settled[index][1],
+        ([element, props], index) => element !== settled[index]![0] || props !== settled[index]![1],
       ),
     ).toHaveLength(0);
   });
@@ -1304,12 +1304,14 @@ describe("conversation state", () => {
     ]);
     expect(replies.every((reply) => !reply.querySelector(".message-attribution"))).toBe(true);
     const [mine, theirs] = [...container.querySelectorAll(".message-user")];
+    expect(mine).toBeDefined();
+    expect(theirs).toBeDefined();
     // The person's own message needs no name, and another member's does. Both have their time under the bubble.
-    expect(mine.querySelector(".message-attribution")).toBeNull();
-    expect(theirs.querySelector(".message-attribution")?.textContent).toBe("Two");
-    expect(mine.querySelector(".message-bubble + .message-meta-own time")).not.toBeNull();
+    expect(mine!.querySelector(".message-attribution")).toBeNull();
+    expect(theirs!.querySelector(".message-attribution")?.textContent).toBe("Two");
+    expect(mine!.querySelector(".message-bubble + .message-meta-own time")).not.toBeNull();
     expect(
-      [...mine.querySelectorAll(".message-meta button")].map((button) =>
+      [...mine!.querySelectorAll(".message-meta button")].map((button) =>
         button.getAttribute("aria-label"),
       ),
     ).toEqual(["Copy message", "Reuse in composer"]);
@@ -1326,7 +1328,7 @@ describe("conversation state", () => {
     ],
     ["the viewer's own personal assistant", { shared: false, ownerId: "one" }, ""],
   ])("labels a message with no sender in %s as %j", async (_chat, presentation, label) => {
-    const original = bootstrap.bots[0];
+    const original = bootstrap.bots[0]!;
     bootstrap.bots[0] = { ...original, ...presentation };
     conversation = {
       ...conversation,
@@ -1453,7 +1455,7 @@ describe("conversation state", () => {
     const withOtherAssistant = async (
       run: (openBot: (name: string) => Promise<void>) => Promise<void>,
     ) => {
-      bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
+      bootstrap.bots.push({ ...bootstrap.bots[0]!, id: "other", name: "Other" });
       const serve = vi.mocked(api).getMockImplementation()!;
       vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
         if (path.startsWith("/bots/other/conversation?"))
@@ -1823,9 +1825,9 @@ describe("conversation state", () => {
     await render();
     await act(async () => sendButton().click());
     expect(sent()).toHaveLength(1);
-    expect(sent()[0].textContent).toContain("My saved server draft");
-    expect(sent()[0].classList.contains("message-sending")).toBe(true);
-    expect(sent()[0].querySelector(".message-meta .message-delivery")?.textContent).toBe(
+    expect(sent()[0]!.textContent).toContain("My saved server draft");
+    expect(sent()[0]!.classList.contains("message-sending")).toBe(true);
+    expect(sent()[0]!.querySelector(".message-meta .message-delivery")?.textContent).toBe(
       "Sending…",
     );
     expect(container.querySelector("textarea")!.value).toBe("");
@@ -1838,7 +1840,7 @@ describe("conversation state", () => {
     // Accepted before the transcript has it: the echo stays, as an ordinary message.
     await act(async () => finish({ requestId, status: "accepted" }));
     expect(sent()).toHaveLength(1);
-    expect(sent()[0].classList.contains("message-outgoing")).toBe(false);
+    expect(sent()[0]!.classList.contains("message-outgoing")).toBe(false);
     expect(sendButton().getAttribute("aria-busy")).toBe("false");
     conversation = {
       ...conversation,
@@ -1859,10 +1861,10 @@ describe("conversation state", () => {
   // The server clears the draft when it accepts a send; draft reads then return this.
   const serveClearedDraft = () => {
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, init?: RequestInit) =>
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) =>
       path === "/bots/shared/draft"
-        ? ({ text: "", attachments: [], revision: 1, reason: "sent", sentRevision: 1 } as T)
-        : ((await original(path, init)) as T),
+        ? { text: "", attachments: [], revision: 1, reason: "sent", sentRevision: 1 }
+        : await original(path, init),
     );
   };
   const type = async (text: string) => {
@@ -1961,10 +1963,10 @@ describe("conversation state", () => {
     );
     serveClearedDraft();
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, init?: RequestInit) =>
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) =>
       path === "/submissions/saved-request"
-        ? ({ requestId: "saved-request", status: "accepted" } as T)
-        : ((await original(path, init)) as T),
+        ? { requestId: "saved-request", status: "accepted" }
+        : await original(path, init),
     );
     await render();
     await advance(3000);
@@ -2069,7 +2071,7 @@ describe("conversation state", () => {
             file,
             progress: (sent) => options!.onProgress!(sent),
             signal: options!.signal!,
-            finish: resolve as (value: unknown) => void,
+            finish: resolve,
             fail: reject,
           }),
         );
@@ -2524,7 +2526,7 @@ describe("conversation state", () => {
   });
 
   it("does not save the switch-time scroll clamp as the next assistant's reading position", async () => {
-    const other = { ...bootstrap.bots[0], id: "other", name: "Other" };
+    const other = { ...bootstrap.bots[0]!, id: "other", name: "Other" };
     bootstrap.bots.push(other);
     try {
       conversation = {
@@ -2546,7 +2548,7 @@ describe("conversation state", () => {
                 botId: "other",
                 messages: [{ id: "latest", role: "assistant", text: "Latest" }],
               });
-          }) as never;
+          });
         return original(path, init);
       });
       vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
@@ -2660,7 +2662,7 @@ describe("conversation state", () => {
   );
 
   it("calls an ownerless personal assistant visible to the household, not yours", async () => {
-    const original = bootstrap.bots[0];
+    const original = bootstrap.bots[0]!;
     bootstrap.bots[0] = { ...original, shared: false };
     try {
       await render();
@@ -2707,14 +2709,14 @@ describe("conversation state", () => {
     await render();
     const accordions = container.querySelectorAll(".reasoning-calls");
     expect(accordions).toHaveLength(1);
-    expect(accordions[0].querySelector(".tool-count")?.textContent).toBe("2");
+    expect(accordions[0]!.querySelector(".tool-count")?.textContent).toBe("2");
     expect(
-      [...accordions[0].querySelectorAll(".reasoning-part")].map((part) => part.textContent),
+      [...accordions[0]!.querySelectorAll(".reasoning-part")].map((part) => part.textContent),
     ).toEqual(["Plan the SSH steps.", "Check the status."]);
     // Reasoning and tools share the turn's one fold between the prompt and the reply.
-    const fold = accordions[0].closest(".turn-work")!;
+    const fold = accordions[0]!.closest(".turn-work")!;
     expect(fold.previousElementSibling?.getAttribute("data-message-id")).toBe("question");
-    expect(accordions[0].nextElementSibling?.classList.contains("tool-calls")).toBe(true);
+    expect(accordions[0]!.nextElementSibling?.classList.contains("tool-calls")).toBe(true);
     expect(fold.nextElementSibling?.getAttribute("data-message-id")).toBe("answer");
   });
 
@@ -2761,8 +2763,8 @@ describe("conversation state", () => {
       "reminder",
       "human",
     ]);
-    expect(bubbles[0].querySelector(".message-attribution")?.textContent).toBe("Scheduled");
-    expect(bubbles[1].textContent).toContain("Hello from Desktop");
+    expect(bubbles[0]!.querySelector(".message-attribution")?.textContent).toBe("Scheduled");
+    expect(bubbles[1]!.textContent).toContain("Hello from Desktop");
     const groups = [...container.querySelectorAll(".tool-calls")];
     expect(groups.map((group) => group.querySelector("summary")?.textContent)).toEqual([
       "Scheduled jobs1",
@@ -2777,9 +2779,9 @@ describe("conversation state", () => {
     expect(exchanges.textContent).toContain("Check the gate.");
     expect(exchanges.textContent).toContain("I will check it.");
     await act(async () => {
-      groups[0].setAttribute("open", "");
+      groups[0]!.setAttribute("open", "");
     });
-    expect(groups[0].textContent).toContain("Hay and water.");
+    expect(groups[0]!.textContent).toContain("Hay and water.");
   });
 
   it("keeps exchanges in saved order and starts a new run after an intervening tool or human message", async () => {
@@ -3125,20 +3127,20 @@ describe("conversation state", () => {
   it("shows Send for an attachment-only draft while the assistant works", async () => {
     conversation = { ...conversation, activity: { state: "working" } };
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
+    vi.mocked(api).mockImplementation(async (path: string) =>
       path.endsWith("/draft")
-        ? ({
+        ? {
             text: "",
             attachments: [{ id: "document", name: "report.txt", mime: "text/plain" }],
-          } as T)
-        : (original(path) as Promise<T>),
+          }
+        : original(path),
     );
     await render();
     expect(container.querySelector('[aria-label="Send guidance"]')).not.toBeNull();
   });
 
   it("keeps an unanswered Stop isolated when switching assistants", async () => {
-    const other = { ...bootstrap.bots[0], id: "other", name: "Other" };
+    const other = { ...bootstrap.bots[0]!, id: "other", name: "Other" };
     bootstrap.bots.push(other);
     try {
       conversation = { ...conversation, activity: { state: "working" } };
@@ -3156,7 +3158,7 @@ describe("conversation state", () => {
         if (path === "/bots/shared/stop" && method === "POST")
           return new Promise((_, fail) => {
             reject = fail;
-          }) as never;
+          });
         return unconfiguredClientApi(method, path);
       });
       await render();
@@ -3333,7 +3335,7 @@ describe("conversation state", () => {
     vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
       if (path.startsWith("/bots/shared/conversation?"))
         return Promise.reject(new Error("Server unavailable"));
-      if (path === "/bots/shared/draft") return draftResponse as never;
+      if (path === "/bots/shared/draft") return draftResponse;
       return serve(path, init);
     });
     await render();
@@ -3545,7 +3547,7 @@ describe("reply announcements", () => {
   });
 
   it("never pairs the previous assistant's reply with the newly opened assistant's name", async () => {
-    const other = { ...bootstrap.bots[0], id: "other", name: "Other" };
+    const other = { ...bootstrap.bots[0]!, id: "other", name: "Other" };
     bootstrap.bots.push(other);
     const written: string[] = [];
     const nodeValue = Object.getOwnPropertyDescriptor(Node.prototype, "nodeValue")!;
@@ -3715,7 +3717,7 @@ describe("chat style", () => {
           held = { ...held, ...(value as Record<string, unknown>) };
           resolve(held);
         }),
-      ) as never;
+      );
     });
     const openSettings = async () => {
       await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
@@ -3741,16 +3743,16 @@ describe("chat style", () => {
       await choose("Appearance", "dark");
       await choose("Start page", "today");
       held = { ...held, chatStyle: "classic" };
-      await act(async () => answers[0]());
+      await act(async () => answers[0]!());
       await act(async () =>
         container.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click(),
       );
       await openSettings();
       expect(picker("Chat style").value).toBe("classic");
       await choose("Chat style", "bubbles");
-      await act(async () => answers[1]());
+      await act(async () => answers[1]!());
       expect(bodies[2]).toMatchObject({ chatStyle: "bubbles" });
-      await act(async () => answers[2]());
+      await act(async () => answers[2]!());
       expect(picker("Chat style").value).toBe("bubbles");
     } finally {
       bootstrap.preferences = before;
@@ -3853,7 +3855,7 @@ describe("reading position and unread pill", () => {
           ConversationView,
           conversationProps({
             boot: bootstrap,
-            selected: bootstrap.bots[0],
+            selected: bootstrap.bots[0]!,
             botId: "shared",
             conversation: {
               ...conversation,
@@ -3951,7 +3953,7 @@ describe("reading position and unread pill", () => {
           ConversationView,
           conversationProps({
             boot: bootstrap,
-            selected: bootstrap.bots[0],
+            selected: bootstrap.bots[0]!,
             botId: "shared",
             conversation: convo,
             notifications: { prompt: false } as ComponentProps<
@@ -4036,7 +4038,7 @@ describe("reading position and unread pill", () => {
         } as DOMRect;
       }
       if (this.getAttribute("data-message-id") === "u2") {
-        const scroller = this.closest(".transcript") as HTMLElement | null;
+        const scroller = this.closest<HTMLElement>(".transcript");
         const top = 100 - (scroller?.scrollTop ?? 0);
         return {
           top,

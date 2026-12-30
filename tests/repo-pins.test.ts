@@ -3,8 +3,8 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM tool script without .d.ts
 import { parsePnpmLock } from "../.agents/tools/check-all.mjs";
-import { satisfiesEngine } from "../scripts/node-engine.mjs";
-import { ARCHIVES } from "../scripts/pinned-bun.mjs";
+import { satisfiesEngine } from "../scripts/node-engine.ts";
+import { ARCHIVES } from "../scripts/pinned-bun.ts";
 
 const REPO_ROOT = resolve(__dirname, "..");
 

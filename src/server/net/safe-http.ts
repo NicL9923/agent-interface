@@ -60,9 +60,17 @@ export function isPrivateOrLoopbackIpv4(
 export function parseIpv4Octets(address: string): [number, number, number, number] | undefined {
   if (isIP(address) !== 4) return undefined;
   const parts = address.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
+  const [a, b, c, d] = parts;
+  if (
+    parts.length !== 4 ||
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined ||
+    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+  )
     return undefined;
-  return [parts[0]!, parts[1]!, parts[2]!, parts[3]!];
+  return [a, b, c, d];
 }
 
 export function parseIpv6Words(address: string): number[] | undefined {
@@ -70,13 +78,13 @@ export function parseIpv6Words(address: string): number[] | undefined {
   const clean = (zoneIndex >= 0 ? address.slice(0, zoneIndex) : address).toLowerCase();
   if (isIP(clean) !== 6) return undefined;
   const halves = clean.split("::");
-  if (halves.length > 2) return undefined;
+  const [leftHalf, rightHalf] = halves;
+  if (halves.length > 2 || leftHalf === undefined) return undefined;
   const parseSide = (side: string): number[] | undefined => {
     if (!side) return [];
     const groups = side.split(":");
     const words: number[] = [];
-    for (let i = 0; i < groups.length; i++) {
-      const group = groups[i]!;
+    for (const [i, group] of groups.entries()) {
       if (group.includes(".")) {
         if (i !== groups.length - 1) return undefined;
         const octets = parseIpv4Octets(group);
@@ -90,10 +98,10 @@ export function parseIpv6Words(address: string): number[] | undefined {
     }
     return words;
   };
-  const left = parseSide(halves[0]!);
+  const left = parseSide(leftHalf);
   if (!left) return undefined;
-  if (halves.length === 1) return left.length === 8 ? left : undefined;
-  const right = parseSide(halves[1]!);
+  if (rightHalf === undefined) return left.length === 8 ? left : undefined;
+  const right = parseSide(rightHalf);
   if (!right) return undefined;
   const fill = 8 - left.length - right.length;
   if (fill < 1) return undefined;
@@ -103,16 +111,19 @@ export function parseIpv6Words(address: string): number[] | undefined {
 export function mappedIpv4FromIpv6(
   words: readonly number[],
 ): [number, number, number, number] | undefined {
+  const [w0, w1, w2, w3, w4, w5, w6, w7] = words;
   // IPv4-mapped (::ffff:0:0/96) — handles both dotted (::ffff:169.254.169.254) and hex (::ffff:a9fe:a9fe).
   if (
-    words[0] === 0 &&
-    words[1] === 0 &&
-    words[2] === 0 &&
-    words[3] === 0 &&
-    words[4] === 0 &&
-    words[5] === 0xffff
+    w0 === 0 &&
+    w1 === 0 &&
+    w2 === 0 &&
+    w3 === 0 &&
+    w4 === 0 &&
+    w5 === 0xffff &&
+    w6 !== undefined &&
+    w7 !== undefined
   ) {
-    return [words[6]! >> 8, words[6]! & 0xff, words[7]! >> 8, words[7]! & 0xff];
+    return [w6 >> 8, w6 & 0xff, w7 >> 8, w7 & 0xff];
   }
   return undefined;
 }
@@ -128,8 +139,9 @@ export function isAlwaysBlockedIp(address: string): boolean {
   if (mapped) return isAlwaysBlockedIpv4(mapped);
   // Block unspecified ::, link-local fe80::/10, multicast ff00::/8, AWS IPv6 metadata fd00:ec2::254.
   if (words.every((w) => w === 0)) return true;
-  if ((words[0]! & 0xffc0) === 0xfe80) return true;
-  if ((words[0]! & 0xff00) === 0xff00) return true;
+  const firstWord = words[0] ?? 0;
+  if ((firstWord & 0xffc0) === 0xfe80) return true;
+  if ((firstWord & 0xff00) === 0xff00) return true;
   if (
     words[0] === 0xfd00 &&
     words[1] === 0x0ec2 &&
@@ -191,7 +203,8 @@ export function isPrivateOrLoopbackIp(address: string): boolean {
   ) {
     return true;
   }
-  if ((words[0]! & 0xfe00) === 0xfc00) return true;
+  const firstWord = words[0] ?? 0;
+  if ((firstWord & 0xfe00) === 0xfc00) return true;
   return false;
 }
 
@@ -606,8 +619,8 @@ export function createSafeOutboundFetch(
         : AbortSignal.timeout(timeoutMs);
       const response = await injectedFetch(validated, {
         method: init.method,
-        headers: init.headers,
-        body: init.body,
+        ...(init.headers !== undefined ? { headers: init.headers } : {}),
+        ...(init.body !== undefined ? { body: init.body } : {}),
         redirect: "error",
         signal,
       });
@@ -631,28 +644,28 @@ export function createSafeOutboundFetch(
         fn();
       };
       const safeLookup: http.RequestOptions["lookup"] = (hostname, opts, callback) => {
-        const cb = callback as unknown as (
-          err: NodeJS.ErrnoException | null,
-          address: string | { address: string; family: number }[],
-          family?: number,
-        ) => void;
         const all = typeof opts === "object" && opts !== null && opts.all === true;
         const normalized = normalizeHost(hostname);
         const literalFamily = isIP(normalized);
         if (literalFamily !== 0) {
           try {
             assertAllowedAddress(normalized, policy.allowPrivate, policy.label);
-            if (all) cb(null, [{ address: normalized, family: literalFamily }]);
-            else cb(null, normalized, literalFamily);
+            if (all) callback(null, [{ address: normalized, family: literalFamily }]);
+            else callback(null, normalized, literalFamily);
           } catch (error) {
-            cb(error as NodeJS.ErrnoException, "");
+            callback(error as NodeJS.ErrnoException, "");
           }
           return;
         }
+        const conflictErrno = (message: string): NodeJS.ErrnoException => {
+          const error: unknown = new Conflict(message);
+          return error as NodeJS.ErrnoException;
+        };
         void resolveDns(normalized, { all: true }).then(
           (entries) => {
-            if (!entries.length) {
-              cb(new Conflict(`Could not resolve host for ${policy.label}.`), "");
+            const first = entries[0];
+            if (!first) {
+              callback(conflictErrno(`Could not resolve host for ${policy.label}.`), "");
               return;
             }
             try {
@@ -660,14 +673,14 @@ export function createSafeOutboundFetch(
                 assertAllowedAddress(entry.address, policy.allowPrivate, policy.label);
               }
             } catch (error) {
-              cb(error as NodeJS.ErrnoException, "");
+              callback(error as NodeJS.ErrnoException, "");
               return;
             }
-            if (all) cb(null, [...entries]);
-            else cb(null, entries[0]!.address, entries[0]!.family);
+            if (all) callback(null, [...entries]);
+            else callback(null, first.address, first.family);
           },
           () => {
-            cb(new Conflict(`Could not resolve host for ${policy.label}.`), "");
+            callback(conflictErrno(`Could not resolve host for ${policy.label}.`), "");
           },
         );
       };
@@ -719,7 +732,7 @@ export function createSafeOutboundFetch(
               const response = new Response(body, { status, headers });
               done(() => resolve(response));
             } catch (error) {
-              done(() => reject(error as Error));
+              done(() => reject(error instanceof Error ? error : new Error(String(error))));
             }
           });
         },
@@ -728,7 +741,7 @@ export function createSafeOutboundFetch(
         req.destroy(new Error(`Request to ${policy.label} timed out.`));
       }, timeoutMs);
       const onAbort = () => {
-        const reason = init.signal?.reason;
+        const reason: unknown = init.signal?.reason;
         req.destroy(
           reason instanceof Error
             ? reason

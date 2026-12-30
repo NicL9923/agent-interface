@@ -60,7 +60,7 @@ struct UsageBySourceRows: View {
 struct BackgroundLimitRows: View {
   let limit: BackgroundLimit
   let busy: Bool
-  let change: (Int?) -> Void
+  let change: @MainActor (Int?) -> Void
 
   private var choices: [Int] {
     guard let current = limit.monthlyTokens, !BackgroundLimit.choices.contains(current) else { return BackgroundLimit.choices }

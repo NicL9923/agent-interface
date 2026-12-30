@@ -71,24 +71,30 @@ export class AccountRepository {
   }
   /** The secret, read once per process. A store that opened without creating it is a programming error. */
   private formSecret(): string {
-    this.secret ??= (
-      this.db.prepare("SELECT value FROM metadata WHERE key='form_key_secret'").get() as
-        | { value: string }
-        | undefined
-    )?.value;
-    if (this.secret === undefined)
-      throw new Error("The form-key secret is missing; the store creates it when it opens.");
+    if (this.secret === undefined) {
+      const value = (
+        this.db.prepare("SELECT value FROM metadata WHERE key='form_key_secret'").get() as
+          | { value: string }
+          | undefined
+      )?.value;
+      if (value === undefined)
+        throw new Error("The form-key secret is missing; the store creates it when it opens.");
+      this.secret = value;
+    }
     return this.secret;
   }
   /** The installation key for sealing pending native sign-in cookies, read once per process. */
   nativeFlowSecret(): string {
-    this.flowSecret ??= (
-      this.db.prepare("SELECT value FROM metadata WHERE key='native_flow_secret'").get() as
-        | { value: string }
-        | undefined
-    )?.value;
-    if (this.flowSecret === undefined)
-      throw new Error("The native sign-in key is missing; the store creates it when it opens.");
+    if (this.flowSecret === undefined) {
+      const value = (
+        this.db.prepare("SELECT value FROM metadata WHERE key='native_flow_secret'").get() as
+          | { value: string }
+          | undefined
+      )?.value;
+      if (value === undefined)
+        throw new Error("The native sign-in key is missing; the store creates it when it opens.");
+      this.flowSecret = value;
+    }
     return this.flowSecret;
   }
   users(): User[] {

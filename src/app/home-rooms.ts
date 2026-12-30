@@ -27,7 +27,10 @@ export function roomPreview(room: GroupRoom) {
 }
 
 /** Up to three members to show as faces, in the room's order, with only the assistants this person can see. */
-export function roomFaces(room: GroupRoom, bots: Bot[]): { member: GroupMember; bot?: Bot }[] {
+export function roomFaces(
+  room: GroupRoom,
+  bots: Bot[],
+): { member: GroupMember; bot?: Bot | undefined }[] {
   return room.members
     .slice(0, 3)
     .map((member) => ({ member, bot: bots.find((bot) => bot.id === member.member_id) }));

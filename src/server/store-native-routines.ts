@@ -288,7 +288,11 @@ export class NativeRoutineRepository {
       deliverToGroupId = null,
       allowUnattendedActions = false,
     } = input;
-    assertValidRoutineBody({ prompt, scriptCommand, skills: extras?.meta?.skills });
+    assertValidRoutineBody({
+      prompt,
+      scriptCommand,
+      ...(extras?.meta?.skills !== undefined ? { skills: extras.meta.skills } : {}),
+    });
     if (quietHours) validateQuietHours(quietHours);
     const firstRun = firstRoutineTime(kind, scheduleExpr.trim(), timezone, now);
     return this.database.transaction(() => {
@@ -370,7 +374,7 @@ export class NativeRoutineRepository {
     assertValidRoutineBody({
       prompt: input.prompt,
       scriptCommand: input.scriptCommand,
-      skills: extras?.meta?.skills,
+      ...(extras?.meta?.skills !== undefined ? { skills: extras.meta.skills } : {}),
     });
     if (input.quietHours) validateQuietHours(input.quietHours);
     const firstRun = firstRoutineTime(input.kind, scheduleExpr, input.timezone, now);
@@ -702,6 +706,7 @@ export class NativeRoutineRepository {
     }
     // Too many to check: better to report one than to lose it.
     if (at < before) return at;
+    return undefined;
   }
 
   /** Records an occurrence that quiet hours would have held had the server been up. No alert. */

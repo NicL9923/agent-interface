@@ -47,14 +47,13 @@ beforeEach(() => {
   Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/groups/room/log"))
-        return { events: [], cursor: 0, has_more: false } as T;
+    .mockImplementation(async (path: string) => {
+      if (path.startsWith("/groups/room/log")) return { events: [], cursor: 0, has_more: false };
       if (path === "/groups/room")
         return {
           room,
           driver_status: { working: false, blocked: false, pending_actions: [] },
-        } as T;
+        };
       throw new Error(`Unexpected GET ${path}`);
     });
   vi.mocked(write)

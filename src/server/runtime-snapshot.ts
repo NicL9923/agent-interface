@@ -54,7 +54,10 @@ export async function readRoster(
       ),
     ),
   );
-  return bots.map((bot) => (bot.harness ? { ...bot, capabilities: read.get(bot.harness) } : bot));
+  return bots.map((bot) => {
+    const caps = bot.harness ? read.get(bot.harness) : undefined;
+    return caps ? { ...bot, capabilities: caps } : bot;
+  });
 }
 /** Runtime reads shared by every bootstrap and event stream. */
 export function runtimeSnapshots(

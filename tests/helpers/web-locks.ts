@@ -23,7 +23,7 @@ export function browserLocks() {
       const run = async () => {
         held.add(name);
         try {
-          return await work({ name, mode: options.mode ?? "exclusive" } as Lock);
+          return await work({ name, mode: options.mode ?? "exclusive" });
         } finally {
           held.delete(name);
         }

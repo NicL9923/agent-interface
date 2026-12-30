@@ -57,25 +57,27 @@ function InlineUiFrame({
     const timeout = window.setTimeout(() => callbacks.current.onStateChange?.("failed"), 10000);
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow) return;
-      if (event.data?.type === "wildbots-ready")
-        send({ type: "wildbots-init", html: document.html });
-      if (event.data?.type === "wildbots-loaded") {
+      const data: unknown = event.data;
+      if (!data || typeof data !== "object") return;
+      const message = data as Record<string, unknown>;
+      if (message.type === "wildbots-ready") send({ type: "wildbots-init", html: document.html });
+      if (message.type === "wildbots-loaded") {
         clearTimeout(timeout);
         callbacks.current.onStateChange?.("ready");
         theme();
       }
       if (
         !fullscreen &&
-        event.data?.type === "wildbots-size" &&
-        typeof event.data.height === "number" &&
-        Number.isFinite(event.data.height)
+        message.type === "wildbots-size" &&
+        typeof message.height === "number" &&
+        Number.isFinite(message.height)
       )
         setMeasured({
           key: frameKey,
-          height: Math.max(80, Math.min(1600, Math.ceil(event.data.height))),
+          height: Math.max(80, Math.min(1600, Math.ceil(message.height))),
         });
-      if (event.data?.type === "wildbots-draft") {
-        const text = sanitizeInlineDraft(event.data.text);
+      if (message.type === "wildbots-draft") {
+        const text = sanitizeInlineDraft(message.text);
         if (text) callbacks.current.onDraft?.(text);
       }
     };
@@ -214,6 +216,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
           </p>
         )}
         <pre
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
           tabIndex={0}
           className="mt-1.5 max-h-[360px] overflow-auto rounded-lg bg-rail p-3 whitespace-pre-wrap text-ink"
         >

@@ -41,27 +41,35 @@ export function wordDiff(before: string, after: string, limit = DIFF_CELL_LIMIT)
       for (let j = m - 1; j >= 0; j--)
         lengths[i * (m + 1) + j] =
           a[start + i] === b[start + j]
-            ? lengths[(i + 1) * (m + 1) + j + 1] + 1
-            : Math.max(lengths[(i + 1) * (m + 1) + j], lengths[i * (m + 1) + j + 1]);
+            ? (lengths[(i + 1) * (m + 1) + j + 1] ?? 0) + 1
+            : Math.max(lengths[(i + 1) * (m + 1) + j] ?? 0, lengths[i * (m + 1) + j + 1] ?? 0);
     let i = 0,
       j = 0;
     while (i < n && j < m) {
-      if (a[start + i] === b[start + j]) {
-        raw.push({ kind: "same", text: a[start + i] });
+      const tokenA = a[start + i] ?? "";
+      const tokenB = b[start + j] ?? "";
+      if (tokenA === tokenB) {
+        raw.push({ kind: "same", text: tokenA });
         i++;
         j++;
       }
       // On a tie, removal goes first.
-      else if (lengths[(i + 1) * (m + 1) + j] >= lengths[i * (m + 1) + j + 1]) {
-        raw.push({ kind: "removed", text: a[start + i] });
+      else if ((lengths[(i + 1) * (m + 1) + j] ?? 0) >= (lengths[i * (m + 1) + j + 1] ?? 0)) {
+        raw.push({ kind: "removed", text: tokenA });
         i++;
       } else {
-        raw.push({ kind: "added", text: b[start + j] });
+        raw.push({ kind: "added", text: tokenB });
         j++;
       }
     }
-    for (; i < n; i++) raw.push({ kind: "removed", text: a[start + i] });
-    for (; j < m; j++) raw.push({ kind: "added", text: b[start + j] });
+    for (; i < n; i++) {
+      const token = a[start + i];
+      if (token !== undefined) raw.push({ kind: "removed", text: token });
+    }
+    for (; j < m; j++) {
+      const token = b[start + j];
+      if (token !== undefined) raw.push({ kind: "added", text: token });
+    }
   }
   raw.push(...a.slice(endA).map((text) => ({ kind: "same" as const, text })));
   return group(raw);
@@ -139,9 +147,10 @@ export const draftKey = (messageId: string, cardId: string) => `${messageId}\n${
  */
 export function draftLineage(id: string): { draft: string; revises?: string } {
   const match = /^(.+?)__revises__(.+)$/.exec(id);
-  return match && match[1] !== match[2]
-    ? { draft: match[1], revises: match[2] }
-    : { draft: match ? match[1] : id };
+  const draft = match?.[1];
+  const revises = match?.[2];
+  if (draft === undefined || revises === undefined) return { draft: id };
+  return draft !== revises ? { draft, revises } : { draft };
 }
 /**
  * The earlier draft each email card revises, by draftKey. Only explicit lineage counts: a card's id

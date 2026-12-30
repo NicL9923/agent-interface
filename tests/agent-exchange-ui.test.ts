@@ -138,7 +138,6 @@ it("uses stable handles for known bots and a neutral avatar for unresolved recip
       ...outgoing.toolCall!,
       arguments: "{bad json",
       status: "running",
-      error: undefined,
     },
   });
   expect(container.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe(
@@ -179,7 +178,11 @@ it("keeps distinct avatar routes when two bots have the same display name", asyn
         {
           value: {
             currentBotId: "ranch",
-            bots: [bots[0], { ...bots[1], id: "planner-one" }, { ...bots[1], id: "planner-two" }],
+            bots: [
+              bots[0]!,
+              { ...bots[1]!, id: "planner-one" },
+              { ...bots[1]!, id: "planner-two" },
+            ],
           },
         },
         createElement(AgentExchangeGroup, { messages, recipient: "Ranch hand", children: null }),
@@ -219,13 +222,13 @@ it("renders outgoing MCP-prefixed message_bot calls with botId targets and split
       id: `nar-${toolName}`,
       role: "assistant",
       text: "I asked Planner to check the north gate.",
-      toolCall: callMessage.toolCall,
+      ...(callMessage.toolCall ? { toolCall: callMessage.toolCall } : {}),
     };
     const split = exchangeDisplay(narrated);
     expect(split).toHaveLength(2);
-    expect(split[0].toolCall).toBeUndefined();
-    expect(split[1].id).toBe(`agent-call:nar-${toolName}`);
-    expect(split[1].origin?.kind).toBe("agent");
+    expect(split[0]!.toolCall).toBeUndefined();
+    expect(split[1]!.id).toBe(`agent-call:nar-${toolName}`);
+    expect(split[1]!.origin?.kind).toBe("agent");
   }
   const ordinary: Message = {
     id: "other",

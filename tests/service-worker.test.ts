@@ -56,6 +56,48 @@ type Window = {
   focus: AnyMock;
   navigate: ReturnType<typeof vi.fn>;
 };
+type SwEvent = {
+  request?: { url: string; method: string; mode: string };
+  data?: unknown;
+  notification?: {
+    title?: string;
+    body?: string;
+    icon?: string;
+    badge?: string;
+    tag?: string;
+    actions?: { action: string; title: string }[];
+    data?: Record<string, unknown>;
+    close?: () => void;
+  };
+  action?: string;
+  waitUntil?: (value: Promise<unknown>) => void;
+  respondWith?: (value: Promise<Response>) => void;
+};
+type SwHandler = (event: SwEvent) => void;
+type SwHandlers = {
+  install: SwHandler;
+  activate: SwHandler;
+  fetch: SwHandler;
+  message: SwHandler;
+  push: SwHandler;
+  notificationclick: SwHandler;
+};
+function createHandlers() {
+  const registered: Partial<Record<string, SwHandler>> = {};
+  const addEventListener = (type: string, handler: SwHandler) => {
+    registered[type] = handler;
+  };
+  const handlers: SwHandlers = {
+    install: (event) => registered.install!(event),
+    activate: (event) => registered.activate!(event),
+    fetch: (event) => registered.fetch!(event),
+    message: (event) => registered.message!(event),
+    push: (event) => registered.push!(event),
+    notificationclick: (event) => registered.notificationclick!(event),
+  };
+  return { handlers, addEventListener };
+}
+
 let windowIds = 0;
 const openWindowOf = ({
   url = "https://app.example/?bot=home",
@@ -72,6 +114,7 @@ const openWindowOf = ({
     visibilityState: "hidden",
     ports: [],
     postMessage: vi.fn((_data: unknown, [port]: Port[]) => {
+      if (!port) return;
       client.ports.push(port);
       if (client.answers) port.postMessage({ opened: true });
     }),
@@ -92,10 +135,12 @@ function worker(
     stores?: Stores;
   } = {},
 ) {
-  const handlers: Record<string, (event: any) => void> = {};
+  const { handlers, addEventListener } = createHandlers();
   const setAppBadge = vi.fn(async (_count: number) => {}),
     clearAppBadge = vi.fn(async () => {});
-  const showNotification = vi.fn(async (_title: string, _options: any = {}) => {});
+  const showNotification = vi.fn(
+    async (_title: string, _options: Record<string, unknown> = {}) => {},
+  );
   const openWindow = vi.fn().mockResolvedValue(undefined);
   const claim = vi.fn().mockResolvedValue(undefined);
   const clients = {
@@ -145,9 +190,7 @@ function worker(
   const context = {
     self: {
       location: { origin: "https://app.example" },
-      addEventListener: (type: string, handler: (event: any) => void) => {
-        handlers[type] = handler;
-      },
+      addEventListener,
       registration: { showNotification, update, unregister },
       clients,
       navigator: { setAppBadge, clearAppBadge },
@@ -237,7 +280,7 @@ describe("service worker privacy and return path", () => {
       ["https://app.example/api/events", "GET"],
       ["https://app.example/assets/app-a1234567.js", "POST"],
       ["https://other.example/assets/app-a1234567.js", "GET"],
-    ]) {
+    ] as const) {
       const respondWith = vi.fn();
       handlers.fetch({ request: { url, method, mode: "cors" }, respondWith });
       expect(respondWith).not.toHaveBeenCalled();
@@ -330,14 +373,12 @@ describe("service worker privacy and return path", () => {
 
   it("still installs the HTML pages as HTML", async () => {
     const install = ["/index.html", "/native-computer.html", "/assets/app-a1234567.js"];
-    const handlers: Record<string, (event: any) => void> = {};
+    const { handlers, addEventListener } = createHandlers();
     const stored = new Map<string, Response>();
     vm.runInNewContext(script(install), {
       self: {
         location: { origin: "https://app.example" },
-        addEventListener: (type: string, handler: (event: any) => void) => {
-          handlers[type] = handler;
-        },
+        addEventListener,
       },
       caches: {
         has: async () => false,
@@ -379,13 +420,13 @@ describe("service worker privacy and return path", () => {
       respondWith: first,
       waitUntil: (value: Promise<unknown>) => kept.push(value),
     });
-    expect(await first.mock.calls[0][0]).toBe(chunk);
+    expect(await first.mock.calls[0]![0]).toBe(chunk);
     await Promise.all(kept);
     expect(put).toHaveBeenCalledWith(path, expect.any(Response));
     // Offline now: the stored copy answers and the network is not asked again.
     const second = vi.fn();
     handlers.fetch({ request, respondWith: second, waitUntil: () => {} });
-    expect(await second.mock.calls[0][0]).toBeInstanceOf(Response);
+    expect(await second.mock.calls[0]![0]).toBeInstanceOf(Response);
     expect(fetch).toHaveBeenCalledOnce();
   });
 
@@ -399,7 +440,7 @@ describe("service worker privacy and return path", () => {
       fetch.mockResolvedValueOnce(response);
       const respondWith = vi.fn();
       handlers.fetch({ request, respondWith, waitUntil: () => {} });
-      expect(await respondWith.mock.calls[0][0]).toBe(response);
+      expect(await respondWith.mock.calls[0]![0]).toBe(response);
     }
     expect(put).not.toHaveBeenCalled();
   });
@@ -412,8 +453,8 @@ describe("service worker privacy and return path", () => {
 
   it("carries the saved bot through push and notification click", async () => {
     const { handlers, showNotification, openWindow } = worker();
-    let done: Promise<void> | undefined;
-    const waitUntil = (value: Promise<void>) => {
+    let done: Promise<unknown> | undefined;
+    const waitUntil = (value: Promise<unknown>) => {
       done = value;
     };
     handlers.push({
@@ -421,8 +462,10 @@ describe("service worker privacy and return path", () => {
       waitUntil,
     });
     await done;
-    const notification = showNotification.mock.calls[0]?.[1];
-    expect(notification.data.url).toBe("https://app.example/?bot=family%20helper");
+    const notification = showNotification.mock.calls[0]![1]!;
+    expect((notification.data as { url: string }).url).toBe(
+      "https://app.example/?bot=family%20helper",
+    );
     expect(notification.tag).toBe("run-1");
     handlers.notificationclick({ notification: { ...notification, close: vi.fn() }, waitUntil });
     await done;
@@ -430,8 +473,8 @@ describe("service worker privacy and return path", () => {
   });
   it("keeps routine results in a same-origin notification return path", async () => {
     const { handlers, showNotification, openWindow } = worker();
-    let done: Promise<void> | undefined;
-    const waitUntil = (value: Promise<void>) => {
+    let done: Promise<unknown> | undefined;
+    const waitUntil = (value: Promise<unknown>) => {
       done = value;
     };
     handlers.push({
@@ -439,23 +482,25 @@ describe("service worker privacy and return path", () => {
       waitUntil,
     });
     await done;
-    const notification = showNotification.mock.calls[0][1];
-    expect(notification.data.url).toBe("https://app.example/?bot=ranch&routine=morning%20check");
+    const notification = showNotification.mock.calls[0]![1]!;
+    expect((notification.data as { url: string }).url).toBe(
+      "https://app.example/?bot=ranch&routine=morning%20check",
+    );
     handlers.notificationclick({ notification: { ...notification, close: vi.fn() }, waitUntil });
     await done;
-    expect(openWindow).toHaveBeenCalledWith(notification.data.url);
+    expect(openWindow).toHaveBeenCalledWith((notification.data as { url: string }).url);
   });
 });
 it("opens Today for a digest without carrying unrelated URL parameters", async () => {
   const { handlers, showNotification, openWindow } = worker();
-  let done: Promise<void> | undefined;
-  const waitUntil = (value: Promise<void>) => {
+  let done: Promise<unknown> | undefined;
+  const waitUntil = (value: Promise<unknown>) => {
     done = value;
   };
   handlers.push({ data: { json: () => ({ url: "/?view=today&ignored=private" }) }, waitUntil });
   await done;
-  const notification = showNotification.mock.calls[0][1];
-  expect(notification.data.url).toBe("https://app.example/?view=today");
+  const notification = showNotification.mock.calls[0]![1]!;
+  expect((notification.data as { url: string }).url).toBe("https://app.example/?view=today");
   handlers.notificationclick({ notification: { ...notification, close: vi.fn() }, waitUntil });
   await done;
   expect(openWindow).toHaveBeenCalledWith("https://app.example/?view=today");
@@ -463,13 +508,15 @@ it("opens Today for a digest without carrying unrelated URL parameters", async (
 
 it("keeps the model accounts address of a reconnect notification", async () => {
   const { handlers, showNotification } = worker();
-  let done: Promise<void> | undefined;
-  const waitUntil = (value: Promise<void>) => {
+  let done: Promise<unknown> | undefined;
+  const waitUntil = (value: Promise<unknown>) => {
     done = value;
   };
   handlers.push({ data: { json: () => ({ url: "/?view=accounts&x=private" }) }, waitUntil });
   await done;
-  expect(showNotification.mock.calls[0][1].data.url).toBe("https://app.example/?view=accounts");
+  expect((showNotification.mock.calls[0]![1]!.data as { url: string }).url).toBe(
+    "https://app.example/?view=accounts",
+  );
 });
 
 describe("service worker badge and server API contract", () => {
@@ -499,10 +546,10 @@ describe("service worker badge and server API contract", () => {
   it("only references /api/... fetch paths registered on the server", async () => {
     const source = readFileSync("scripts/service-worker.js", "utf8");
     const fetchPaths = [...source.matchAll(/\bfetch\(\s*["'`](\/api\/[^"'`?\s]+)/g)].map((match) =>
-      match[1].replace(/\$\{[^}]+\}/g, "param"),
+      match[1]!.replace(/\$\{[^}]+\}/g, "param"),
     );
     const literalApiPaths = [...source.matchAll(/["'`](\/api\/[A-Za-z0-9_/:.-]+)["'`]/g)].map(
-      (match) => match[1].replace(/\$\{[^}]+\}/g, "param"),
+      (match) => match[1]!.replace(/\$\{[^}]+\}/g, "param"),
     );
     const paths = [...new Set([...fetchPaths, ...literalApiPaths])];
     const { app, routes } = await createApp(
@@ -600,13 +647,11 @@ describe("service worker release updates", () => {
             },
           }
         : { match: async () => undefined, put: async () => {} };
-    const handlers: Record<string, (event: any) => void> = {};
+    const { handlers, addEventListener } = createHandlers();
     vm.runInNewContext(script(), {
       self: {
         location: { origin: "https://app.example" },
-        addEventListener: (type: string, handler: (event: any) => void) => {
-          handlers[type] = handler;
-        },
+        addEventListener,
       },
       caches: {
         open,
@@ -658,7 +703,7 @@ describe("service worker release updates", () => {
     release.forEach((resolve) => resolve());
     await waited;
     expect(WARM.every((path) => current(sw).has(path))).toBe(true);
-    expect(current(sw).has(ON_DEMAND[0])).toBe(false);
+    expect(current(sw).has(ON_DEMAND[0]!)).toBe(false);
   });
 
   it("ignores messages that are not requests to warm or skip waiting", () => {
@@ -674,8 +719,8 @@ describe("service worker release updates", () => {
     // The first run is stopped by the browser after one file; the rest never arrived.
     sw.fetch.mockResolvedValueOnce(js(WARM[0])).mockRejectedValue(new Error("terminated"));
     await sw.warm();
-    expect(current(sw).has(WARM[0])).toBe(true);
-    expect(current(sw).has(WARM[1])).toBe(false);
+    expect(current(sw).has(WARM[0]!)).toBe(true);
+    expect(current(sw).has(WARM[1]!)).toBe(false);
     sw.fetch.mockReset().mockImplementation(healthy);
     await sw.warm();
     expect(sw.fetch).toHaveBeenCalledExactlyOnceWith(WARM[1], expect.anything());
@@ -694,8 +739,8 @@ describe("service worker release updates", () => {
       { length: 8 },
       (_unused, index) => `/assets/chunk${index}-abcdefg${index}.js`,
     );
-    const handlers: Record<string, (event: any) => void> = {};
-    const stored = new Map<string, unknown>([[warm[0], js()]]);
+    const { handlers, addEventListener } = createHandlers();
+    const stored = new Map<string, unknown>([[warm[0]!, js()]]);
     let active = 0,
       peak = 0;
     const fetch = vi.fn(async () => {
@@ -708,9 +753,7 @@ describe("service worker release updates", () => {
     vm.runInNewContext(script(INSTALL, warm), {
       self: {
         location: { origin: "https://app.example" },
-        addEventListener: (type: string, handler: (event: any) => void) => {
-          handlers[type] = handler;
-        },
+        addEventListener,
         clients: { claim: async () => {} },
       },
       caches: {
@@ -818,8 +861,10 @@ describe("service worker app shell", () => {
     let answer: unknown;
     sw.handlers.fetch({
       request: { url: "https://app.example/", method: "GET", mode: "navigate" },
-      respondWith: async (value: Promise<unknown>) => {
-        answer = await value;
+      respondWith: (value: Promise<Response>) => {
+        void value.then((resolved) => {
+          answer = resolved;
+        });
       },
       waitUntil: () => {},
     });
@@ -1011,7 +1056,7 @@ describe("service worker notification taps with the app open", () => {
   });
 
   it("WEB-26: falls back to the network when cache open, match, or put fails", async () => {
-    const handlers: Record<string, (event: any) => void> = {};
+    const { handlers, addEventListener } = createHandlers();
     const fetchMock = vi.fn(async (req: Request | string) => {
       const target = typeof req === "string" ? req : req.url;
       return target.includes("/assets/") ? js("export const ok = true;") : html();
@@ -1029,9 +1074,7 @@ describe("service worker notification taps with the app open", () => {
     vm.runInNewContext(script(), {
       self: {
         location: { origin: "https://app.example" },
-        addEventListener: (type: string, handler: (event: any) => void) => {
-          handlers[type] = handler;
-        },
+        addEventListener,
         registration: { update: async () => {} },
       },
       caches: brokenCaches,

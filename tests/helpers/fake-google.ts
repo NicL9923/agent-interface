@@ -93,7 +93,12 @@ export function fakeGoogle() {
       init.body instanceof URLSearchParams || typeof init.body === "string"
         ? init.body.toString()
         : "";
-    state.requests.push({ url, authorization: headers.get("authorization") ?? undefined, body });
+    const authorization = headers.get("authorization");
+    state.requests.push({
+      url,
+      ...(authorization !== null ? { authorization } : {}),
+      body,
+    });
     if (state.offline) throw new TypeError("fetch failed");
     if (url === "https://oauth2.googleapis.com/token") {
       await state.onTokenRequest?.();

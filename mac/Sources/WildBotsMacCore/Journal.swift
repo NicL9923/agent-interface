@@ -181,7 +181,10 @@ public final class InvocationJournal: @unchecked Sendable {
   private static func writeAll(_ fd: Int32, _ bytes: [UInt8], with write: Write) throws {
     var written = 0
     while written < bytes.count {
-      let result = bytes.withUnsafeBytes { write(fd, $0.baseAddress! + written, bytes.count - written) }
+      let result = bytes.withUnsafeBytes { buffer -> Int in
+        guard let base = buffer.baseAddress else { return 0 }
+        return write(fd, base + written, bytes.count - written)
+      }
       if result < 0, errno == EINTR { continue }
       guard result > 0 else { throw ActionError(.failed, "The invocation journal could not be written.") }
       written += result

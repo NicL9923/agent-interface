@@ -288,13 +288,13 @@ describe("harness", () => {
     expect(field()!.value).toBe("antigravity");
     await h.editInstructions("New instructions");
     await click("Save changes");
-    expect(vi.mocked(write).mock.calls[0][1]).not.toHaveProperty("harness");
+    expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty("harness");
     vi.mocked(write).mockClear();
     await pick("claude-code");
     expect(h.container.textContent).toContain("Switching starts a fresh session");
     // The button still reads Saved from the first save.
     await act(async () => h.saveButton().click());
-    expect(vi.mocked(write).mock.calls[0][1]).toMatchObject({ harness: "claude-code" });
+    expect(vi.mocked(write).mock.calls[0]![1]).toMatchObject({ harness: "claude-code" });
   });
 
   it("starts a new assistant on the first available native harness", async () => {
@@ -449,7 +449,7 @@ it("holds Memory navigation and Close while an accepted save is in flight", asyn
       ...memory,
       documents: [
         {
-          ...memory.documents[0],
+          ...memory.documents[0]!,
           revision: "b".repeat(64),
           entries: [{ id: "2", text: "Edited fact" }],
         },
@@ -598,14 +598,14 @@ describe("routines in Automation", () => {
       expect.stringMatching(/4:00.*PM/),
       expect.stringMatching(/4:00.*PM/),
     ]);
-    expect(times[0].textContent).not.toEqual(times[1].textContent);
+    expect(times[0]!.textContent).not.toEqual(times[1]!.textContent);
     await typeInto(editor.querySelector<HTMLInputElement>('input[type="time"]')!, "08:15");
     expect(save.disabled).toBe(true);
     expect(editor.querySelector("time")).toBeNull();
     const day = editor.querySelectorAll("select")[1];
     await act(async () => {
-      day.value = "2";
-      day.dispatchEvent(new Event("change", { bubbles: true }));
+      day!.value = "2";
+      day!.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await typeInto(
       editor.querySelector<HTMLInputElement>('input[placeholder="Server default"]')!,
@@ -645,7 +645,7 @@ describe("routines in Automation", () => {
     await click("Automation");
     await click("Edit", h.container.querySelector(".routine-card")!);
     const editor = h.container.querySelector(".routine-manager > form")!;
-    expect(editor.querySelector("select")!.selectedOptions[0].textContent).toBe("Custom");
+    expect(editor.querySelector("select")!.selectedOptions[0]!.textContent).toBe("Custom");
     expect(editor.querySelector<HTMLInputElement>(".routine-schedule")!.value).toBe(schedule);
     vi.mocked(write).mockRejectedValueOnce(new Error("Schedule unavailable"));
     await click("Preview schedule", editor);
@@ -866,7 +866,7 @@ describe("routines in Automation", () => {
     h.serveWrite("PATCH /routines/r1/state", { ok: true });
     await click("Automation");
     const [first, second] = h.container.querySelectorAll(".routine-card");
-    expect(first.textContent).toContain("Posts inWeekend plans");
+    expect(first!.textContent).toContain("Posts inWeekend plans");
     // Pausing patches only enabled state and never sends a stale whole routine or room list.
     await click("Pause", first);
     expect(write).toHaveBeenLastCalledWith("/routines/r1/state", { enabled: false }, "PATCH");
@@ -886,7 +886,7 @@ describe("routines in Automation", () => {
       ["Weekend plans", true],
       ["Barn crew", false],
     ]);
-    await act(async () => rooms()!.querySelectorAll("input")[1].click());
+    await act(async () => rooms()!.querySelectorAll("input")[1]!.click());
     vi.mocked(write).mockResolvedValueOnce(preview);
     await click("Preview schedule", editor);
     vi.mocked(write).mockResolvedValueOnce({});
@@ -907,6 +907,40 @@ describe("routines in Automation", () => {
     expect(
       (vi.mocked(write).mock.calls.at(-1)![1] as { roomIds?: string[] }).roomIds,
     ).toBeUndefined();
+  });
+
+  it("omits stale roomIds when editing a routine with rooms while group routine delivery is unavailable", async () => {
+    await h.open();
+    h.serve("/groups", { supported: false, canSend: false, routineDelivery: false, rooms: [] });
+    h.serve("/routines", [
+      {
+        id: "r1",
+        botId: bot.id,
+        name: "Morning",
+        prompt: "Check the gate",
+        schedule: "0 7 * * *",
+        enabled: false,
+        roomIds: ["team"],
+      },
+    ]);
+    await click("Automation");
+    const editor = h.container.querySelector(".routine-manager > form")!;
+    const card = h.container.querySelector(".routine-card")!;
+    await click("Edit", card);
+    expect(
+      Array.from(editor.querySelectorAll("fieldset")).find(
+        (set) =>
+          set.querySelector("legend")?.textContent === "Also post results in these group chats",
+      ),
+    ).toBeUndefined();
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor);
+    vi.mocked(write).mockResolvedValueOnce({});
+    await click("Save paused routine", editor);
+    const lastCall = vi.mocked(write).mock.calls.at(-1)!;
+    expect(lastCall[0]).toBe("/routines/r1");
+    expect(lastCall[2]).toBe("PUT");
+    expect(Object.hasOwn(lastCall[1] as object, "roomIds")).toBe(false);
   });
 
   it("asks before discarding unsaved routine edits on section change and close, while clean forms and recipes never ask", async () => {
@@ -1067,7 +1101,7 @@ describe("routines in Automation", () => {
     await typeInto(instructions(), "Saved earlier");
     await click("Preview schedule", editor());
     const submitLabel =
-      editor().querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent!;
+      editor().querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent;
     await click(submitLabel, editor());
     await typeInto(instructions(), "Newer draft typed while saving");
     await act(async () => resolveSave({ ...morning, revision: 6, prompt: "Saved earlier" }));

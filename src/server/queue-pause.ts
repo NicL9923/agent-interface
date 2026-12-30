@@ -15,12 +15,13 @@ export function queuePause(
   botId: string,
 ): QueuePauseReason | undefined {
   const next = store.queue.nextToClaim(botId);
-  if (!next) return;
+  if (!next) return undefined;
   const [latest, previous] = store.queue.recentSettlements(botId, 2);
   const failed = (row: QueueSettlement) =>
     row.runId !== null && store.events.runOutcome(botId, row.runId) === "failed";
-  if (latest?.status !== "interrupted") return;
+  if (latest?.status !== "interrupted") return undefined;
   if (!failed(latest)) return "interrupted";
   if (previous?.status === "interrupted" && failed(previous) && next.createdAt <= latest.at)
     return "failures";
+  return undefined;
 }

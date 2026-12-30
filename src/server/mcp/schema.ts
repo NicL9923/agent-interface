@@ -71,7 +71,7 @@ export function assertRe2SafeJsonSchema(schema: unknown, toolName?: string): voi
       record.patternProperties !== null &&
       !Array.isArray(record.patternProperties)
     ) {
-      for (const patternKey of Object.keys(record.patternProperties as Record<string, unknown>)) {
+      for (const patternKey of Object.keys(record.patternProperties)) {
         checkPattern(
           patternKey,
           `${path}.patternProperties[${JSON.stringify(patternKey)}]`,

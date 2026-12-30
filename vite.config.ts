@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
-import { chunkCycleGuardPlugin } from "./scripts/chunk-cycle-guard-plugin.mjs";
+import { chunkCycleGuardPlugin } from "./scripts/chunk-cycle-guard-plugin.ts";
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), chunkCycleGuardPlugin()],

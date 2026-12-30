@@ -49,9 +49,9 @@ beforeEach(() => {
   unexpected = [];
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async <T>(path: string) => {
-      if (path === "/bootstrap?roster=lean") return boot() as T;
-      if (path.startsWith("/bots/shared/conversation?")) return conversation() as T;
+    .mockImplementation(async (path: string) => {
+      if (path === "/bootstrap?roster=lean") return boot();
+      if (path.startsWith("/bots/shared/conversation?")) return conversation();
       unexpected.push(`GET ${path}`);
       throw new Error(`Unexpected GET ${path}`);
     });
@@ -225,15 +225,15 @@ describe("web warm-resume and initial-connect deduplication", () => {
   it("useConversation skips redundant initial conversation fetch on stream open and races replacement on online", async () => {
     let resolveFirst!: (value: Conversation) => void;
     let calls = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path.startsWith("/bots/shared/conversation?")) {
         calls++;
         if (calls === 1) {
-          return (await new Promise<Conversation>((resolve) => {
+          return await new Promise<Conversation>((resolve) => {
             resolveFirst = resolve;
-          })) as T;
+          });
         }
-        return conversation() as T;
+        return conversation();
       }
       unexpected.push(`GET ${path}`);
       throw new Error(`Unexpected GET ${path}`);

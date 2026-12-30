@@ -103,7 +103,13 @@ const parseAddresses = (value: string): string[] | undefined => {
  * compose window, where they review it and press Send themselves. A draft that revises an earlier
  * one in the conversation marks what changed, until the person hides the changes.
  */
-export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?: EmailCard }) {
+export function EmailDraftCard({
+  card,
+  previous,
+}: {
+  card: EmailCard;
+  previous?: EmailCard | undefined;
+}) {
   const tools = useContext(TranscriptTools);
   const fieldId = useId();
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
@@ -127,13 +133,11 @@ export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?:
     const to = parseAddresses(toText);
     const cc = parseAddresses(ccText);
     const subject = subjectText.trim() || undefined;
-    return {
-      ...card,
-      ...(to ? { to } : { to: undefined }),
-      ...(cc ? { cc } : { cc: undefined }),
-      ...(subject !== undefined ? { subject } : { subject: undefined }),
-      body: bodyText,
-    };
+    const next: EmailCard = { id: card.id, type: card.type, title: card.title, body: bodyText };
+    if (to) next.to = to;
+    if (cc) next.cc = cc;
+    if (subject !== undefined) next.subject = subject;
+    return next;
   }, [hasEdits, card, toText, ccText, subjectText, bodyText]);
   const marked = !!changes?.changed && !hidden && !editing && !hasEdits;
   const resetEdits = () => {
@@ -269,6 +273,7 @@ export function EmailDraftCard({ card, previous }: { card: EmailCard; previous?:
           <div
             className="email-draft-body preserve-lines max-h-[22rem] overflow-auto rounded-[10px] border border-line bg-surface px-3.5 py-3 leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]"
             role="region"
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
             tabIndex={0}
             aria-label={`Body of ${card.title}${marked ? ", with changes marked" : ""}`}
           >

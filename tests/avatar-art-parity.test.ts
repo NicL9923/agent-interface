@@ -112,7 +112,7 @@ function literalPaths(component: string) {
     fileURLToPath(new URL(`../src/components/${component}`, import.meta.url)),
     "utf8",
   );
-  return [...source.matchAll(/"(M[MLHVQCZl\d.\s,-]*Z?)"/g)].map((match) => match[1].trim());
+  return [...source.matchAll(/"(M[MLHVQCZl\d.\s,-]*Z?)"/g)].map((match) => match[1]!.trim());
 }
 
 function catalog() {

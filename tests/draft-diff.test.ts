@@ -121,11 +121,11 @@ it("reports each field's changes and whether anything changed", () => {
   };
   const same = draftChanges(before, { ...before, id: "b" });
   expect(same.changed).toBe(false);
+  const { subject: _omit, ...withoutSubject } = before;
   const after = draftChanges(before, {
-    ...before,
+    ...withoutSubject,
     to: ["sam@example.com", "kim@example.com"],
     cc: ["pat@example.com"],
-    subject: undefined,
   });
   expect(after.changed).toBe(true);
   expect(after.to).toEqual([

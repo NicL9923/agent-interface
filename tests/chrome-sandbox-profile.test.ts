@@ -34,7 +34,7 @@ function host({ replaceable = false } = {}) {
   roots.push(root);
   const base = new tool.System(root);
   const calls: string[][] = [];
-  const state = { launch: answer({ state: "works" }), parser: ok as Run };
+  const state = { launch: answer({ state: "works" }), parser: ok };
   const place = (path: string, content: string | Buffer, mode = 0o755) => {
     mkdirSync(dirname(base.path(path)), { recursive: true });
     writeFileSync(base.path(path), content);
@@ -192,7 +192,7 @@ describe("chrome-sandbox-profile.mjs", () => {
       run.call(system, argv.slice(4), { ...options, timeout: 4_000 });
     expect(tool.launches(system, system.path("/browser"), "u")).toMatchObject({ ok: false });
     const [pid, profile] = readFileSync(seen, "utf8").trim().split(" ");
-    await expect.poll(() => existsSync(profile)).toBe(false);
+    await expect.poll(() => existsSync(profile!)).toBe(false);
     await expect
       .poll(() => {
         try {

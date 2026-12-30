@@ -48,7 +48,7 @@ export async function searchNativeTranscripts(
       ...store.transcripts.search([...names.keys()], query, {
         limit: SEARCH_PAGE_SIZE + 1 - hits.length,
         chronological: true,
-        before: cursor,
+        ...(cursor !== undefined ? { before: cursor } : {}),
         highlight: false,
         readable,
         resume: (position) => {
@@ -221,7 +221,7 @@ export function createNativeExperienceHandler({
     };
   }
 
-  return (async <R extends ExperienceRequest>(
+  return async <R extends ExperienceRequest>(
     input: R,
   ): Promise<ExperienceResult<R["operation"]>> => {
     const bot = requireBot(input.profile);
@@ -271,8 +271,10 @@ export function createNativeExperienceHandler({
           input.messageId,
           input.afterSeq,
         );
+        const { targetMessageId, ...restResult } = result;
         const page: HistoryPage = {
-          ...result,
+          ...restResult,
+          ...(targetMessageId !== undefined ? { targetMessageId } : {}),
           botId: bot.id,
           sessionId: input.sessionId,
           messages: result.messages.map(publicMessage),
@@ -336,5 +338,5 @@ export function createNativeExperienceHandler({
       default:
         throw new InvalidInput("Unknown experience operation.");
     }
-  }) as ExperienceRequester;
+  };
 }

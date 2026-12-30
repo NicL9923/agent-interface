@@ -263,18 +263,20 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
       },
       ["prompt"],
       async (ctx, args, signal) => {
+        const size =
+          args.size === undefined
+            ? undefined
+            : secrets.redactForBot(ctx.botId, textArg(args, "size", 32));
+        const quality =
+          args.quality === undefined
+            ? undefined
+            : secrets.redactForBot(ctx.botId, textArg(args, "quality", 32));
         const file = await generateImageTool({
           ...imageGeneration,
           botId: ctx.botId,
           prompt: secrets.redactForBot(ctx.botId, textArg(args, "prompt", 20_000)),
-          size:
-            args.size === undefined
-              ? undefined
-              : secrets.redactForBot(ctx.botId, textArg(args, "size", 32)),
-          quality:
-            args.quality === undefined
-              ? undefined
-              : secrets.redactForBot(ctx.botId, textArg(args, "quality", 32)),
+          ...(size !== undefined ? { size } : {}),
+          ...(quality !== undefined ? { quality } : {}),
           signal,
         });
         signal.throwIfAborted();
@@ -334,6 +336,7 @@ async function readRpc(req: IncomingMessage, res: ServerResponse): Promise<unkno
     return JSON.parse(Buffer.concat(parts).toString("utf8"));
   } catch {
     rpcError(res, null, -32700, "Parse error", 400);
+    return;
   }
 }
 
@@ -350,16 +353,20 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
 
   function authorizedSession(header: string | undefined): Session | undefined {
     const token = tokenPattern.exec(header ?? "");
-    if (!token) return undefined;
+    if (!token?.[1] || !token[2]) return undefined;
     const session = sessions.get(token[1]);
     const matches = timingSafeEqual(digest(token[2]), session?.expected ?? missingDigest);
     if (!matches || !session) return undefined;
     if (Date.now() < session.expiresAt) return session;
     session.revoke();
+    return undefined;
   }
 
   function availableTools(ctx: McpBotContext) {
-    const tools = new Map<string, { definition: McpToolDefinition; provider?: McpToolProvider }>();
+    const tools = new Map<
+      string,
+      { definition: McpToolDefinition; provider?: McpToolProvider | undefined }
+    >();
     const add = (definition: McpToolDefinition, provider?: McpToolProvider) => {
       if (ctx.allowedTools && !ctx.allowedTools.includes(definition.name)) return;
       if (tools.has(definition.name) || (provider && builtIns.has(definition.name)))
@@ -393,7 +400,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
       res.setHeader("Allow", "POST");
       return send(res, 405);
     }
-    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
+    if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
       return send(res, 415);
     const input = await readRpc(req, res);
     if (res.writableEnded) return;
@@ -564,9 +571,10 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
       revoke: () => void;
     } {
       if (closing) throw new Error("The WildBots MCP server is closed.");
+      const { allowedTools, ...restContext } = botContext;
       const context: McpBotContext = Object.freeze({
-        ...botContext,
-        allowedTools: botContext.allowedTools && Object.freeze([...botContext.allowedTools]),
+        ...restContext,
+        ...(allowedTools !== undefined ? { allowedTools: Object.freeze([...allowedTools]) } : {}),
       });
       assertSession(context);
       const id = randomBytes(12).toString("base64url");

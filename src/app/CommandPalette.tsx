@@ -18,9 +18,9 @@ import { useStableCallback } from "./use-stable-callback";
 
 type Command = PaletteItem & {
   icon: ReactNode;
-  detail?: string;
-  hint?: string;
-  checked?: boolean;
+  detail?: string | undefined;
+  hint?: string | undefined;
+  checked?: boolean | undefined;
 } & (
     | { run: () => void; typed?: undefined }
     /** Ask and Search act on the typed words, which nothing else depends on. */
@@ -625,10 +625,12 @@ export const PaletteOption = memo(function PaletteOption({
   onChoose: (command: Command) => void;
 }) {
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- Keyboard selection is handled on the combobox input via aria-activedescendant.
     <div
       id={id}
       role="option"
       aria-selected={active}
+      tabIndex={-1}
       className={cn(
         "palette-option flex min-h-[44px] cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-1.5 phone:min-h-[52px] phone:[&_kbd]:hidden",
         active && "active bg-accent-soft",

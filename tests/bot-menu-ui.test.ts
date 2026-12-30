@@ -112,7 +112,7 @@ const touch = (row: Element, type: string, x = 30, y = 40) =>
 
 it("opens the first right click once the code arrives, without the browser's menu, on the same row element", async () => {
   await render();
-  const row = rows()[1];
+  const row = rows()[1]!;
   row.focus();
   const event = await rightClick(row);
   expect(event.defaultPrevented).toBe(true);
@@ -121,28 +121,28 @@ it("opens the first right click once the code arrives, without the browser's men
   await opened("Garden planner");
   // The row is never swapped, so a finger or keyboard on it is not orphaned when the code lands.
   expect(rows()[1]).toBe(row);
-  await act(async () => items()[0].click());
+  await act(async () => items()[0]!.click());
   expect(props.onPin).toHaveBeenCalledExactlyOnceWith(props.boot.bots[1]);
   expect(props.onSelectBot).not.toHaveBeenCalled();
 });
 
 it("opens one menu, for the last row asked, when several are right-clicked while the code loads", async () => {
   await render();
-  await rightClick(rows()[0], 50, 60);
-  await rightClick(rows()[1]);
+  await rightClick(rows()[0]!, 50, 60);
+  await rightClick(rows()[1]!);
   await arrive();
   await opened("Garden planner");
 });
 
 it("opens the first menu key press once the code arrives", async () => {
   await render();
-  rows()[0].focus();
+  rows()[0]!.focus();
   const event = new KeyboardEvent("keydown", {
     key: "ContextMenu",
     bubbles: true,
     cancelable: true,
   });
-  await act(async () => rows()[0].dispatchEvent(event));
+  await act(async () => rows()[0]!.dispatchEvent(event));
   expect(event.defaultPrevented).toBe(true);
   await arrive();
   await opened("Ranch hand");
@@ -164,7 +164,7 @@ it("opens the first long press, even one that ends before the code arrives, with
 it("opens one menu for a long press that also sends a context menu event, as on Android", async () => {
   await arrive();
   await render();
-  const row = rows()[0];
+  const row = rows()[0]!;
   await touch(row, "touchstart");
   // Android's own event arrives before the timer, and must not be answered a second time by it.
   await rightClick(row, 30, 40);
@@ -181,7 +181,7 @@ it("opens one menu for a long press that also sends a context menu event, as on 
 it("treats a quick tap or a scroll as a tap or a scroll, never as a long press", async () => {
   await arrive();
   await render();
-  const row = rows()[0];
+  const row = rows()[0]!;
   await touch(row, "touchstart");
   await touch(row, "touchmove", 30, 70);
   await wait(520);
@@ -202,11 +202,11 @@ it("treats a quick tap or a scroll as a tap or a scroll, never as a long press",
 it("does not pick the item under the pointer when the opening right click is released", async () => {
   await arrive();
   await render();
-  await rightClick(rows()[1]);
+  await rightClick(rows()[1]!);
   await opened("Garden planner");
   const release = (x: number, y: number) =>
     act(async () =>
-      items()[0].dispatchEvent(
+      items()[0]!.dispatchEvent(
         new MouseEvent("mouseup", { button: 2, clientX: x, clientY: y, bubbles: true }),
       ),
     );
@@ -220,7 +220,7 @@ it("does not pick the item under the pointer when the opening right click is rel
 it("keeps the browser's menu away from the page behind the open menu", async () => {
   await arrive();
   await render();
-  await rightClick(rows()[0]);
+  await rightClick(rows()[0]!);
   await opened("Ranch hand");
   const behind = document.body.querySelector('[role="presentation"][data-base-ui-inert]')!;
   const event = await (async () => {
@@ -253,14 +253,14 @@ it("leaves the menu code alone while offline and fetches it when the connection 
 
 it("asks for the code again on the next gesture after a failed fetch", async () => {
   await render();
-  await rightClick(rows()[0]);
+  await rightClick(rows()[0]!);
   fail(new Error("Failed to fetch dynamically imported module"));
   await act(async () => {
     await vi.dynamicImportSettled();
   });
   expect(menus()).toEqual([]);
   hold();
-  await rightClick(rows()[0]);
+  await rightClick(rows()[0]!);
   await arrive();
   await opened("Ranch hand");
 });

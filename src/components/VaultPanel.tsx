@@ -46,6 +46,7 @@ export function VaultPanel({
 }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const addSecretButton = useRef<HTMLButtonElement>(null);
+  const secretNameInput = useRef<HTMLInputElement>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -187,6 +188,10 @@ export function VaultPanel({
     }
     if (mode.kind === "removeLogin" || mode.kind === "removeSecret") {
       keepButton.current?.focus();
+      return;
+    }
+    if (mode.kind === "addSecret") {
+      secretNameInput.current?.focus();
       return;
     }
     if (mode.kind === "idle" && shouldReturnFocus.current) {
@@ -345,7 +350,7 @@ export function VaultPanel({
               <label>
                 Secret name
                 <input
-                  autoFocus
+                  ref={secretNameInput}
                   required
                   maxLength={VAULT_LIMITS.secretName}
                   autoComplete="off"

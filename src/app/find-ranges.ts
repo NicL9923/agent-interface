@@ -40,14 +40,25 @@ function spans(item: HTMLElement, needle: string) {
   for (const match of occurrences(text, needle)) {
     const start = match.index,
       end = start + match[0].length;
-    while (nodes[i].end <= start) i++;
+    while (i < nodes.length) {
+      const current = nodes[i];
+      if (!current || current.end > start) break;
+      i++;
+    }
     const first = nodes[i];
-    while (nodes[i].end < end) i++;
+    if (!first) break;
+    while (i < nodes.length) {
+      const current = nodes[i];
+      if (!current || current.end >= end) break;
+      i++;
+    }
+    const last = nodes[i] ?? nodes.at(-1);
+    if (!last) break;
     result.push({
       startContainer: first.node,
       startOffset: start - first.start,
-      endContainer: nodes[i].node,
-      endOffset: end - nodes[i].start,
+      endContainer: last.node,
+      endOffset: end - last.start,
     });
   }
   return result;

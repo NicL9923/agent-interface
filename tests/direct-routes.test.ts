@@ -232,10 +232,10 @@ describe("direct route listener", () => {
       url: expect.stringMatching(/^https:\/\/127\.0\.0\.1:\d+$/),
     });
     const result = await call(
-      route.url,
+      route!.url,
       "/api/native/routes",
       { authorization: `Bearer ${token}` },
-      route.certificateSha256,
+      route!.certificateSha256,
     );
     expect(result.status).toBe(200);
     expect(result.body.routes).toEqual([route]);
@@ -286,10 +286,10 @@ describe("direct route listener", () => {
       const { directRoutes, token } = await installation();
       const [route] = directRoutes!.routes();
       const result = await call(
-        route.url,
+        route!.url,
         path,
         headers(token),
-        route.certificateSha256,
+        route!.certificateSha256,
         method,
         method === "POST" ? "{}" : undefined,
       );
@@ -304,10 +304,10 @@ describe("direct route listener", () => {
     const { directRoutes, token } = await installation();
     const [route] = directRoutes!.routes();
     const result = await call(
-      route.url,
+      route!.url,
       "/api/auth/native/renew",
       bearer(token),
-      route.certificateSha256,
+      route!.certificateSha256,
       "POST",
       "{}",
     );
@@ -319,10 +319,10 @@ describe("direct route listener", () => {
     const { directRoutes } = await installation();
     const [route] = directRoutes!.routes();
     const result = await call(
-      route.url,
+      route!.url,
       "/api/native/routes",
       { authorization: `Bearer ${randomBytes(32).toString("base64url")}` },
-      route.certificateSha256,
+      route!.certificateSha256,
     );
     expect(result).toEqual({
       status: 401,
@@ -349,7 +349,7 @@ describe("direct route listener", () => {
         url: expect.stringContaining(`https://${SECOND_LOOPBACK}:`),
       }),
     ]);
-    const port = Number(new URL(old.url).port);
+    const port = Number(new URL(old!.url).port);
     await expect(
       new Promise((resolve, reject) => {
         const socket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false }, () => {

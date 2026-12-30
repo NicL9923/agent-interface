@@ -122,7 +122,11 @@ function buildProbeEnv(
   overrides?: Record<string, string>,
   unsetEnv?: readonly string[],
 ): ChildEnv {
-  return childEnv({ driver, unset: unsetEnv, values: overrides });
+  return childEnv({
+    driver,
+    ...(unsetEnv !== undefined ? { unset: unsetEnv } : {}),
+    ...(overrides !== undefined ? { values: overrides } : {}),
+  });
 }
 
 export function parseCodexRateLimitsResponse(raw: unknown): ProviderUsageProbeResult {
@@ -503,7 +507,7 @@ async function probeClaudeUsage(
       for (const line of frame(decoder.write(chunk))) {
         let parsed: Record<string, unknown>;
         try {
-          const value = JSON.parse(line);
+          const value: unknown = JSON.parse(line);
           if (!value || typeof value !== "object") continue;
           parsed = value as Record<string, unknown>;
         } catch {
@@ -640,9 +644,14 @@ function buildAntigravityUsageEnv(
 ): ChildEnv {
   const stripped = (key: string) =>
     ANTIGRAVITY_STRIPPED_ENV_KEYS.has(key) || key.startsWith("GOOGLE_CLOUD_");
+  const unset = [
+    ...(unsetEnv ?? []),
+    ...ANTIGRAVITY_STRIPPED_ENV_KEYS,
+    ...Object.keys(process.env).filter((key) => key.startsWith("GOOGLE_CLOUD_")),
+  ];
   const env = childEnv({
     driver: "antigravity",
-    unset: unsetEnv,
+    unset,
     values: Object.fromEntries(Object.entries(overrides ?? {}).filter(([key]) => !stripped(key))),
   });
   const caBundle = resolveLinuxCaBundlePath(env.variables);

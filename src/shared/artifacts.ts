@@ -355,7 +355,15 @@ export function continueReplyArtifacts(
       for (const file of message.files || []) shown.add(file.id);
     }
   }
-  return { listed, seen, result, files, shown, reply, prompt: read.prompt };
+  return {
+    listed,
+    seen,
+    result,
+    files,
+    shown,
+    ...(reply !== undefined ? { reply } : {}),
+    ...(read.prompt !== undefined ? { prompt: read.prompt } : {}),
+  };
 }
 /** The chips, with the open turn closed. */
 export function finishReplyArtifacts(state: ReplyArtifactsState): Map<string, Artifact[]> {

@@ -126,7 +126,7 @@ describe("group room watcher", () => {
     watch.watch("ranch", "one", listener);
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(4000 + 8000 + 16000 + 30000 + 30000);
-    const gaps = at.slice(1).map((time, index) => time - at[index]);
+    const gaps = at.slice(1).map((time, index) => time - (at[index] ?? 0));
     expect(gaps).toEqual([4000, 8000, 16000, GROUP_POLL_MAX_MS, GROUP_POLL_MAX_MS]);
     expect(listener).not.toHaveBeenCalled();
     failing = false;
@@ -175,8 +175,8 @@ describe("group room watcher", () => {
     );
     // Someone else still gets in, and ending one watch frees its place. Ending it twice frees nothing more.
     const theirs = watch.watch("ranch", "two", () => {});
-    mine[0]();
-    mine[0]();
+    mine[0]!();
+    mine[0]!();
     const again = watch.watch("ranch", "one", () => {});
     expect(() => watch.watch("ranch", "one", () => {})).toThrow(
       expect.objectContaining({ statusCode: 429 }),
@@ -339,7 +339,8 @@ describe("watching a group chat on the app event stream", () => {
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "one" }),
     });
-    const cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+    const cookie = signIn.headers.getSetCookie()[0]?.split(";")[0];
+    if (!cookie) throw new Error("Expected Set-Cookie header.");
     return {
       app,
       store,
@@ -631,7 +632,8 @@ describe("watching a group chat on the app event stream", () => {
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "one" }),
     });
-    const cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+    const cookie = signIn.headers.getSetCookie()[0]?.split(";")[0];
+    if (!cookie) throw new Error("Expected Set-Cookie header.");
     const { csrfToken } = (await signIn.json()) as { csrfToken: string };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

@@ -130,7 +130,7 @@ export function t3ThreadUrl(link: unknown): string | undefined {
   if (typeof link !== "string") return undefined;
   const written = link.trim().replace(/^<(.*)>$/, "$1");
   const v2 = /^t3-thread:\/\/v2\/([^/\s]+)\/([^/\s]+)$/.exec(written);
-  if (v2) {
+  if (v2 && v2[1] !== undefined && v2[2] !== undefined) {
     try {
       return `${T3_HOSTED_APP_URL}/threads/${segment(decodeURIComponent(v2[1]))}/${segment(decodeURIComponent(v2[2]))}`;
     } catch {

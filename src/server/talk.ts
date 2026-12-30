@@ -213,8 +213,10 @@ export function talkAnswer(
   reply: (message: Message) => Message = (message) => message,
   outcome?: RunOutcome,
 ): TalkAnswer | "missing" | "settling" | undefined {
-  if (receipt.status === "rejected")
-    return { state: "refused", text: withoutDraftClause(receipt.message ?? "") || undefined };
+  if (receipt.status === "rejected") {
+    const text = withoutDraftClause(receipt.message ?? "");
+    return { state: "refused", ...(text ? { text } : {}) };
+  }
   if (receipt.status === "interrupted") return { state: "interrupted" };
   if (receipt.status !== "accepted") return undefined;
   // A typed stop phrase ended voice chat and sent nothing to the assistant, so no turn will ever show.
@@ -228,8 +230,10 @@ export function talkAnswer(
   // Without a run ID, any work may be this request's.
   const ours = receipt.runId ? activity.runId === receipt.runId : active;
   if (ours && activity.state === "waiting") return { state: "needsApproval" };
-  if (ours && activity.state === "blocked")
-    return { state: "needsAnswer", text: conversation.attention?.[0]?.title };
+  if (ours && activity.state === "blocked") {
+    const text = conversation.attention?.[0]?.title;
+    return { state: "needsAnswer", ...(text !== undefined ? { text } : {}) };
+  }
   if (ours && activity.state === "interrupted") return { state: "interrupted" };
   if (ours && running.includes(activity.state)) return undefined;
   const request = requestMessages(receipt, conversation);
@@ -268,7 +272,8 @@ export class MintLimit {
   take(userId: string) {
     const now = this.now();
     const recent = (this.mints.get(userId) ?? []).filter((at) => now - at < 3_600_000);
-    if (recent.length && now - recent[recent.length - 1]! < MINT_INTERVAL_MS)
+    const latest = recent.at(-1);
+    if (latest !== undefined && now - latest < MINT_INTERVAL_MS)
       throw httpError(429, "Talk is already starting. Wait a moment, then try again.");
     if (recent.length >= MINTS_PER_HOUR)
       throw httpError(
@@ -327,7 +332,7 @@ export function installTalkRoutes(
   // `heard` names the progress lines this client already said, so the same one is never said twice.
   const ask = z
     .object({
-      requestId: z.string().uuid(),
+      requestId: z.uuid(),
       request: z.string().trim().min(1).max(4000),
       heard: z.array(z.string().min(1).max(512)).max(MAX_HEARD_LINES).optional(),
     })
@@ -380,7 +385,9 @@ export function installTalkRoutes(
           const conversation = await runtime.conversation(botId, {
             window: { start: requestId, turns: 1 },
           });
-          conversation.attention = redact.attention(conversation.attention);
+          const redactedAttention = redact.attention(conversation.attention);
+          if (redactedAttention !== undefined) conversation.attention = redactedAttention;
+          else delete conversation.attention;
           const answer = talkAnswer(
             receipt,
             conversation,

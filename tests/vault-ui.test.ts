@@ -392,7 +392,7 @@ it("warns that an http destination does not use HTTPS and cancels without the de
     explicitCard("one", {
       ...explicit,
       origin: "http://10.0.0.5",
-      explicit: { ...explicit.explicit!, requestedBy: undefined },
+      explicit: (({ requestedBy: _, ...rest }) => rest)(explicit.explicit!),
     }),
   );
   expect(container.textContent).toContain("This address does not use HTTPS.");

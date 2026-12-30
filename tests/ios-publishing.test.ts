@@ -447,6 +447,7 @@ describe("iOS archive gate: a full passing run for these iOS inputs", () => {
       const refusal = (() => {
         try {
           requireFullIosValidation(root, exec({ status: 1, stderr: reason + "\n" }));
+          return undefined;
         } catch (error) {
           return (error as Error).message;
         }
@@ -514,7 +515,7 @@ describe("publish-ios archive refuses before it touches the host, credentials or
         "ios-build-fingerprint.mjs",
       ])
         copyFileSync(join(root, ".agents/tools", name), join(directory, ".agents/tools", name));
-      copyFileSync(join(root, "scripts/ci-changes.mjs"), join(directory, "scripts/ci-changes.mjs"));
+      copyFileSync(join(root, "scripts/ci-changes.ts"), join(directory, "scripts/ci-changes.ts"));
       const generatorScript = join(directory, "ios/tools/generate-project.mjs");
       copyFileSync(join(root, "ios/tools/generate-project.mjs"), generatorScript);
       writeFileSync(join(directory, "ios/version.json"), versionJson("1.0", held));
@@ -572,7 +573,12 @@ describe("publish-ios archive refuses before it touches the host, credentials or
   });
 
   it("includes embedded Watch targets in release provisioning profile specifiers and bundle paths", () => {
-    const byName = new Map(identifiers.map((item: any) => [item.name, item]));
+    const byName = new Map(
+      identifiers.map((item: { name: string; identifier: string; bundlePath: string }) => [
+        item.name,
+        item,
+      ]),
+    );
     expect(byName.get("AgentInterfaceWatch")).toEqual({
       name: "AgentInterfaceWatch",
       identifier: "dev.agentinterface.ios.watchkitapp",

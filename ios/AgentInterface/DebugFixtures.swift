@@ -1885,7 +1885,7 @@
       let short = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STREAM_SETTLE"] == "short"
       let text = short ? TranscriptFixtures.longStreamReply : TranscriptFixtures.streamReply, botId = request.url!.pathComponents[3]
       let pause = short ? 6.0 : 2.5, piece = short ? 160 : 12
-      func send(after delay: Double, _ chunk: @escaping () -> Data) {
+      func send(after delay: Double, _ chunk: @escaping @Sendable () -> Data) {
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
           Self.lock.lock()
           let stream = Self.liveStream, runLoop = Self.liveRunLoop

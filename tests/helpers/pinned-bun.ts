@@ -1,4 +1,4 @@
-import { ensurePinnedBun } from "../../scripts/pinned-bun.mjs";
+import { ensurePinnedBun } from "../../scripts/pinned-bun.ts";
 
 /**
  * The Bun that `.bun-version` pins, never whatever `bun` happens to be on PATH. A test that needs it

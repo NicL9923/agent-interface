@@ -81,7 +81,7 @@ export function wildbotsServer(
     open: ({ sessionKey, scheduled, mayAct, ownerOnly }) => {
       const session = mcp.createSessionSpec({
         botId: bot.id,
-        ownerId,
+        ...(ownerId !== undefined ? { ownerId } : {}),
         shared: bot.shared,
         sessionKey,
         scheduled,
@@ -140,7 +140,12 @@ export async function composeServerRuntime({
   };
   const logStage = createStageLogger(delegatingLog);
   const activeDrivers =
-    drivers ?? createDefaultHarnessDrivers({ allowUserSwitch: config.nativeHarness.userIsolation });
+    drivers ??
+    createDefaultHarnessDrivers(
+      config.nativeHarness.userIsolation !== undefined
+        ? { allowUserSwitch: config.nativeHarness.userIsolation }
+        : {},
+    );
   let macs: MacLinkRelay | undefined;
   const relay: MacLinkRelay = {
     invoke: async (request) => {
@@ -184,15 +189,21 @@ export async function composeServerRuntime({
     startScheduler: true,
     maxScheduledRuns: config.nativeHarness.maxScheduledRuns,
     autoStart: false,
-    fallback: config.nativeHarness.fallback,
+    ...(config.nativeHarness.fallback !== undefined
+      ? { fallback: config.nativeHarness.fallback }
+      : {}),
     voice,
     computer: (onHandoffChanged) =>
       createNativeComputerService(config.computerDesktop, {
         botName: (botId) => store.managedBots.getManagedBot(botId)?.name || botId,
         onHandoffChanged,
       }),
-    sharedOsUser: config.nativeHarness.sharedOsUser,
-    memberOsUsers: config.nativeHarness.memberOsUsers,
+    ...(config.nativeHarness.sharedOsUser !== undefined
+      ? { sharedOsUser: config.nativeHarness.sharedOsUser }
+      : {}),
+    ...(config.nativeHarness.memberOsUsers !== undefined
+      ? { memberOsUsers: config.nativeHarness.memberOsUsers }
+      : {}),
     administersSharedSignIn: sharedSignInAdmin({ store, config }),
     imageGenerationAvailable: Boolean(openAiImageKey),
     log: delegatingLog,
@@ -201,7 +212,10 @@ export async function composeServerRuntime({
     },
   });
   const computer = harnessRuntime.computer!;
-  const google = createGoogleConnections(store, { fetchImpl: googleFetch });
+  const google = createGoogleConnections(
+    store,
+    googleFetch !== undefined ? { fetchImpl: googleFetch } : {},
+  );
   runtimeScope.addFinalizer(() => computer.close());
   try {
     const artifactsDir = join(config.nativeHarness.workspaceRoot, "artifacts");
@@ -210,8 +224,8 @@ export async function composeServerRuntime({
     > = ({ context, file }) => {
       harnessRuntime.recordArtifact({
         botId: context.botId,
-        sessionKey: context.sessionKey,
-        scheduled: context.scheduled,
+        ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+        ...(context.scheduled !== undefined ? { scheduled: context.scheduled } : {}),
         file,
       });
     };
@@ -247,11 +261,21 @@ export async function composeServerRuntime({
       vault: {
         secrets: store.secrets,
         assertSession: assertReplying,
-        browserBridge: computer.enabled ? computer.browserBridge : undefined,
+        ...(computer.enabled && computer.browserBridge !== undefined
+          ? { browserBridge: computer.browserBridge }
+          : {}),
         onRequestLogin: ({ origin, label, purpose, context }, signal) =>
           harnessRuntime.requestLogin({ botId: context.botId, origin, label, purpose }, signal),
         onRequestCode: ({ origin, description, hint, context }, signal) =>
-          harnessRuntime.requestCode({ botId: context.botId, origin, description, hint }, signal),
+          harnessRuntime.requestCode(
+            {
+              botId: context.botId,
+              origin,
+              ...(description !== undefined ? { description } : {}),
+              ...(hint !== undefined ? { hint } : {}),
+            },
+            signal,
+          ),
       },
       ...(computer.enabled
         ? {
@@ -292,7 +316,7 @@ export async function composeServerRuntime({
       onMessageBot: ({ source, targetBotId, message }) =>
         harnessRuntime.deliverBotMessage({
           sourceBotId: source.botId,
-          sourceSessionKey: source.sessionKey,
+          ...(source.sessionKey !== undefined ? { sourceSessionKey: source.sessionKey } : {}),
           targetBotId,
           message,
           mayAct: source.mayAct === true,
@@ -318,11 +342,12 @@ export async function composeServerRuntime({
       ),
     ]);
     const sweptQueueItems = harnessRuntime.start();
+    const accounts = loginAccounts(config.nativeHarness);
     const providerAccounts = createProviderAccounts({
       store,
       drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
-      accounts: loginAccounts(config.nativeHarness),
+      ...(accounts !== undefined ? { accounts } : {}),
       updater: createProviderUpdater(),
       log: delegatingLog,
       onSignedOut: signOutAlert({ store, config, drivers: activeDrivers, log: delegatingLog }),

@@ -55,10 +55,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function watch(
-  settings: Record<string, string>,
-  { args = [] as string[], env = {} as NodeJS.ProcessEnv } = {},
-) {
+function watch(settings: Record<string, string>, { args = [] as string[], env = {} } = {}) {
   const file = join(tmp, "app.env");
   const values = {
     APP_ORIGIN: origin,
@@ -133,7 +130,7 @@ describe("outage alerts", () => {
       backup: { status: "warn", detail: "measured separately" },
     };
     await watch(both());
-    expect(posts[0].body).toBe(
+    expect(posts[0]!.body).toBe(
       "iPhone and iPad notification delivery needs attention; see readiness on the host.",
     );
     expect(pings).toBe(0);
@@ -160,7 +157,7 @@ describe("outage alerts", () => {
     writeFileSync(join(backups, "daily", validName), "");
     mkdirSync(join(backups, "daily", legacyName));
     await watch(settings);
-    expect(JSON.parse(posts[0].body)).toEqual({
+    expect(JSON.parse(posts[0]!.body)).toEqual({
       title: "WildBots needs attention",
       status: "problem",
       text: "There is no daily backup.\nNo off-host backup has completed.",
@@ -173,7 +170,7 @@ describe("outage alerts", () => {
       JSON.stringify({ lastSuccessAt: new Date(Date.now() - 50 * hour).toISOString() }),
     );
     await watch(settings);
-    expect(JSON.parse(posts[1].body).text).toBe("The newest off-host backup is 50 h old.");
+    expect(JSON.parse(posts[1]!.body).text).toBe("The newest off-host backup is 50 h old.");
 
     const old = new Date(Date.now() - 40 * hour);
     utimesSync(join(backups, "daily", validName), old, old);
@@ -182,12 +179,12 @@ describe("outage alerts", () => {
       JSON.stringify({ lastSuccessAt: new Date().toISOString(), skippedFiles: 0 }),
     );
     await watch(settings);
-    expect(JSON.parse(posts[2].body).text).toBe("The newest daily backup is 40 h old.");
+    expect(JSON.parse(posts[2]!.body).text).toBe("The newest daily backup is 40 h old.");
 
     // A nonempty legacy uncompressed copy in the top directory still counts.
     writeFileSync(join(backups, legacyName), "x");
     await watch(settings);
-    expect(JSON.parse(posts[3].body).status).toBe("recovered");
+    expect(JSON.parse(posts[3]!.body).status).toBe("recovered");
   });
 
   it("reports missing or malformed local readiness without leaking details and deduplicates when public fails", async () => {
@@ -236,7 +233,7 @@ describe("outage alerts", () => {
     // Verdict-only local response must NOT look healthy.
     await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-verdict` });
     expect(posts).toHaveLength(1);
-    expect(posts[0].body).toContain("local readiness checks could not be read");
+    expect(posts[0]!.body).toContain("local readiness checks could not be read");
     expect(pings).toBe(1);
 
     // Malformed local response keeps alerting without leaking raw response body.
@@ -253,14 +250,14 @@ describe("outage alerts", () => {
     app.ok = false;
     await watch({ ...base, ALERT_LOCAL_URL: "http://127.0.0.1:1/closed" });
     expect(posts).toHaveLength(2);
-    expect(posts[1].body).toBe("The public readiness check answered 503.");
-    expect(posts[1].body).not.toContain("local readiness");
+    expect(posts[1]!.body).toBe("The public readiness check answered 503.");
+    expect(posts[1]!.body).not.toContain("local readiness");
 
     // Recovery fires once both public and local diagnostics are healthy again.
     app.ok = true;
     await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-unconfigured` });
     expect(posts).toHaveLength(3);
-    expect(posts[2].headers.title).toBe("WildBots recovered");
+    expect(posts[2]!.headers.title).toBe("WildBots recovered");
     expect(pings).toBe(2);
   });
 
@@ -283,7 +280,7 @@ describe("outage alerts", () => {
       APP_DATABASE: join(tmp, "app.sqlite"),
       ALERT_DISK_MIN_GB: "1000000000",
     });
-    expect(posts[0].body).toMatch(/^Only [\d.]+ GB of disk is free\.$/);
+    expect(posts[0]!.body).toMatch(/^Only [\d.]+ GB of disk is free\.$/);
   });
 
   it("tries again next run when the webhook refuses, and hides the URLs in its errors", async () => {
@@ -316,11 +313,11 @@ describe("outage alerts", () => {
     const settings = { ...both(), ALERT_CHECK_URL: `https://127.0.0.1:${port}/api/health/ready` };
     const trusted = { env: { NODE_EXTRA_CA_CERTS: cert } };
     await watch(settings, trusted);
-    expect(posts[0].body).toBe("The HTTPS certificate expires in 4 day(s).");
+    expect(posts[0]!.body).toBe("The HTTPS certificate expires in 4 day(s).");
     await watch({ ...settings, ALERT_CERT_MIN_DAYS: "2" }, trusted);
-    expect(posts[1].headers.title).toBe("WildBots recovered");
+    expect(posts[1]!.headers.title).toBe("WildBots recovered");
     await watch(settings);
-    expect(posts[2].body).toContain("certificate could not be verified");
-    expect(posts[2].body).toContain("did not answer");
+    expect(posts[2]!.body).toContain("certificate could not be verified");
+    expect(posts[2]!.body).toContain("did not answer");
   });
 });

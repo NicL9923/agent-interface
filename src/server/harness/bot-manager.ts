@@ -67,7 +67,7 @@ export interface BotManagerOptions {
   deleting: Set<string>;
   preparations: Map<string, Set<Promise<void>>>;
   rosterChanged: () => void;
-  sharedOsUser?: string;
+  sharedOsUser?: string | undefined;
   logStage: StageLogger;
 }
 
@@ -113,19 +113,27 @@ export function createBotManager({
 
   function rosterRow(bot: RosterBot): Bot {
     const preview = store.transcripts.latestPreview(bot.id);
+    const harness = normalizeHarnessId(bot.harness);
     return {
       id: bot.id,
       name: bot.name,
-      harness: normalizeHarnessId(bot.harness),
+      ...(harness !== undefined ? { harness } : {}),
       description: bot.description,
       model: bot.model,
       modelName: modelCatalog.modelNameFor(bot),
-      provider: bot.provider || undefined,
+      ...(bot.provider ? { provider: bot.provider } : {}),
       shared: bot.shared,
-      ownerId: bot.ownerId || undefined,
+      ...(bot.ownerId ? { ownerId: bot.ownerId } : {}),
       activity: activity(bot).state,
       sessionId: bot.id,
-      lastMessage: preview && { text: preview.text, at: preview.at },
+      ...(preview !== undefined
+        ? {
+            lastMessage: {
+              text: preview.text,
+              ...(preview.at !== undefined ? { at: preview.at } : {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -214,7 +222,7 @@ export function createBotManager({
     if (!credential)
       throw input.credentialId === undefined
         ? new Conflict(
-            `Connect a ${drivers[driverId]!.displayName} account to use this harness.`,
+            `Connect a ${drivers[driverId]?.displayName ?? driverId} account to use this harness.`,
             "credential_required",
           )
         : new InvalidInput("Choose a provider account that still exists.");

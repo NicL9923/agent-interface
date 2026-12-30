@@ -4,7 +4,7 @@ import { LIST_LIMITS } from "../shared/lists.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { createListActorCache, wireList } from "./lists.js";
-import { id } from "./schemas.js";
+import { id, stripUndefined } from "./schemas.js";
 import type { ListRecord } from "./store-lists.js";
 import type { Store } from "./store.js";
 
@@ -52,7 +52,11 @@ export function installListRoutes(app: FastifyInstance, { store }: { store: Stor
     },
     async (req, { items }) => {
       const you = signedIn(req).id;
-      const { list, added } = store.lists.add(listId(req), items, { userId: you });
+      const { list, added } = store.lists.add(
+        listId(req),
+        items.map((item) => stripUndefined(item)),
+        { userId: you },
+      );
       return { ...answer(list, you), added: added.length };
     },
   );

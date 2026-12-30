@@ -93,14 +93,16 @@ async function setupApp(submit?: Runtime["submit"]) {
       const bot: Bot = {
         id: botId,
         name: input.name,
-        description: input.description,
-        instructions: input.instructions,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
         model: input.model,
-        provider: input.provider,
-        harness: input.harness,
-        enabledMcpServers: input.enabledMcpServers,
-        enabledTools: input.enabledTools,
-        enabledSkills: input.enabledSkills,
+        ...(input.provider !== undefined ? { provider: input.provider } : {}),
+        ...(input.harness !== undefined ? { harness: input.harness } : {}),
+        ...(input.enabledMcpServers !== undefined
+          ? { enabledMcpServers: input.enabledMcpServers }
+          : {}),
+        ...(input.enabledTools !== undefined ? { enabledTools: input.enabledTools } : {}),
+        ...(input.enabledSkills !== undefined ? { enabledSkills: input.enabledSkills } : {}),
         shared: input.shared,
         activity: "idle",
       };
@@ -126,7 +128,7 @@ async function setupApp(submit?: Runtime["submit"]) {
       routines.delete(id);
     },
     close: async () => {},
-  }) as Runtime;
+  });
 
   const created = await createApp(
     loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
@@ -275,7 +277,7 @@ describe("Tasks with human-only Done gate", () => {
       requestId: "task-" + task.id + "-6",
       text: expect.stringContaining("Use cedar"),
     });
-    expect(attempts[0].text).toMatch(/resume/i);
+    expect(attempts[0]!.text).toMatch(/resume/i);
   });
 
   it("keeps failed assignments and replies retryable by the sender without resending feedback twice", async () => {
@@ -329,11 +331,11 @@ describe("Tasks with human-only Done gate", () => {
       notes: "Changes requested: Inspect posts",
     });
     expect(attempts).toHaveLength(4);
-    expect(attempts[2].requestId).not.toBe(attempts[0].requestId);
-    expect(attempts[2].text).toContain("Inspect posts");
+    expect(attempts[2]!.requestId).not.toBe(attempts[0]!.requestId);
+    expect(attempts[2]!.text).toContain("Inspect posts");
     expect(attempts[3]).toEqual({
       ...attempts[2],
-      requestId: expect.not.stringMatching(attempts[2].requestId),
+      requestId: expect.not.stringMatching(attempts[2]!.requestId),
     });
   });
 
@@ -600,7 +602,7 @@ describe("MCP action confirmations for external side effects", () => {
       const res = await app.inject({ method: "GET", url: "/api/confirmations", headers: one });
       const list = res.json().confirmations as { id: string }[];
       if (list.length) {
-        pendingId = list[0].id;
+        pendingId = list[0]!.id;
         break;
       }
       await new Promise((r) => setTimeout(r, 15));

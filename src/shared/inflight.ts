@@ -65,9 +65,8 @@ const isLive = (message: Message) => message.id.endsWith("-inflight");
  */
 export function placeTurn(messages: Message[], turn: TurnRows): Message[] | undefined {
   const saved = messages.filter((message) => !isLive(message));
-  let end = turn.messages[0]
-    ? saved.findIndex((message) => message.id === turn.messages[0].id)
-    : -1;
+  const firstMessage = turn.messages[0];
+  let end = firstMessage ? saved.findIndex((message) => message.id === firstMessage.id) : -1;
   if (end < 0 && typeof turn.after === "string") {
     const after = saved.findIndex((message) => message.id === turn.after);
     if (after >= 0) end = after + 1;

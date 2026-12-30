@@ -318,7 +318,10 @@ export function nextBatch(
 ): TranscriptMessage[] {
   const batch: TranscriptMessage[] = [];
   let used = 0;
-  for (const message of transcripts.listAfter(botId, afterSeq, { limit: 200, upToSeq })) {
+  for (const message of transcripts.listAfter(botId, afterSeq, {
+    limit: 200,
+    ...(upToSeq !== undefined ? { upToSeq } : {}),
+  })) {
     used += lineLength(message) + 2;
     if (used > budget && batch.length) break;
     batch.push(message);
@@ -382,7 +385,7 @@ ${safeTranscript}
 function stripOuterFence(text: string): string {
   const trimmed = text.trim();
   const match = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  return (match ? match[1]! : trimmed).trim();
+  return (match?.[1] ?? trimmed).trim();
 }
 
 /** A model's answer as a checkpoint, or nothing if it gave none. */

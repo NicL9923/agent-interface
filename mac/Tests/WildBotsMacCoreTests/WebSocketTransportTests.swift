@@ -72,12 +72,21 @@ final class WebSocketTransportTests: XCTestCase {
     let listener = try silentListener()
     defer { close(listener.fd) }
     let accepted = DispatchSemaphore(value: 0)
-    var acceptedClient: Int32 = -1
+    final class AcceptedFD: @unchecked Sendable {
+      private let lock = NSLock()
+      private var fd: Int32 = -1
+      func set(_ value: Int32) { lock.withLock { fd = value } }
+      func closeIfOpen() {
+        let value = lock.withLock { fd }
+        if value >= 0 { close(value) }
+      }
+    }
+    let acceptedClient = AcceptedFD()
     DispatchQueue.global().async {
-      acceptedClient = accept(listener.fd, nil, nil)
+      acceptedClient.set(accept(listener.fd, nil, nil))
       accepted.signal()
     }
-    defer { if acceptedClient >= 0 { close(acceptedClient) } }
+    defer { acceptedClient.closeIfOpen() }
 
     let url = URL(string: "ws://127.0.0.1:\(listener.port)/api/mac/link")!
     weak var weakConnection: WebSocketConnection?

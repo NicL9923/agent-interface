@@ -5,8 +5,8 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress as brotliCallback, constants, gzip as gzipCallback } from "node:zlib";
-import { precachePlan } from "./precache-plan.mjs";
-import { checkBundleBudget } from "./check-bundle-budget.mjs";
+import { checkBundleBudget, type BundleBudgetLimit } from "./check-bundle-budget.ts";
+import { precachePlan, type BuildManifestEntry } from "./precache-plan.ts";
 
 const brotliCompress = promisify(brotliCallback);
 const gzip = promisify(gzipCallback);
@@ -14,9 +14,9 @@ const COMPRESSIBLE_EXT = /\.(js|css|html|svg)$/i;
 const COMPRESSED_VARIANT = /\.(br|gz)$/i;
 const COMPRESS_MIN_BYTES = 1024;
 
-export async function collectClientFiles(directory) {
-  const found = [];
-  async function walk(dir) {
+export async function collectClientFiles(directory: string): Promise<string[]> {
+  const found: string[] = [];
+  async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const file = join(dir, entry.name);
       // Vite's manifest is build input for the plan below, not something to serve or cache.
@@ -36,7 +36,7 @@ export async function collectClientFiles(directory) {
   return found;
 }
 
-export async function precompressClient(files) {
+export async function precompressClient(files: readonly string[]): Promise<number> {
   let count = 0;
   await Promise.all(
     files.map(async (file) => {
@@ -57,7 +57,9 @@ export async function precompressClient(files) {
   return count;
 }
 
-const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isEntrypoint = Boolean(
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url),
+);
 
 if (isEntrypoint) {
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -74,17 +76,19 @@ if (isEntrypoint) {
   const names = files.map((file) => relative(output, file).split("\\").join("/"));
   const viteManifestPath = join(output, ".vite/manifest.json");
   const preservedManifestPath = join(root, "dist/client-manifest.json");
-  let manifestRaw;
+  let manifestRaw: string;
   let fromViteDir = false;
   try {
     manifestRaw = await readFile(viteManifestPath, "utf8");
     fromViteDir = true;
   } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
     manifestRaw = await readFile(preservedManifestPath, "utf8");
   }
-  const manifest = JSON.parse(manifestRaw);
-  const budgetConfig = JSON.parse(await readFile(join(root, "scripts/bundle-budget.json"), "utf8"));
+  const manifest = JSON.parse(manifestRaw) as Record<string, BuildManifestEntry>;
+  const budgetConfig = JSON.parse(
+    await readFile(join(root, "scripts/bundle-budget.json"), "utf8"),
+  ) as { targets: Record<string, BundleBudgetLimit> };
   const budgetResults = checkBundleBudget({
     manifest,
     readBuffer: (file) => readFileSync(join(output, file)),
@@ -101,7 +105,7 @@ if (isEntrypoint) {
     await writeFile(preservedManifestPath, manifestRaw);
   }
   await rm(join(output, ".vite"), { recursive: true, force: true });
-  const slash = (list) => JSON.stringify(list.map((name) => "/" + name));
+  const slash = (list: readonly string[]): string => JSON.stringify(list.map((name) => "/" + name));
   const worker = template
     .replace("__BUILD_ID__", version)
     .replace("__PRECACHE__", slash(plan.install))

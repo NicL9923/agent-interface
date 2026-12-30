@@ -17,16 +17,15 @@ import { GroupLatestCache, previewOf } from "../src/server/group-latest";
 import { redactRooms, roomLeaks } from "../src/server/collaboration";
 
 it("names a routine's post in a room by its routine, never as a household member", () => {
-  const post = (actor: Record<string, string>, extra: Partial<GroupEvent> = {}) =>
-    ({
-      event_id: "p",
-      seq: 1,
-      kind: "message.user",
-      created_at: 0,
-      actor: { kind: "user", ...actor } as GroupEvent["actor"],
-      payload: { text: "Gate is shut" },
-      ...extra,
-    }) as GroupEvent;
+  const post = (actor: Record<string, string>, extra: Partial<GroupEvent> = {}) => ({
+    event_id: "p",
+    seq: 1,
+    kind: "message.user",
+    created_at: 0,
+    actor: { kind: "user", ...actor } as GroupEvent["actor"],
+    payload: { text: "Gate is shut" },
+    ...extra,
+  });
   expect(
     scheduledPost(post({ id: "cron:job-1", display_name: "[bot:ranch] Morning brief" })),
   ).toEqual({ name: "Morning brief", failed: false });
@@ -100,7 +99,7 @@ const driver = (
   working: !!member_activity?.length,
   blocked: false,
   pending_actions: [],
-  member_activity,
+  ...(member_activity !== undefined ? { member_activity } : {}),
   max_rounds,
 });
 

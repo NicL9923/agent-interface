@@ -161,7 +161,7 @@ it("keeps an explicitly opened resultId selected even when it is absent from the
     "/bots/ranch/routines/morning/results/saved-old",
     expect.anything(),
   );
-  const select = container.querySelector("select") as HTMLSelectElement | null;
+  const select = container.querySelector<HTMLSelectElement>("select");
   expect(select?.value).toBe("saved-old");
   expect(Array.from(select?.options ?? []).some((opt) => opt.value === "saved-old")).toBe(true);
   expect(container.textContent).toContain("Saved older output.");
@@ -370,9 +370,9 @@ it("creates a group from a name and two to six assistants, then hands the new ro
   const boxes = [
     ...container.querySelectorAll<HTMLInputElement>(".group-create input[type=checkbox]"),
   ];
-  await act(async () => boxes[0].click());
+  await act(async () => boxes[0]!.click());
   expect(submit().disabled).toBe(true);
-  await act(async () => boxes[1].click());
+  await act(async () => boxes[1]!.click());
   expect(submit().disabled).toBe(false);
   await act(async () => submit().click());
   expect(write).toHaveBeenCalledWith("/groups", {
@@ -619,6 +619,7 @@ it("shows a sent group message at once even while a background check is still ru
       );
     });
   // Safari's Enter that confirms an IME word reports isComposing false and keyCode 229. It only confirms the word.
+  // oxlint-disable-next-line typescript/no-deprecated -- Safari IME confirmation reports keyCode 229 with isComposing false.
   await enter({ keyCode: 229 });
   expect(vi.mocked(write).mock.calls.filter(([path]) => path === "/groups/room/messages")).toEqual(
     [],
@@ -1193,28 +1194,28 @@ it("shows thread context, focuses the composer and sends the selected thread ID"
   vi.mocked(write).mockResolvedValue({ accepted: true });
   await act(async () => root.render(view()));
   const rows = [...container.querySelectorAll(".group-message")];
-  expect(rows[0].querySelector(".group-speaker")?.textContent).toBe("You");
-  expect(rows[2].querySelector(".group-thread-context")?.textContent).toBe(
+  expect(rows[0]!.querySelector(".group-speaker")?.textContent).toBe("You");
+  expect(rows[2]!.querySelector(".group-thread-context")?.textContent).toBe(
     "In thread with You: Plan a short walk",
   );
-  expect(rows[1].querySelector(".group-thread-context")).toBeNull();
-  expect(rows[3].querySelector(".group-thread-context")).toBeNull();
-  expect(rows[2].querySelector(".avatar-wrap")?.getAttribute("aria-label")).toMatch(
+  expect(rows[1]!.querySelector(".group-thread-context")).toBeNull();
+  expect(rows[3]!.querySelector(".group-thread-context")).toBeNull();
+  expect(rows[2]!.querySelector(".avatar-wrap")?.getAttribute("aria-label")).toMatch(
     /^Ranch hand: /,
   );
   const field = container.querySelector<HTMLTextAreaElement>("#group-message")!;
   await typeInto(field, "Keep it under an hour");
-  await act(async () => rows[0].querySelector<HTMLButtonElement>(".group-reply")!.click());
+  await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".group-reply")!.click());
   expect(document.activeElement).toBe(field);
-  expect(rows[0].classList.contains("selected")).toBe(true);
+  expect(rows[0]!.classList.contains("selected")).toBe(true);
   expect(container.querySelector(".group-thread")?.textContent).toContain("You: Plan a short walk");
-  expect(rows[0].querySelector(".group-reply")?.getAttribute("aria-label")).toContain(
+  expect(rows[0]!.querySelector(".group-reply")?.getAttribute("aria-label")).toContain(
     "You: Plan a short walk",
   );
   await click("New topic");
   expect(container.querySelector(".group-thread")).toBeNull();
   expect(field.value).toBe("Keep it under an hour");
-  await act(async () => rows[0].querySelector<HTMLButtonElement>(".group-reply")!.click());
+  await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".group-reply")!.click());
   await act(async () => field.form!.requestSubmit());
   expect(write).toHaveBeenCalledWith(
     "/groups/room/messages",
@@ -1243,12 +1244,12 @@ it("explains the six-assistant selection limit and restores choices after desele
   ];
   for (const choice of choices.slice(0, 6)) await act(async () => choice.click());
   expect(container.querySelector("legend")?.textContent).toContain("6 chosen");
-  expect(choices[6].disabled).toBe(true);
+  expect(choices[6]!.disabled).toBe(true);
   expect(container.textContent).toContain(
     "Six assistants selected. Deselect one to choose another.",
   );
-  await act(async () => choices[0].click());
-  expect(choices[6].disabled).toBe(false);
+  await act(async () => choices[0]!.click());
+  expect(choices[6]!.disabled).toBe(false);
 });
 it("tells home when a room gets a message, so its preview stays current", async () => {
   let events: unknown[] = [];
@@ -1399,7 +1400,7 @@ describe("GroupRoomView stream effect live guard", () => {
         if (roomReads === 1) return Promise.resolve(roomState) as never;
         return new Promise((resolve) => {
           resolveReload = resolve;
-        }) as never;
+        });
       }
       return Promise.resolve({}) as never;
     });

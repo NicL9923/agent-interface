@@ -36,7 +36,7 @@ export type HomeGroups = {
   /** False when the server cannot host groups at all, which hides the choice to make one. */
   canCreate: boolean;
   /** Why making one is not possible right now, when it is not. */
-  hint?: string;
+  hint?: string | undefined;
   /** A saved creation whose outcome is unknown. */
   pending: PendingGroup | null;
   onSelect: (id: string) => void;
@@ -169,9 +169,10 @@ export const Sidebar = memo(function Sidebar({
   const covering = mobile && open;
   const current = (bot: Bot) => bot.id === botId && view === "conversation";
   const reasonFor = useHomeReasons(boot.bots, activity, {
-    botId: openBotId,
-    reason:
-      openReasonText === undefined ? undefined : { text: openReasonText, needs: !!openReasonNeeds },
+    ...(openBotId !== undefined ? { botId: openBotId } : {}),
+    ...(openReasonText !== undefined
+      ? { reason: { text: openReasonText, needs: !!openReasonNeeds } }
+      : {}),
   });
   const unread = (bot: Bot) => isUnread(bot, shownBotId, readThrough);
   // Rows compare what they show, so a refresh that rebuilds every bot re-renders only the ones that changed.
@@ -295,10 +296,10 @@ export const Sidebar = memo(function Sidebar({
           </Button>
           <NewMenu
             canGroup={groups.canCreate}
-            groupHint={groups.hint}
+            {...(groups.hint !== undefined ? { groupHint: groups.hint } : {})}
             onNewBot={onNewBot}
             onNewGroup={groups.onCreate}
-            onNewChannel={main ? onNewChannel : undefined}
+            {...(main && onNewChannel ? { onNewChannel } : {})}
           />
         </span>
       </header>
@@ -383,13 +384,16 @@ export const Sidebar = memo(function Sidebar({
           <section className={BOT_SECTION_CLASS} aria-label={`${main.name} channels`}>
             <h2>Channels</h2>
             <ul className="home-channels m-0 grid list-none gap-0.5 p-0">
-              {channelBots.map((channelBot) => (
-                <ChannelRow
-                  key={channelBot.id}
-                  {...rowProps(channelBot)}
-                  topic={channelById.get(channelBot.id)?.topic}
-                />
-              ))}
+              {channelBots.map((channelBot) => {
+                const topic = channelById.get(channelBot.id)?.topic;
+                return (
+                  <ChannelRow
+                    key={channelBot.id}
+                    {...rowProps(channelBot)}
+                    {...(topic !== undefined ? { topic } : {})}
+                  />
+                );
+              })}
             </ul>
           </section>
         )}
@@ -451,7 +455,7 @@ type RowProps = {
   unread: boolean;
   activity: ActivityState;
   /** Why it needs this person or failed, when known. */
-  reason?: HomeReason["text"];
+  reason?: HomeReason["text"] | undefined;
   needs: boolean;
   /** A phone's home, where no page is showing. */
   covering: boolean;

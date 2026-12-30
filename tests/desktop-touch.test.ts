@@ -314,7 +314,7 @@ describe("the viewer page's touch layer", () => {
     // Zoomed 2x around (150, 100): screen (150, 100) is still canvas (150, 100).
     touch("touchstart", [[3, 150, 100]]);
     touch("touchend", [[3, 150, 100]]);
-    expect(rfb._handleMouseButton.mock.calls[0].map(Math.round)).toEqual([150, 100, 1]);
+    expect(rfb._handleMouseButton.mock.calls[0]!.map(Math.round)).toEqual([150, 100, 1]);
     layer.resetZoom();
     expect(canvas.style.transform).toBe("");
     expect(onZoom).toHaveBeenLastCalledWith(false);
@@ -335,7 +335,7 @@ describe("the viewer page's touch layer", () => {
     vi.advanceTimersByTime(1000);
     touch("touchstart", [[3, 200, 100]]);
     touch("touchend", [[3, 200, 100]]);
-    expect(rfb._handleMouseButton.mock.calls[0].map(Math.round)).toEqual([150, 100, 1]);
+    expect(rfb._handleMouseButton.mock.calls[0]!.map(Math.round)).toEqual([150, 100, 1]);
   });
   it("maps a mouse through the zoom, and leaves an unzoomed mouse to noVNC", () => {
     const { canvas, rfb, touch, mouse } = viewer();

@@ -339,7 +339,7 @@ export const Conversation = memo(function Conversation({
   // of falling back to an earlier "Resume reading" position.
   const catchUp = firstUnread ? (unreadSeen ? undefined : firstUnread) : resume;
   // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
-  const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
+  const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string | undefined } | null>(null);
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));
   const jumpToArtifactMessage = useStableCallback((messageId: string) => {
     history.openMessage(messageId);
@@ -383,9 +383,12 @@ export const Conversation = memo(function Conversation({
       ? `${receipt(runningCall).label} · ${toolTitle(runningCall.name)}`
       : undefined;
   const liveThought =
-    advanced && running && !connectionShown ? latestReasoning(conversation!.messages) : undefined;
+    advanced && conversation && running && !connectionShown
+      ? latestReasoning(conversation.messages)
+      : undefined;
   // The running turn's tools so far. The server lists only the current turn's calls while it runs.
-  const turnCalls = running && !connectionShown ? (conversation!.toolCalls ?? []) : [];
+  const turnCalls =
+    conversation && running && !connectionShown ? (conversation.toolCalls ?? []) : [];
   const peeking = !!selected && !computerOpen && turnCalls.some((call) => usesComputer(call.name));
   // Short results of reply actions, each its own node so a repeat still reads out.
   const [notice, setNotice] = useState<{ id: number; text: string } | null>(null);
@@ -499,7 +502,7 @@ export const Conversation = memo(function Conversation({
     botId: string;
     replyId: string;
     requestId: string;
-    uncertain?: boolean;
+    uncertain?: boolean | undefined;
   } | null>(null);
   const botRef = useRef(botId);
   useInsertionEffect(() => {
@@ -738,6 +741,7 @@ export const Conversation = memo(function Conversation({
               role="region"
               aria-label="Conversation"
               data-focus-next="#message"
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps the scrollable transcript region keyboard-scrollable (WCAG 2.1.1).
               tabIndex={0}
               // Scopes the find ::highlight rules in styles.css to a transcript that is searching.
               data-find-highlights={finding && findable ? "" : undefined}
@@ -821,8 +825,9 @@ export const Conversation = memo(function Conversation({
                       sharedChat={!isPrivateAssistant(selected)}
                       ownRows={ownRows}
                       running={running}
-                      outgoingId={echo?.request.requestId}
-                      outgoing={echo?.status}
+                      {...(echo
+                        ? { outgoingId: echo.request.requestId, outgoing: echo.status }
+                        : {})}
                       runSlots={runSlots}
                       runActions={runActions}
                       replyFiles={replyFiles}
@@ -972,7 +977,7 @@ export const Conversation = memo(function Conversation({
                   conversation={conversation}
                   botId={botId}
                   userId={boot.user.id}
-                  assistantName={selected?.name}
+                  {...(selected?.name !== undefined ? { assistantName: selected.name } : {})}
                   disconnected={connectionLost}
                   report={setError}
                   onDone={history.refresh}
@@ -1032,7 +1037,7 @@ export const Conversation = memo(function Conversation({
                   bot={selected}
                   conversation={conversation}
                   unavailable={connectionLost}
-                  focus={artifactFocus.fileId}
+                  {...(artifactFocus.fileId !== undefined ? { focus: artifactFocus.fileId } : {})}
                   onJumpToMessage={jumpToArtifactMessage}
                   onAttachToDraft={attachArtifactToDraft}
                   onClose={() => setArtifactFocus(null)}
@@ -1066,10 +1071,10 @@ type TurnProps = {
   /** A finished turn above the latest one, which the browser may skip while it is off screen. */
   settled: boolean;
   /** The person's sent message still shown from this device, and how far it got. Only the turn that holds it gets these. */
-  outgoingId?: string;
-  outgoing?: SentEcho["status"];
+  outgoingId?: string | undefined;
+  outgoing?: SentEcho["status"] | undefined;
   /** The files this turn produced and the reply they show under, when it has both. */
-  files?: { replyId: string; artifacts: Artifact[] };
+  files?: { replyId: string; artifacts: Artifact[] } | undefined;
   onOpenFile: (fileId?: string) => void;
 };
 /**
@@ -1298,23 +1303,29 @@ const TurnView = memo(function TurnView({
     positions.get(later.id) === positions.get(earlier.id)! + 1;
   const rows = messages.flatMap((message, position) => {
     if (isAgentExchange(message)) {
+      const previous = messages[position - 1];
       if (
         position > 0 &&
-        isAgentExchange(messages[position - 1]) &&
-        consecutive(messages[position - 1], message) &&
+        previous &&
+        isAgentExchange(previous) &&
+        consecutive(previous, message) &&
         message.id !== foldAt
       )
         return [];
       const run = [message];
-      for (
-        let at = position + 1;
-        at < messages.length &&
-        isAgentExchange(messages[at]) &&
-        consecutive(messages[at - 1], messages[at]) &&
-        messages[at].id !== foldAt;
-        at++
-      )
-        run.push(messages[at]);
+      for (let at = position + 1; at < messages.length; at++) {
+        const next = messages[at];
+        const prev = messages[at - 1];
+        if (
+          !next ||
+          !prev ||
+          !isAgentExchange(next) ||
+          !consecutive(prev, next) ||
+          next.id === foldAt
+        )
+          break;
+        run.push(next);
+      }
       const article = (
         <ExchangeMessages key={rowKey(message)} messages={run} recipient={name} sources={sources} />
       );
@@ -1362,7 +1373,7 @@ const TurnView = memo(function TurnView({
     const progress = message.interim === true;
     let when = message.createdAt;
     for (let at = position; !when && at > 0 && joins(messages[at - 1], messages[at]); at--)
-      when = messages[at - 1].createdAt;
+      when = messages[at - 1]?.createdAt;
     const files = message.files?.map((file) => <FileLink file={file} key={file.id} />);
     const article = (
       <article
@@ -1415,8 +1426,8 @@ const TurnView = memo(function TurnView({
           <MessageMeta
             message={message}
             own={own}
-            when={endsRun ? when : undefined}
-            delivery={delivery}
+            {...(endsRun && when !== undefined ? { when } : {})}
+            {...(delivery !== undefined ? { delivery } : {})}
             pending={streaming}
             actions={!!message.text.trim() && (message.role === "assistant" || own)}
           />

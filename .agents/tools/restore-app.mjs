@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs, parseEnv } from "node:util";
 import { createGunzip } from "node:zlib";
 import { assertWildbotsDatabase, hasTable, removeIfPresent, vaultKey } from "./backup-lib.mjs";
-import { decryptStream, readPrivateKey } from "./bundle-crypto.mjs";
+import { decryptStream, readPrivateKey } from "./bundle-crypto.ts";
 
 const usage =
   "Usage: node .agents/tools/restore-app.mjs --key PRIVATE_KEY_FILE --into EMPTY_FOLDER [--strict-uploads] BUNDLE";

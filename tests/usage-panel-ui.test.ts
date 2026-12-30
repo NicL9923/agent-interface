@@ -92,7 +92,7 @@ it("shows the server's kept numbers at once and quietly reads the new ones the s
   await wait(1);
   expect(reads()).toHaveLength(2);
   // The follow-up is an ordinary read: it never asks the providers to answer now.
-  expect(reads()[1][0]).toBe("/usage/accounts");
+  expect(reads()[1]![0]).toBe("/usage/accounts");
   expect(meter().getAttribute("aria-valuenow")).toBe("70");
   expect(status()).not.toContain("Checking for newer numbers");
 
@@ -120,8 +120,8 @@ it("reads once when the server's answer is current", async () => {
 
 it("keeps the kept numbers on screen when a follow-up read fails", async () => {
   let calls = 0;
-  vi.mocked(api).mockImplementation(async <T>() => {
-    if (calls++ === 0) return kept(40) as T;
+  vi.mocked(api).mockImplementation(async () => {
+    if (calls++ === 0) return kept(40);
     throw new Error("WildBots is not reachable.");
   });
   await open();

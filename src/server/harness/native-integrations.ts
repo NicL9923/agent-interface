@@ -463,7 +463,7 @@ export function createNativeIntegrationsHandler({
     const storedValue = stored?.value.trim() ?? "";
     const envValue = (Object.hasOwn(env, spec.envVar) ? env[spec.envVar]?.trim() : "") ?? "";
     return {
-      stored: storedValue ? { value: storedValue, scope: stored!.scope } : undefined,
+      ...(storedValue && stored ? { stored: { value: storedValue, scope: stored.scope } } : {}),
       envValue,
       value: storedValue || envValue,
     };
@@ -733,8 +733,8 @@ export function createNativeIntegrationsHandler({
 
     if (input.operation === "return") {
       return oauthManager.handleReturn({
-        callbackUrl: input.callbackUrl,
-        browserKey: input.browserKey,
+        ...(input.callbackUrl !== undefined ? { callbackUrl: input.callbackUrl } : {}),
+        ...(input.browserKey !== undefined ? { browserKey: input.browserKey } : {}),
       });
     }
 
@@ -743,8 +743,8 @@ export function createNativeIntegrationsHandler({
     if (input.operation === "callback") {
       return oauthManager.handleCallback({
         botId: bot.id,
-        flowId: input.flowId,
-        callbackUrl: input.callbackUrl,
+        ...(input.flowId !== undefined ? { flowId: input.flowId } : {}),
+        ...(input.callbackUrl !== undefined ? { callbackUrl: input.callbackUrl } : {}),
       });
     }
 
@@ -874,10 +874,10 @@ export function createNativeIntegrationsHandler({
             url,
             scope: targetScope,
             redirectUri,
-            existing: existing?.server,
-            requestedScopes: mcp.oauthScopes,
-            staticClient,
-            signInReturn: input.signInReturn,
+            ...(existing?.server !== undefined ? { existing: existing.server } : {}),
+            ...(mcp.oauthScopes !== undefined ? { requestedScopes: mcp.oauthScopes } : {}),
+            ...(staticClient !== undefined ? { staticClient } : {}),
+            ...(input.signInReturn !== undefined ? { signInReturn: input.signInReturn } : {}),
           });
         }
         const token = mcp.auth === "bearer" ? mcp.token?.trim() : undefined;
@@ -1096,8 +1096,10 @@ export function createNativeIntegrationsHandler({
               scope: entry.scope,
               redirectUri,
               existing,
-              requestedScopes: input.fields?.oauthScopes,
-              signInReturn: input.signInReturn,
+              ...(input.fields?.oauthScopes !== undefined
+                ? { requestedScopes: input.fields.oauthScopes }
+                : {}),
+              ...(input.signInReturn !== undefined ? { signInReturn: input.signInReturn } : {}),
             });
           }
           const submittedToken = input.fields?.token?.trim();

@@ -25,7 +25,7 @@ import { runRoutineScript } from "./routine-script.js";
 import type { WorkAccess } from "./turn-engine.js";
 
 export interface NativeRoutinesServiceOptions {
-  maxScheduledRuns?: number;
+  maxScheduledRuns?: number | undefined;
   log: Log;
   store: Store;
   runtimeId: string;
@@ -155,15 +155,17 @@ export function createNativeRoutinesService({
       roomIds,
       running: routine.lastStatus === "running",
       allowUnattendedActions: routine.allowUnattendedActions,
-      nextRunAt: routine.nextRunAt ? new Date(routine.nextRunAt).toISOString() : undefined,
-      lastRunAt: routine.lastRunAt ? new Date(routine.lastRunAt).toISOString() : undefined,
-      lastStatus: routine.lastStatus
-        ? mapRoutineRunStatus(
-            routine.lastStatus === "suppressed" && store.nativeRoutines.lastRunMissed(routine)
-              ? "missed"
-              : routine.lastStatus,
-          )
-        : undefined,
+      ...(routine.nextRunAt ? { nextRunAt: new Date(routine.nextRunAt).toISOString() } : {}),
+      ...(routine.lastRunAt ? { lastRunAt: new Date(routine.lastRunAt).toISOString() } : {}),
+      ...(routine.lastStatus
+        ? {
+            lastStatus: mapRoutineRunStatus(
+              routine.lastStatus === "suppressed" && store.nativeRoutines.lastRunMissed(routine)
+                ? "missed"
+                : routine.lastStatus,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -279,7 +281,19 @@ export function createNativeRoutinesService({
         display_name: profile,
       })),
     };
-    if (roomLeaks(source, groupRoom, presentationFor)) return failed();
+    const leakCheck = {
+      ...(source.shared !== undefined ? { shared: source.shared } : {}),
+      ...(source.ownerId !== undefined ? { ownerId: source.ownerId } : {}),
+    };
+    const asPresentation = (id: string) => {
+      const p = presentationFor(id);
+      if (!p) return undefined;
+      return {
+        ...(p.shared !== undefined ? { shared: p.shared } : {}),
+        ...(p.ownerId !== undefined ? { ownerId: p.ownerId } : {}),
+      };
+    };
+    if (roomLeaks(leakCheck, groupRoom, asPresentation)) return failed();
     if (live.quietHours && isInQuietHours(live.quietHours, live.timezone, now)) {
       store.nativeRoutines.deferRoomPost(
         delivery,
@@ -433,7 +447,9 @@ export function createNativeRoutinesService({
             mayAct: routine.allowUnattendedActions,
             routineName: routine.name,
             text: visibleText,
-            ...(source?.shared === false && { privateOwner: source.ownerId }),
+            ...(source?.shared === false && source.ownerId !== undefined
+              ? { privateOwner: source.ownerId }
+              : {}),
             ...(files?.length ? { files } : {}),
           },
           Date.now(),
@@ -470,7 +486,7 @@ export function createNativeRoutinesService({
         kind: run.status === "completed" || run.status === "failed" ? run.status : "interrupted",
         ...(run.status === "missed" && { missed: true }),
         title: routine.name,
-        body: body ? excerpt(body, 240) : undefined,
+        ...(body ? { body: excerpt(body, 240) } : {}),
         occurredAt: new Date(run.finishedAt ?? Date.now()).toISOString(),
       };
       store.events.recordEvents([event], store.events.cursor(runtimeId), runtimeId);
@@ -506,8 +522,8 @@ export function createNativeRoutinesService({
       assertValidRoutineBody({
         prompt,
         scriptCommand,
-        skills: effectiveSkills,
-        noAgent: input.noAgent,
+        ...(effectiveSkills !== undefined ? { skills: effectiveSkills } : {}),
+        ...(input.noAgent !== undefined ? { noAgent: input.noAgent } : {}),
       });
       const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const timestamp = Date.now();
@@ -534,9 +550,11 @@ export function createNativeRoutinesService({
             rooms: roomIds,
             meta: {
               provider: input.provider ?? null,
-              skills: effectiveSkills,
+              ...(effectiveSkills !== undefined ? { skills: effectiveSkills } : {}),
               contextFrom: input.contextFrom ?? null,
-              scriptAuthorId: context?.scriptAuthorId,
+              ...(context?.scriptAuthorId !== undefined
+                ? { scriptAuthorId: context.scriptAuthorId }
+                : {}),
             },
             ...(context?.recipientIds !== undefined ? { recipientIds: context.recipientIds } : {}),
             ...(context?.createReceipt ? { createReceipt: context.createReceipt } : {}),
@@ -572,18 +590,26 @@ export function createNativeRoutinesService({
               : existing.missedPolicy,
           quietHours: input.quietHours !== undefined ? input.quietHours : existing.quietHours,
           deliverToGroupId,
-          allowUnattendedActions: input.allowUnattendedActions,
+          ...(input.allowUnattendedActions !== undefined
+            ? { allowUnattendedActions: input.allowUnattendedActions }
+            : {}),
         },
         timestamp,
         {
           rooms: roomIds,
-          expectedRevision: input.revision,
-          revokeReaders: context?.revokeReaders,
+          ...(input.revision !== undefined ? { expectedRevision: input.revision } : {}),
+          ...(context?.revokeReaders !== undefined ? { revokeReaders: context.revokeReaders } : {}),
           meta: {
-            provider: input.provider !== undefined ? input.provider : prevMeta.provider,
-            skills: effectiveSkills,
-            contextFrom: input.contextFrom !== undefined ? input.contextFrom : prevMeta.contextFrom,
-            scriptAuthorId: context?.scriptAuthorId ?? prevMeta.scriptAuthorId,
+            provider: input.provider !== undefined ? input.provider : (prevMeta.provider ?? null),
+            ...(effectiveSkills !== undefined ? { skills: effectiveSkills } : {}),
+            ...(input.contextFrom !== undefined
+              ? { contextFrom: input.contextFrom }
+              : prevMeta.contextFrom !== undefined
+                ? { contextFrom: prevMeta.contextFrom }
+                : {}),
+            ...((context?.scriptAuthorId ?? prevMeta.scriptAuthorId) !== undefined
+              ? { scriptAuthorId: context?.scriptAuthorId ?? prevMeta.scriptAuthorId }
+              : {}),
           },
           ...(context?.recipientIds !== undefined ? { recipientIds: context.recipientIds } : {}),
         },
@@ -624,17 +650,18 @@ export function createNativeRoutinesService({
         id: run.id,
         title: existing.name,
         startedAt: new Date(run.startedAt).toISOString(),
-        finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
+        ...(run.finishedAt ? { finishedAt: new Date(run.finishedAt).toISOString() } : {}),
         status: mapRoutineRunStatus(run.status),
         ...((run.status === "suppressed" || run.status === "missed") && {
           skipReason: run.skipReason ?? "Delivery was suppressed.",
-          nextRunAt:
-            existing.nextRunAt !== null ? new Date(existing.nextRunAt).toISOString() : undefined,
+          ...(existing.nextRunAt !== null
+            ? { nextRunAt: new Date(existing.nextRunAt).toISOString() }
+            : {}),
         }),
-        preview: run.outputHead ? excerpt(run.outputHead) : undefined,
+        ...(run.outputHead ? { preview: excerpt(run.outputHead) } : {}),
         previewOnly: false,
         ...failedRoomsOf(run.id),
-        error: run.error ?? undefined,
+        ...(run.error !== null ? { error: run.error } : {}),
       }));
     },
 

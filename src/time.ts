@@ -79,7 +79,7 @@ export function formatWhen(
                   ? `${dateFormat(locale, MONTH_DAY_FORMAT).format(date)}, ${time}`
                   : `${dateFormat(locale, FULL_DATE_FORMAT).format(date)}${relative ? "" : `, ${time}`}`;
   return inline && /^(Just|In |Today|Yesterday|Tomorrow)/.test(label)
-    ? label[0].toLowerCase() + label.slice(1)
+    ? (label[0]?.toLowerCase() ?? "") + label.slice(1)
     : label;
 }
 export function formatFull(value: Instant, locale?: string) {

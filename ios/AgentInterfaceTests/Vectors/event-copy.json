@@ -380,38 +380,6 @@
       "headline": "Stopped before finishing. Review it before retrying."
     }
   ],
-  "legacy": [
-    {
-      "name": "stored Hermes completed event",
-      "event": {
-        "kind": "completed",
-        "title": "Hermes completed",
-        "body": "Provider rate limit"
-      },
-      "title": "Assistant",
-      "headline": "Provider rate limit"
-    },
-    {
-      "name": "stored Hermes failed event",
-      "event": {
-        "kind": "failed",
-        "title": "Hermes failed",
-        "body": "Provider rate limit"
-      },
-      "title": "Assistant",
-      "headline": "Couldn't finish: Provider rate limit"
-    },
-    {
-      "name": "stored Hermes interrupted event",
-      "event": {
-        "kind": "interrupted",
-        "title": "Hermes interrupted",
-        "body": "Provider rate limit"
-      },
-      "title": "Assistant",
-      "headline": "Provider rate limit"
-    }
-  ],
   "other": [
     {
       "name": "a routine that did not run says so",

@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import { useId, type ReactNode, type SubmitEvent } from "react";
 import { BOT_LIMITS } from "../../shared/limits";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "../../shared/types";
 import type { BotForm } from "../harness";
@@ -33,18 +33,19 @@ export function ProfileSection({
   bootstrap: Bootstrap;
   unavailableConfig: ReactNode;
   unavailableUploads: ReactNode;
-  onSubmit: (event: FormEvent) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   onUploadPortrait: (file: File | undefined) => void;
   onVoiceSaved: () => void;
   onDelete: () => void;
 }) {
+  const portraitId = useId();
   return (
     <form
       onSubmit={onSubmit}
       className="settings-profile [&>.settings-profile-group]:mt-3 [&>.settings-profile-group]:border-t [&>.settings-profile-group]:border-line [&>.settings-profile-group]:pt-[22px] [&>.settings-profile-heading]:mt-3 [&>.settings-profile-heading]:mb-0 [&>.settings-profile-heading]:border-t [&>.settings-profile-heading]:border-line [&>.settings-profile-heading]:pt-[22px] [&>.settings-profile-heading]:text-lg [&_.settings-danger-zone]:mt-7"
     >
       {unavailableConfig}
-      <label>
+      <label htmlFor="assistant-name">
         Name
         <Input
           id="assistant-name"
@@ -70,9 +71,10 @@ export function ProfileSection({
               </p>
               <fieldset className="avatar-portrait-group">
                 <legend>Upload a portrait</legend>
-                <label>
+                <label htmlFor={portraitId}>
                   Image file
                   <Input
+                    id={portraitId}
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     disabled={busy || !bootstrap.capabilities.uploads?.supported}
@@ -95,7 +97,7 @@ export function ProfileSection({
           key={existing.id}
           botId={existing.id}
           name={savedName}
-          voice={existing.voice}
+          {...(existing.voice !== undefined ? { voice: existing.voice } : {})}
           liveVoice={bootstrap.capabilities.liveVoice}
           onSaved={onVoiceSaved}
         />

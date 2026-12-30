@@ -105,7 +105,7 @@ export interface ModelCatalogOptions {
   store: Store;
   drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
   registered: readonly HarnessDriver[];
-  probeTtlMs?: number;
+  probeTtlMs?: number | undefined;
   now: () => number;
   isClosed: () => boolean;
   assertOpen: () => void;
@@ -121,7 +121,7 @@ export interface ModelCatalogOptions {
   ) => CredentialEnv;
   rosterChanged: () => void;
   /** Opens the shared assistants' sign-in to household administrators. */
-  administersSharedSignIn?: SharedSignInAdmin;
+  administersSharedSignIn?: SharedSignInAdmin | undefined;
 }
 
 export function createModelCatalog({
@@ -188,7 +188,7 @@ export function createModelCatalog({
     pendingProbes = Promise.all(
       registered.map(async (driver): Promise<HarnessOption> => {
         const { available, reason } = await probe(driver);
-        return { id: driver.id, available, reason };
+        return { id: driver.id, available, ...(reason !== undefined ? { reason } : {}) };
       }),
     ).then((options) => {
       if (!current()) return options;
@@ -254,11 +254,11 @@ export function createModelCatalog({
           authenticated: false,
           connection: {
             state: "unavailable",
-            ...(redactOwner
+            ...(redactOwner || !credential
               ? {}
               : {
-                  accountId: credential?.id,
-                  accountLabel: credential?.accountLabel ?? credential?.label,
+                  accountId: credential.id,
+                  accountLabel: credential.accountLabel ?? credential.label,
                 }),
             reason: errorText(error) ?? "This account is unavailable.",
           },

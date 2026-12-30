@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { connect } from "node:tls";
 import { parseArgs, parseEnv } from "node:util";
 import { listDirectory } from "./backup-lib.mjs";
-import { isCompletedBackupName } from "./backup-name.mjs";
+import { isCompletedBackupName } from "./backup-name.ts";
 
 const usage = "Usage: node .agents/tools/watch-app.mjs --env FILE [--env FILE...] [--dry-run]";
 const hour = 3600_000,

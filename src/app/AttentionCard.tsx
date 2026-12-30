@@ -42,13 +42,11 @@ export function AttentionCard({
   // Multi-select questions start empty so the person picks every item deliberately.
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
     Object.fromEntries(
-      (request.questions ?? []).flatMap((question) =>
-        !question.multiple &&
-        question.recommended !== undefined &&
-        question.options?.[question.recommended] !== undefined
-          ? [[question.id, { ...empty, selected: [question.options[question.recommended]] }]]
-          : [],
-      ),
+      (request.questions ?? []).flatMap((question) => {
+        if (question.multiple || question.recommended === undefined) return [];
+        const pick = question.options?.[question.recommended];
+        return pick !== undefined ? [[question.id, { ...empty, selected: [pick] }]] : [];
+      }),
     ),
   );
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -132,7 +130,7 @@ export function AttentionCard({
       card.current
         ?.querySelectorAll<HTMLInputElement>(`[data-question="${index}"] .option-card input`)
         [pick]?.focus();
-    choose(question, index, pick < options.length ? options[pick] : null, true);
+    choose(question, index, (pick < options.length ? options[pick] : undefined) ?? null, true);
   };
   return (
     <article
@@ -167,7 +165,7 @@ export function AttentionCard({
               .catch((error) => {
                 if (!mountedRef.current || activeRequestIdRef.current !== targetId) return;
                 inFlightRef.current = false;
-                report(error.message);
+                report(error instanceof Error ? error.message : "Could not send your answers.");
               })
               .finally(() => {
                 if (mountedRef.current && activeRequestIdRef.current === targetId)
@@ -204,6 +202,7 @@ export function AttentionCard({
             const kind = question.multiple ? "checkbox" : "radio";
             const name = `${request.id}:${question.id}`;
             return (
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Handles arrow, Enter, and digit shortcuts across the radio/checkbox group inside this fieldset.
               <fieldset
                 className="question my-6 min-w-0 border-0 p-0"
                 key={question.id}

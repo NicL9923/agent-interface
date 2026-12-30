@@ -875,7 +875,7 @@ import UIKit
         server.serveHistory(ids(1...31))
         await value.refreshConversation()
         let reads = server.conversationQueries.count
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...31), "The page goes in front of the newer view, which an older snapshot must not undo")
         XCTAssertEqual(server.conversationQueries.count, reads, "No read overtook the page, so none follows it")
         await value.refreshConversation()
@@ -909,7 +909,7 @@ import UIKit
         let poll = Task { await value.refreshConversation() }
         try await server.waitForHeld(path)
         server.failConversation()
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...30))
         server.failConversation(false)
         server.release(path); await poll.value
@@ -946,7 +946,7 @@ import UIKit
         try await server.waitForDelayed(path)
         await value.openConversation(botId: "bot", atMessage: "m05")
         XCTAssertEqual(value.conversation?.messages.first?.id, "m05")
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.first?.id, "m05", "The answer for the window before the open does not replace it")
         XCTAssertEqual(server.conversationQueries.last, "start=m05&compactTools=1&livePreviews=1")
     }
@@ -964,7 +964,7 @@ import UIKit
         server.holdNext(path)
         let poll = Task { await value.refreshConversation() }
         try await server.waitForHeld(path)
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.first?.id, "m111")
         XCTAssertEqual(server.conversationQueries.last, "start=m111&compactTools=1&livePreviews=1", "The window the answer moved is read again")
         server.release(path); await poll.value
@@ -982,7 +982,7 @@ import UIKit
         // Opening at an older message starts the window there, while the page for the old one is still loading.
         await value.openConversation(botId: "bot", atMessage: "m05")
         XCTAssertEqual(value.conversation?.messages.first?.id, "m05")
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(5...50), "The page for the old window is not mixed into the one asked for")
         await value.refreshConversation()
         XCTAssertEqual(server.conversationQueries.last, "start=m05&compactTools=1&livePreviews=1")
@@ -1001,7 +1001,7 @@ import UIKit
         server.serveHistory(ids(101...131))
         await value.refreshConversation()
         XCTAssertEqual(value.conversation?.messages.last?.id, "m131")
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(111...131), "The older snapshot must not undo the newer turn")
         XCTAssertEqual(server.conversationQueries.last, "start=m111&compactTools=1&livePreviews=1", "The window the page moved is read fresh")
     }
@@ -1019,7 +1019,7 @@ import UIKit
         await value.refreshConversation()
         XCTAssertEqual(value.conversation?.messages.first?.id, "m111")
         server.serveHistory(ids(1...30))
-        server.releaseResponse(path); await earlier.value
+        server.releaseResponse(path); _ = await earlier.value
         XCTAssertEqual(Array(server.conversationQueries.suffix(3)), ["before=m11&turns=20&compactTools=1&livePreviews=1", "start=m11&compactTools=1&livePreviews=1", "start=m11&turns=20&compactTools=1&livePreviews=1"],
             "The page, the read that took the view over, then the page again the old way")
         XCTAssertEqual(value.conversation?.messages.map(\.id), ids(1...30), "The whole read replaces the view instead of mixing histories")

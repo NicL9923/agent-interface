@@ -11,7 +11,7 @@ import { FailureTracker, quietLog, type Log } from "./logging.js";
 import { ApnsError, isDeadApnsToken } from "./apns.js";
 
 import type { LivePhase, LiveRow, LiveState } from "../shared/live-activity.js";
-export type { LivePhase, LiveRow, LiveState } from "../shared/live-activity.js";
+export type { LiveState } from "../shared/live-activity.js";
 
 export type LiveActivitySender = (
   target: { token: string; environment: "sandbox" | "production" },
@@ -90,7 +90,7 @@ export class LiveActivities {
   async state(
     userId: string,
     armed?: Pick<LiveActivityRegistration, "armed" | "armedAt">,
-    previous?: LiveState,
+    previous?: ObservedState,
   ) {
     return (await this.build(userId, await this.runtime.listBots(), new Map(), armed, previous))
       .state;
@@ -349,7 +349,7 @@ export class LiveActivities {
     roster: Bot[],
     conversations: Map<string, Promise<Conversation | undefined>>,
     armed?: Pick<LiveActivityRegistration, "armed" | "armedAt">,
-    previous?: LiveState,
+    previous?: ObservedState,
   ): Promise<{
     state: LiveState;
     observed: ObservedState;
@@ -361,7 +361,7 @@ export class LiveActivities {
     const follows = new Set(this.store.personalState.preferences(userId).followBots);
     const arming =
       armed && now - armed.armedAt < ARMED_MS ? new Set(armed.armed) : new Set<string>();
-    const history = previous as ObservedState | undefined;
+    const history = previous;
     const shown = new Map(
       (history?.observedRows ?? previous?.rows ?? []).map((row) => [row.botId, row]),
     );
@@ -426,12 +426,13 @@ export class LiveActivities {
         } else if (mine && activeStates.has(state)) {
           const phase = state as LivePhase;
           if (current?.activity.runId) runs.set(bot.id, current.activity.runId);
+          const detail = fit(current?.activity.detail, 80);
           row = {
             botId: bot.id,
             name: bot.name,
             phase,
             status: status[phase],
-            detail: fit(current?.activity.detail, 80),
+            ...(detail !== undefined ? { detail } : {}),
             since: before?.phase === phase && before.since ? before.since : seconds(now),
           };
         } else if (
@@ -443,24 +444,29 @@ export class LiveActivities {
             finishedSince(bot, armed!.armedAt))
         ) {
           const phase: LivePhase = state === "failed" || state === "interrupted" ? state : "done";
+          const detail = fit(
+            phase === "done" ? bot.lastMessage?.text : current?.activity.detail,
+            80,
+          );
           row = {
             botId: bot.id,
             name: bot.name,
             phase,
             status: status[phase],
-            detail: fit(phase === "done" ? bot.lastMessage?.text : current?.activity.detail, 80),
+            ...(detail !== undefined ? { detail } : {}),
             since: seconds(now),
           };
         } else if (
           arming.has(bot.id) &&
           (!before || before.phase === "starting" || terminal(before.phase))
         ) {
+          const since = before?.phase === "starting" ? before.since : seconds(armed!.armedAt);
           row = {
             botId: bot.id,
             name: bot.name,
             phase: "starting",
             status: status.starting,
-            since: before?.phase === "starting" ? before.since : seconds(armed!.armedAt),
+            ...(since !== undefined ? { since } : {}),
           };
         }
       } else if (
@@ -501,11 +507,10 @@ export class LiveActivities {
       state: shed(state, 3500),
       observed,
       expired,
-      active: active.map((row) =>
-        runs.has(row.botId)
-          ? { botId: row.botId, runId: runs.get(row.botId) }
-          : { botId: row.botId },
-      ),
+      active: active.map((row) => {
+        const runId = runs.get(row.botId);
+        return runId !== undefined ? { botId: row.botId, runId } : { botId: row.botId };
+      }),
       unread,
     };
   }
@@ -553,16 +558,17 @@ const finishedSince = (bot: Bot, armedAt: number) =>
 const signature = (state: LiveState) => JSON.stringify({ ...state, updatedAt: 0 });
 
 function title(rows: LiveRow[], active: number, waiting: number) {
+  const first = rows[0];
   if (waiting)
-    return waiting === 1 ? `${rows[0].name} needs you` : `${waiting} assistants need you`;
+    return waiting === 1 && first ? `${first.name} needs you` : `${waiting} assistants need you`;
   if (active === 1) {
     const row = rows.find((value) => !terminal(value.phase))!;
     return `${row.name} is ${row.status.toLowerCase()}`;
   }
   if (active) return `${active} assistants working`;
-  if (rows.length === 1)
-    return rows[0].phase === "done"
-      ? `${rows[0].name} finished`
-      : `${rows[0].name} ${rows[0].status.toLowerCase()}`;
+  if (rows.length === 1 && first)
+    return first.phase === "done"
+      ? `${first.name} finished`
+      : `${first.name} ${first.status.toLowerCase()}`;
   return rows.length ? "Assistants finished" : "All caught up";
 }

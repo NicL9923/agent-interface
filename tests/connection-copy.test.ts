@@ -29,7 +29,7 @@ const vectors = JSON.parse(
 ) as { cases: CopyCase[] };
 const status = ({ connected = false, code }: CopyCase["state"]) =>
   ({ connected, ...(code !== undefined && { code }) }) as RuntimeStatus;
-const down = (code?: string) => status({ code });
+const down = (code?: string) => status(code !== undefined ? { code } : {});
 
 describe("what the connection notice says", () => {
   it.each(vectors.cases.map((item) => [item.name, item] as const))("%s", (_, { state, copy }) => {
@@ -76,7 +76,7 @@ describe("what the live region says on outage and recovery", () => {
       createElement(ConnectionAnnouncer, {
         shown: props.shown,
         recoveries: props.recoveries ?? 0,
-        connection: { connected: !props.shown } as RuntimeStatus,
+        connection: { connected: !props.shown },
       }),
     );
   const said = () => mount.container.querySelector("[data-connection-announcer]")!.textContent;

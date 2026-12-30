@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { checkBundleBudget, measureBundleClosures } from "../scripts/check-bundle-budget.mjs";
-import type { BuildManifestEntry } from "../scripts/precache-plan.mjs";
+import { checkBundleBudget, measureBundleClosures } from "../scripts/check-bundle-budget.ts";
+import type { BuildManifestEntry } from "../scripts/precache-plan.ts";
 
 const manifest: Record<string, BuildManifestEntry> = {
   "index.html": {
@@ -48,17 +48,18 @@ const readBuffer = (file: string) => {
 describe("bundle gzip budget check", () => {
   it("measures deduplicated JS and CSS gzip closure sizes across shared transitive imports", () => {
     const [entry] = measureBundleClosures(manifest, readBuffer, ["index.html"]);
+    expect(entry).toBeDefined();
     const expectedJs =
-      gzipSync(files["assets/index.js"]).length +
-      gzipSync(files["assets/vendor.js"]).length +
-      gzipSync(files["assets/shared.js"]).length;
+      gzipSync(files["assets/index.js"]!).length +
+      gzipSync(files["assets/vendor.js"]!).length +
+      gzipSync(files["assets/shared.js"]!).length;
     const expectedCss =
-      gzipSync(files["assets/index.css"]).length + gzipSync(files["assets/shared.css"]).length;
+      gzipSync(files["assets/index.css"]!).length + gzipSync(files["assets/shared.css"]!).length;
 
-    expect(entry.jsBytes).toBe(expectedJs);
-    expect(entry.cssBytes).toBe(expectedCss);
-    expect(entry.totalBytes).toBe(expectedJs + expectedCss);
-    expect(entry.files).toEqual([
+    expect(entry!.jsBytes).toBe(expectedJs);
+    expect(entry!.cssBytes).toBe(expectedCss);
+    expect(entry!.totalBytes).toBe(expectedJs + expectedCss);
+    expect(entry!.files).toEqual([
       "assets/index.css",
       "assets/index.js",
       "assets/shared.css",
@@ -77,12 +78,12 @@ describe("bundle gzip budget check", () => {
       readBuffer,
       budgets: {
         "index.html": {
-          maxJsGzipBytes: entry.jsBytes,
-          maxCssGzipBytes: entry.cssBytes,
-          maxTotalGzipBytes: entry.totalBytes,
+          maxJsGzipBytes: entry!.jsBytes,
+          maxCssGzipBytes: entry!.cssBytes,
+          maxTotalGzipBytes: entry!.totalBytes,
         },
         "src/BotSettings.tsx": {
-          maxTotalGzipBytes: settings.totalBytes + 50,
+          maxTotalGzipBytes: settings!.totalBytes + 50,
         },
       },
     });
@@ -97,9 +98,9 @@ describe("bundle gzip budget check", () => {
         readBuffer,
         budgets: {
           "index.html": {
-            maxJsGzipBytes: entry.jsBytes - 1,
-            maxCssGzipBytes: entry.cssBytes - 1,
-            maxTotalGzipBytes: entry.totalBytes - 2,
+            maxJsGzipBytes: entry!.jsBytes - 1,
+            maxCssGzipBytes: entry!.cssBytes - 1,
+            maxTotalGzipBytes: entry!.totalBytes - 2,
           },
         },
       }),

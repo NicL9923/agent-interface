@@ -395,7 +395,7 @@ import XCTest
           seenPaths.append(path)
           return held.removeValue(forKey: path)
         }
-        let respond = {
+        let respond: @Sendable () -> Void = {
           if path == "/api/events" || path == "/api/bots/bot/events" {
             self.lock.withLock { self.streams.append(exchange) }
             exchange.openStream()

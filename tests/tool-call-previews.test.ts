@@ -168,9 +168,13 @@ describe("conversation previews and whole tool calls over HTTP", () => {
     { id: "reply", role: "assistant", text: "Done." },
   ];
 
-  async function setup(members: Partial<Runtime> = {}) {
+  async function setup(
+    members: Partial<Omit<Runtime, "toolCallMessage">> & {
+      toolCallMessage?: Runtime["toolCallMessage"] | undefined;
+    } = {},
+  ) {
     const asked: string[] = [];
-    const runtime = fakeRuntime({
+    const baseRuntime = fakeRuntime({
       close: async () => {},
       listBots: async () =>
         ["family", secret].map((id) => ({
@@ -198,8 +202,13 @@ describe("conversation previews and whole tool calls over HTTP", () => {
             (messageId === undefined || message.id === messageId),
         );
       },
-      ...members,
     });
+    const runtime: Runtime = { ...baseRuntime };
+    const target = runtime as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(members)) {
+      if (value === undefined) delete target[key];
+      else target[key] = value;
+    }
     const created = await createApp(
       loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
       runtime,

@@ -266,11 +266,11 @@ export function BehaviorFields({
           model: form.model,
           ...(form.harness ? { harness: form.harness } : {}),
         }}
-        profile={profile}
-        scope={harnessChanged ? undefined : "all"}
-        harness={harnessChanged ? form.harness : undefined}
-        currentHarness={savedHarness}
-        credentialId={form.credentialId}
+        {...(profile !== undefined ? { profile } : {})}
+        {...(!harnessChanged ? { scope: "all" as const } : {})}
+        {...(harnessChanged && form.harness !== undefined ? { harness: form.harness } : {})}
+        {...(savedHarness !== undefined ? { currentHarness: savedHarness } : {})}
+        {...(form.credentialId !== undefined ? { credentialId: form.credentialId } : {})}
         shared={form.shared}
         refreshToken={refreshToken + externalRefreshToken}
         favorites={bootstrap.preferences.modelFavorites || []}
@@ -327,7 +327,8 @@ export function BehaviorFields({
             form={form}
             setForm={(next) => {
               if (next.harness !== form.harness) {
-                setForm({ ...next, credentialId: undefined });
+                const { credentialId: _, ...rest } = next;
+                setForm(rest);
               } else {
                 setForm(next);
               }
@@ -346,7 +347,13 @@ export function BehaviorFields({
                   value={form.credentialId ?? ""}
                   disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
                   onChange={(event) => {
-                    setForm({ ...form, credentialId: event.target.value || undefined });
+                    const value = event.target.value;
+                    if (value) {
+                      setForm({ ...form, credentialId: value });
+                    } else {
+                      const { credentialId: _, ...rest } = form;
+                      setForm(rest);
+                    }
                     onModelChange();
                   }}
                 >

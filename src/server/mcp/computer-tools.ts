@@ -285,7 +285,11 @@ export function createComputerMcpTools({
           if (ctx.scheduled !== false || !ctx.sessionKey)
             return toolFailure("no_person", handoffMessages.no_person);
           const card = handoffSchema.safeParse(args);
-          if (!card.success) return toolFailure("invalid_arguments", card.error.issues[0].message);
+          if (!card.success)
+            return toolFailure(
+              "invalid_arguments",
+              card.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const outcome = await lock.runHandoff((lease) => {
             assertSession?.(ctx);
             return onHandoffRequest(
@@ -315,7 +319,10 @@ export function createComputerMcpTools({
         const action = computerActions[name as ActionName];
         const parsed = action.schema.safeParse(args === undefined ? {} : args);
         if (!parsed.success)
-          return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+          return toolFailure(
+            "invalid_arguments",
+            parsed.error.issues[0]?.message ?? "Invalid arguments.",
+          );
         // The matching schema validates the arguments for each action name.
         const command = { name, args: parsed.data } as ComputerAction;
         const value = await lock.run(

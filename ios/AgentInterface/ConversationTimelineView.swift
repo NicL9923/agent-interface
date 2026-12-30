@@ -853,7 +853,7 @@ struct MessageView: View {
   /// In a shared one it could be anyone's, so it is labeled rather than passed off as theirs,
   /// unless it is a send of this person's own that the runtime saved without saying so (see `SentEcho.ownRows`).
   private var label: String { Self.label(for: message, userId: userId, sharedChat: sharedChat, ownRows: ownRows) }
-  static func label(for message: Message, userId: String?, sharedChat: Bool, ownRows: Set<String>) -> String {
+  nonisolated static func label(for message: Message, userId: String?, sharedChat: Bool, ownRows: Set<String>) -> String {
     if message.presentationOrigin?.kind == "scheduled" && !message.isInternalActivity { return "Scheduled" }
     if message.isInternalActivity { return message.presentationOrigin?.title ?? message.activityGroup }
     switch message.role {

@@ -3,8 +3,8 @@
  * The one way to get the Bun that `.bun-version` pins. Builds, tests, `check-all`, the doctor and CI
  * all come here, so another `bun` on PATH is never used by accident.
  *
- *   node scripts/pinned-bun.mjs            print its path, downloading it first if needed
- *   node scripts/pinned-bun.mjs exec ...   run it with the given arguments
+ *   node scripts/pinned-bun.ts            print its path, downloading it first if needed
+ *   node scripts/pinned-bun.ts exec ...   run it with the given arguments
  *
  * WILDBOTS_BUN names a binary to use instead (it must be the pinned version).
  * WILDBOTS_BUN_CACHE moves the download folder. WILDBOTS_BUN_DOWNLOAD=0 never downloads.
@@ -28,26 +28,32 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+export interface PinnedBunOptions {
+  root?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  platform?: string | undefined;
+}
+
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** `${process.platform}-${process.arch}` to the name of Bun's release archive. */
-export const ARCHIVES = Object.freeze({
+export const ARCHIVES: Readonly<Record<string, string>> = Object.freeze({
   "linux-x64": "bun-linux-x64",
   "linux-arm64": "bun-linux-aarch64",
   "darwin-arm64": "bun-darwin-aarch64",
 });
 
-export function readPin(root = ROOT) {
+export function readPin(root = ROOT): string {
   return readFileSync(join(root, ".bun-version"), "utf8").trim();
 }
 
 /** What `binary --version` prints, or null when it cannot be run. */
-export function bunVersion(binary, env = process.env) {
+export function bunVersion(binary: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const probe = spawnSync(binary, ["--version"], { env, encoding: "utf8", timeout: 10_000 });
   return probe.status === 0 ? probe.stdout.trim() : null;
 }
 
-function isExecutable(file) {
+function isExecutable(file: string): boolean {
   try {
     if (!statSync(file).isFile()) return false;
     accessSync(file, constants.X_OK);
@@ -57,10 +63,10 @@ function isExecutable(file) {
   }
 }
 
-const homeOf = (env) => env.HOME || homedir();
+const homeOf = (env: NodeJS.ProcessEnv): string => env.HOME || homedir();
 
 /** Every `bun` on PATH, in PATH order. */
-export function bunsOnPath(env = process.env) {
+export function bunsOnPath(env: NodeJS.ProcessEnv = process.env): string[] {
   return (env.PATH ?? "")
     .split(delimiter)
     .filter(Boolean)
@@ -68,7 +74,7 @@ export function bunsOnPath(env = process.env) {
     .filter(isExecutable);
 }
 
-export function cachedBun(env, version, platform) {
+export function cachedBun(env: NodeJS.ProcessEnv, version: string, platform: string): string {
   const cache =
     env.WILDBOTS_BUN_CACHE ||
     join(env.XDG_CACHE_HOME || join(homeOf(env), ".cache"), "wildbots", "bun");
@@ -80,7 +86,7 @@ export function findPinnedBun({
   root = ROOT,
   env = process.env,
   platform = `${process.platform}-${process.arch}`,
-} = {}) {
+}: PinnedBunOptions = {}): string | null {
   const pin = readPin(root);
   const explicit = env.WILDBOTS_BUN;
   if (explicit) {
@@ -99,7 +105,7 @@ export function findPinnedBun({
 }
 
 /** Why the pinned Bun is unavailable, naming the other Bun a person would expect to be used. */
-export function missingBunMessage(root = ROOT, env = process.env) {
+export function missingBunMessage(root = ROOT, env: NodeJS.ProcessEnv = process.env): string {
   const [other] = bunsOnPath(env);
   const found = other
     ? ` PATH has Bun ${bunVersion(other, env) ?? "(unreadable)"} at ${other}.`
@@ -107,7 +113,7 @@ export function missingBunMessage(root = ROOT, env = process.env) {
   return `Bun ${readPin(root)} (from .bun-version) is not installed.${found}`;
 }
 
-async function fetchArchive(url) {
+async function fetchArchive(url: string): Promise<Uint8Array> {
   const response = await fetch(url, { signal: AbortSignal.timeout(180_000) });
   if (!response.ok) throw new Error(`Downloading ${url} failed with HTTP ${response.status}.`);
   return Buffer.from(await response.arrayBuffer());
@@ -119,7 +125,9 @@ export async function ensurePinnedBun({
   env = process.env,
   platform = `${process.platform}-${process.arch}`,
   download = fetchArchive,
-} = {}) {
+}: PinnedBunOptions & {
+  download?: ((url: string) => Promise<Uint8Array>) | undefined;
+} = {}): Promise<string> {
   const found = findPinnedBun({ root, env, platform });
   if (found) return found;
   const pin = readPin(root);
@@ -128,7 +136,9 @@ export async function ensurePinnedBun({
     throw new Error(`${missing} Downloading is off (WILDBOTS_BUN_DOWNLOAD=0).`);
   const name = ARCHIVES[platform];
   if (!name) throw new Error(`${missing} There is no pinned download for ${platform}.`);
-  const checksums = JSON.parse(readFileSync(join(root, ".github", "bun-checksums.json"), "utf8"));
+  const checksums = JSON.parse(
+    readFileSync(join(root, ".github", "bun-checksums.json"), "utf8"),
+  ) as Record<string, Record<string, string>>;
   const expected = checksums[pin]?.[platform];
   if (!expected)
     throw new Error(`No ${platform} checksum for Bun ${pin} in .github/bun-checksums.json.`);
@@ -161,9 +171,9 @@ export async function ensurePinnedBun({
   return target;
 }
 
-async function main([command, ...args]) {
+async function main([command, ...args]: string[]): Promise<number> {
   if (command !== undefined && command !== "exec") {
-    console.error("Usage: pinned-bun.mjs [exec ARGS...]");
+    console.error("Usage: pinned-bun.ts [exec ARGS...]");
     return 2;
   }
   const bun = await ensurePinnedBun();
@@ -172,9 +182,9 @@ async function main([command, ...args]) {
     return 0;
   }
   const child = spawn(bun, args, { stdio: "inherit", env: { ...process.env, WILDBOTS_BUN: bun } });
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.on(signal, () => child.kill(signal));
-  return new Promise((done, fail) => {
+  return new Promise<number>((done, fail) => {
     child.on("error", fail);
     child.on("exit", (code) => done(code ?? 1));
   });

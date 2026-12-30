@@ -141,7 +141,14 @@ export function installGoogleRoutes(
       return reply
         .code(400)
         .send(page(false, "That sign-in link is incomplete. Start again in WildBots."));
-    const result = await google.handleCallback(query.data, req.cookies[GOOGLE_FLOW_COOKIE.name]);
+    const result = await google.handleCallback(
+      {
+        state: query.data.state,
+        ...(query.data.code !== undefined ? { code: query.data.code } : {}),
+        ...(query.data.error !== undefined ? { error: query.data.error } : {}),
+      },
+      req.cookies[GOOGLE_FLOW_COOKIE.name],
+    );
     if (result.kind === "redirect") return reply.redirect(result.url);
     reply.clearCookie(GOOGLE_FLOW_COOKIE.name, { path: GOOGLE_FLOW_COOKIE.path });
     return reply.send(page(result.ok, result.message));

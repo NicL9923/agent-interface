@@ -13,6 +13,7 @@ import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 import { INTEGRATION_FLOW_COOKIE } from "./sign-in.js";
+import { stripUndefined } from "./schemas.js";
 const profile = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const scope = z.enum(["bot", "owner", "household"]);
 const fields = z.record(z.string().max(100), z.string().max(20000));
@@ -145,7 +146,7 @@ export async function installIntegrationsRoutes(
       await request({
         operation,
         id,
-        ...input,
+        ...stripUndefined(input),
         canManageHousehold: options.canManage(req),
         redirectUri,
         ...(signInReturn ? { signInReturn } : {}),
@@ -194,7 +195,7 @@ export async function installIntegrationsRoutes(
         .object({
           profile,
           name: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
-          url: z.string().url().max(2048),
+          url: z.url().max(2048),
           auth: z.enum(["none", "bearer", "oauth"]),
           token: z.string().min(1).max(20000).optional(),
           scope: scope.optional(),
@@ -215,7 +216,7 @@ export async function installIntegrationsRoutes(
           request({
             operation: "add_mcp",
             profile: selected,
-            mcp,
+            mcp: stripUndefined(mcp),
             ...(mcp.scope ? { scope: mcp.scope } : {}),
             canManageHousehold: options.canManage(req),
             redirectUri: `${options.origin}/integrations/mcp/callback`,
@@ -255,7 +256,7 @@ export async function installIntegrationsRoutes(
     app,
     "POST /integrations/flows/:flowId/callback",
     {
-      body: z.object({ profile, callbackUrl: z.string().url().max(20000) }).strict(),
+      body: z.object({ profile, callbackUrl: z.url().max(20000) }).strict(),
     },
     async (req, input) => {
       manage(req, input.profile, "bot");
@@ -285,13 +286,14 @@ export async function installIntegrationsRoutes(
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) params.set(key, value);
     }
+    const browserKey = req.cookies[INTEGRATION_FLOW_COOKIE.name];
     const result = (await request({
       operation: "return",
       profile: "default",
       // Nobody is signed in here.
       canManageHousehold: false,
       callbackUrl: `${options.origin}/integrations/mcp/callback?${params}`,
-      browserKey: req.cookies[INTEGRATION_FLOW_COOKIE.name],
+      ...(browserKey !== undefined ? { browserKey } : {}),
     })) as IntegrationFlow;
     reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
     if (result?.status === "pending" && result.url) return reply.redirect(result.url);

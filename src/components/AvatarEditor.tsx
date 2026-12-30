@@ -228,7 +228,7 @@ const flairLabels: Record<AvatarFlair, string> = {
 
 const vibeOptions: readonly (readonly [AvatarVibe, string])[] = avatarVibes.map((vibe) => [
   vibe,
-  vibe[0].toUpperCase() + vibe.slice(1),
+  vibe.slice(0, 1).toUpperCase() + vibe.slice(1),
 ]);
 
 const sliders = [
@@ -352,7 +352,7 @@ function ColorOverrideRow({
   onPick,
 }: {
   label: string;
-  value?: string;
+  value?: string | undefined;
   fallback: string;
   onClear: () => void;
   onPick: (hex: string) => void;
@@ -451,18 +451,29 @@ const AvatarOptionTiles = memo(function AvatarOptionTiles({
     else if (event.key === "End") nextIndex = shapeGroups.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    const nextGroup = shapeGroups[nextIndex].id;
+    const targetGroup = shapeGroups[nextIndex];
+    if (!targetGroup) return;
+    const nextGroup = targetGroup.id;
     selectShapeGroup(nextGroup);
     shapeTabRefs.current[nextGroup]?.focus();
   };
 
-  const updateGeometric = (patch: Partial<GeometricAvatar>) => {
-    const base = latestAvatar.current.mode === "geometric" ? latestAvatar.current : geometric;
-    if (base) onChange({ ...base, ...patch });
+  const mergeAvatar = <T extends GeometricAvatar | WispAvatar>(
+    base: T,
+    patch: { [K in keyof T]?: T[K] | undefined },
+  ): T => {
+    const next: Record<string, unknown> = { ...base, ...patch };
+    return next as T;
   };
-  const updateWisp = (patch: Partial<WispAvatar>) => {
+  const updateGeometric = (patch: {
+    [K in keyof GeometricAvatar]?: GeometricAvatar[K] | undefined;
+  }) => {
+    const base = latestAvatar.current.mode === "geometric" ? latestAvatar.current : geometric;
+    if (base) onChange(mergeAvatar(base, patch));
+  };
+  const updateWisp = (patch: { [K in keyof WispAvatar]?: WispAvatar[K] | undefined }) => {
     const base = latestAvatar.current.mode === "wisp" ? latestAvatar.current : wisp;
-    if (base) onChange({ ...base, ...patch });
+    if (base) onChange(mergeAvatar(base, patch));
   };
 
   const currentHeadwear = geometric ? effectiveHeadwear(geometric) : "none";

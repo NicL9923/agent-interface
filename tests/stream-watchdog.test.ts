@@ -404,12 +404,12 @@ describe("the stream watchdog", () => {
     expect(opened()).toBe(2);
     // The household stream's connection survived and pings; the chat's did not.
     vi.advanceTimersByTime(1_000);
-    first.emit("ping", "10");
+    first!.emit("ping", "10");
     vi.advanceTimersByTime(23_999 + VERDICT);
-    expect(second.readyState).toBe(FakeEventSource.OPEN);
+    expect(second!.readyState).toBe(FakeEventSource.OPEN);
     vi.advanceTimersByTime(1);
-    expect(second.readyState).toBe(FakeEventSource.CLOSED);
-    expect(first.readyState).toBe(FakeEventSource.OPEN);
+    expect(second!.readyState).toBe(FakeEventSource.CLOSED);
+    expect(first!.readyState).toBe(FakeEventSource.OPEN);
   });
 
   it("forgives only one late timer: a second without an event between replaces the stream", () => {

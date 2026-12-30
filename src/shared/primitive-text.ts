@@ -10,7 +10,10 @@ export function primitiveText(value: unknown, fallback = ""): string {
     case "boolean":
     case "bigint":
       return String(value);
-    default:
+    case "function":
+    case "object":
+    case "symbol":
+    case "undefined":
       return fallback;
   }
 }

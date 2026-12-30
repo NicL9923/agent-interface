@@ -240,6 +240,7 @@ export class QueueRepository {
       rows.findIndex((row) => row.id === item.id),
       1,
     );
+    if (!moving) return item;
     rows.splice(
       beforeItemId === null ? rows.length : rows.findIndex((row) => row.id === beforeItemId),
       0,
@@ -253,7 +254,8 @@ export class QueueRepository {
     for (const [index, row] of rows.entries()) {
       const nextPriority = row.id === item.id ? priority : row.priority;
       const position = positions[index];
-      if (row.position === position && nextPriority === row.priority) continue;
+      if (position === undefined || (row.position === position && nextPriority === row.priority))
+        continue;
       update.run(position, nextPriority, now, row.id);
       changed = true;
     }

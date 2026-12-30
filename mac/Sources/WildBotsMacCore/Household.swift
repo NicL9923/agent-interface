@@ -216,7 +216,7 @@ public struct HouseholdAPI: Sendable {
       throw HouseholdError(
         message: failure?.message ?? failure?.error ?? "The server answered \(status).", status: status, code: failure?.code)
     }
-    if Response.self == Empty.self { return Empty() as! Response }
+    if Response.self == Empty.self, let empty = Empty() as? Response { return empty }
     do {
       return try JSONDecoder().decode(Response.self, from: data)
     } catch {

@@ -144,7 +144,6 @@ it("renders the main assistant alone in the pinned grid and restores prior favor
 
   // Clearing main restores Sage to its saved section automatically.
   await sidebar({
-    mainBotId: undefined,
     favorites: [],
     sections: [{ id: "home", name: "Daily", botIds: ["sage", "notes"] }],
   });
@@ -161,11 +160,9 @@ it("renders the main assistant alone in the pinned grid and restores prior favor
       (b) => b.id,
     ),
   ).toEqual(["sage", "ranch", "notes"]);
-  expect(
-    pinnedBots({ mainBotId: undefined, favorites: ["ranch", "sage", "notes"] }, boot.bots).map(
-      (b) => b.id,
-    ),
-  ).toEqual(["ranch", "sage", "notes"]);
+  expect(pinnedBots({ favorites: ["ranch", "sage", "notes"] }, boot.bots).map((b) => b.id)).toEqual(
+    ["ranch", "sage", "notes"],
+  );
 });
 
 it("places the household pages above the pinned grid, then main actions and a flush Channels section", async () => {
@@ -218,7 +215,7 @@ it("places the household pages above the pinned grid, then main actions and a fl
 });
 
 it("notes the main assistant as pinned in Home sections settings", async () => {
-  vi.mocked(api).mockResolvedValue({ devices: [] } as never);
+  vi.mocked(api).mockResolvedValue({ devices: [] });
   const withSection: Bootstrap = {
     ...boot,
     preferences: {
@@ -300,7 +297,7 @@ it("picks only the member's own personal assistants and explains the others", as
     "Sage",
     "Notes",
   ]);
-  const others = container.querySelector('[aria-label="Other assistants"]')!.textContent!;
+  const others = container.querySelector('[aria-label="Other assistants"]')!.textContent;
   expect(others).toContain(
     "Shared with the household. Check-ins stay private only on your own personal assistant.",
   );
@@ -310,7 +307,7 @@ it("picks only the member's own personal assistants and explains the others", as
   expect(onClose).toHaveBeenCalled();
   await act(async () =>
     buttons()
-      .filter((item) => item.textContent === "Make it personal")[0]
+      .filter((item) => item.textContent === "Make it personal")[0]!
       .click(),
   );
   expect(onMakePersonal).toHaveBeenCalledWith(ranch);
@@ -511,7 +508,7 @@ it("asks the main assistant from the palette with the typed words", async () => 
   expect(options[1]!.querySelector("kbd")?.textContent).toMatch(/2$/);
   await typeInto(container.querySelector<HTMLInputElement>('[role="combobox"]')!, "move dentist");
   const ask = [...container.querySelectorAll('[role="option"]')].find((option) =>
-    option.textContent!.startsWith("Ask Sage"),
+    option.textContent.startsWith("Ask Sage"),
   )!;
   expect(ask.textContent).toContain('Ask Sage: "move dentist"');
   await act(async () => (ask as HTMLElement).click());
@@ -566,7 +563,13 @@ describe("switching main assistant", () => {
   const trip: Bot = { ...notes, id: "trip", name: "#Trip", topicChannel: true };
   const checkIns = { enabled: true, everyHours: 3, timezone: "America/Chicago" };
   const morningBrief = { enabled: true, timeOfDay: "07:30", timezone: "America/Denver" };
-  const picker = async (preferences: Partial<Preferences> = {}) => {
+  const picker = async (
+    preferences: Partial<Omit<Preferences, "checkIns" | "morningBrief" | "mainBotId">> & {
+      checkIns?: Preferences["checkIns"] | undefined;
+      morningBrief?: Preferences["morningBrief"] | undefined;
+      mainBotId?: Preferences["mainBotId"] | undefined;
+    } = {},
+  ) => {
     boot = {
       ...boot,
       bots: [ranch, notes, trip, sage],
@@ -581,13 +584,20 @@ describe("switching main assistant", () => {
           createdAt: "2026-12-01T12:00:00Z",
         },
       ],
-      preferences: {
-        ...boot.preferences,
-        mainBotId: "sage",
-        checkIns,
-        morningBrief,
-        ...preferences,
-      },
+      preferences: (() => {
+        const merged: Preferences = {
+          ...boot.preferences,
+          mainBotId: "sage",
+          checkIns,
+          morningBrief,
+        };
+        const target = merged as unknown as Record<string, unknown>;
+        for (const [key, value] of Object.entries(preferences)) {
+          if (value === undefined) delete target[key];
+          else target[key] = value;
+        }
+        return merged;
+      })(),
     };
     const props = { applyPreferences: vi.fn(), onClose: vi.fn() };
     await act(async () =>
@@ -610,9 +620,9 @@ describe("switching main assistant", () => {
     await picker();
     const rows = [...container.querySelectorAll('[aria-label="Your personal assistants"] > li')];
     expect(rows.map((row) => row.querySelector("strong")!.textContent)).toEqual(["Sage", "Notes"]);
-    expect(rows[0].textContent).toContain("Current");
-    expect(rows[0].querySelector("button")).toBeNull();
-    expect(rows[1].querySelector("button")!.textContent).toBe("Make main");
+    expect(rows[0]!.textContent).toContain("Current");
+    expect(rows[0]!.querySelector("button")).toBeNull();
+    expect(rows[1]!.querySelector("button")!.textContent).toBe("Make main");
     expect(container.textContent).not.toContain("#Trip");
   });
 
@@ -620,7 +630,7 @@ describe("switching main assistant", () => {
     const props = await picker();
     await act(async () => button("Make main").click());
     expect(write).not.toHaveBeenCalled();
-    const text = confirmation()!.textContent!;
+    const text = confirmation()!.textContent;
     expect(text).toContain("Make Notes your main assistant?");
     expect(text).toContain("Check-ins from Sage");
     expect(text).toContain("Sage's morning brief at 7:30 AM");
@@ -642,7 +652,7 @@ describe("switching main assistant", () => {
   it("leaves off what was unticked", async () => {
     await picker();
     await act(async () => button("Make main").click());
-    await act(async () => boxes()[0].click());
+    await act(async () => boxes()[0]!.click());
     await act(async () => button("Switch").click());
     expect(writes()).toEqual([
       ["/preferences/main", { botId: "notes" }],

@@ -780,7 +780,8 @@ function migrate(db: DatabaseSync) {
   for (let version = current; version < migrations.length; version++) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      migrations[version](db);
+      const migration = migrations[version];
+      if (migration) migration(db);
       db.exec(`PRAGMA user_version=${version + 1}`);
       db.exec("COMMIT");
     } catch (error) {
@@ -1037,9 +1038,9 @@ export class StoreDatabase {
         kind: item.kind,
         botId: item.botId,
         sessionId: item.botId,
-        messageId: typeof item.messageId === "string" ? item.messageId : undefined,
-        routineId: typeof item.routineId === "string" ? item.routineId : undefined,
-        resultId: typeof item.resultId === "string" ? item.resultId : undefined,
+        ...(typeof item.messageId === "string" ? { messageId: item.messageId } : {}),
+        ...(typeof item.routineId === "string" ? { routineId: item.routineId } : {}),
+        ...(typeof item.resultId === "string" ? { resultId: item.resultId } : {}),
       });
       const groupKey = `${row.userId}\0${canonicalKey}`;
       const candidate: Candidate = {
@@ -1056,6 +1057,7 @@ export class StoreDatabase {
     let needsWrite = false;
     for (const group of groups.values()) {
       const [winner, ...duplicates] = group;
+      if (!winner) continue;
       if (
         duplicates.length > 0 ||
         winner.pointerKey !== winner.canonicalKey ||
@@ -1073,6 +1075,7 @@ export class StoreDatabase {
       );
       for (const group of groups.values()) {
         const [winner, ...duplicates] = group;
+        if (!winner) continue;
         for (const dup of duplicates) deleteStmt.run(dup.id);
         if (
           winner.pointerKey !== winner.canonicalKey ||

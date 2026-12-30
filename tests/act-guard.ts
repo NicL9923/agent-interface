@@ -15,7 +15,7 @@ export function recordActWarning(args: unknown[]) {
     args
       .slice(1)
       .reduce<string>((text, value) => text.replace("%s", String(value)), format)
-      .split("\n")[0],
+      .split("\n")[0] ?? format,
   );
   return true;
 }

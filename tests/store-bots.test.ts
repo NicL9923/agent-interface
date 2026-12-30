@@ -83,8 +83,9 @@ describe("credential ownership policy", () => {
   });
 
   it("requires a subscription owner before the credential can be saved or attached", () => {
+    const { ownerId: _noOwner, ...subWithoutOwner } = subscription;
     expectRefusal(
-      () => assertCredentialConfiguration({ ...subscription, ownerId: undefined }),
+      () => assertCredentialConfiguration(subWithoutOwner),
       InvalidInput,
       "Set an owner for this subscription credential.",
     );
@@ -111,14 +112,14 @@ describe("credential ownership policy", () => {
         "Enter the environment variable name for this API key.",
       );
     }
-    expect(() => assertCredentialConfiguration({ ...apiKey, envVar: undefined })).not.toThrow();
+    const { envVar: _noEnv, ...apiKeyWithoutEnv } = apiKey;
+    expect(() => assertCredentialConfiguration(apiKeyWithoutEnv)).not.toThrow();
   });
 
   it("allows a subscription on a matching personal bot, including a login without a stored Unix account", () => {
     expect(() => assertCredentialPolicy(personalBot, subscription)).not.toThrow();
-    expect(() =>
-      assertCredentialPolicy(personalBot, { ...subscription, osUser: undefined }),
-    ).not.toThrow();
+    const { osUser: _noOsUser, ...subWithoutOsUser } = subscription;
+    expect(() => assertCredentialPolicy(personalBot, subWithoutOsUser)).not.toThrow();
   });
 
   it("refuses a harness outside the credential's allowed list for either credential kind", () => {
@@ -211,12 +212,12 @@ describe("credential ownership policy", () => {
       InvalidInput,
       "A stored API key does not read a host environment variable.",
     );
+    const { envVar: _noEnv, ...apiKeyWithoutEnv } = apiKey;
     expectRefusal(
       () =>
         assertCredentialConfiguration({
-          ...apiKey,
+          ...apiKeyWithoutEnv,
           source: "host_env",
-          envVar: undefined,
         }),
       InvalidInput,
       "Enter the environment variable name for this API key.",
@@ -235,9 +236,8 @@ describe("credential ownership policy", () => {
     ).not.toThrow();
     expect(() =>
       assertCredentialConfiguration({
-        ...apiKey,
+        ...apiKeyWithoutEnv,
         source: "stored_key",
-        envVar: undefined,
       }),
     ).not.toThrow();
   });
@@ -315,10 +315,10 @@ describe("managed bot repository", () => {
 
   it("stores provider account metadata and reads legacy rows without it", () => {
     const bots = open().managedBots;
+    const { envVar: _envVar, ...apiKeyBase } = apiKey;
     const account: CredentialRecord = {
-      ...apiKey,
+      ...apiKeyBase,
       id: "stored",
-      envVar: undefined,
       source: "stored_key",
       ownerId: "alice",
       keyHint: "9f3c",
@@ -327,7 +327,7 @@ describe("managed bot repository", () => {
       lastDetail: "The provider rejected this API key.",
       checkedAt: 99,
     };
-    const { envVar: _envVar, ...stored } = account;
+    const stored = account;
     expect(bots.upsertCredential(account)).toEqual(stored);
     const signIn = {
       ...subscription,
@@ -385,8 +385,9 @@ describe("managed bot repository", () => {
 
   it("rejects an ownerless subscription before writing it", () => {
     const bots = open().managedBots;
+    const { ownerId: _noOwner, ...subscriptionWithoutOwner } = subscription;
     expectRefusal(
-      () => bots.upsertCredential({ ...subscription, ownerId: undefined }),
+      () => bots.upsertCredential(subscriptionWithoutOwner),
       InvalidInput,
       "Set an owner for this subscription credential.",
     );
@@ -506,24 +507,27 @@ describe("managed bot repository", () => {
     expect(bots.deleteCredential(subscription.id)).toBe(true);
     const archived = { ...personalBot, archivedAt: 0, credentialId: null };
     expect(bots.listManagedBots()).toEqual([archived]);
+    const { archivedAt: _archived, ...restored } = archived;
     expectRefusal(
-      () => bots.upsertManagedBot({ ...archived, archivedAt: undefined }),
+      () => bots.upsertManagedBot(restored),
       InvalidInput,
       "Choose a credential for this native harness.",
     );
     bots.upsertCredential(apiKey);
-    expect(
-      bots.upsertManagedBot({ ...archived, credentialId: apiKey.id, archivedAt: undefined }),
-    ).toEqual({ ...personalBot, credentialId: apiKey.id });
+    expect(bots.upsertManagedBot({ ...restored, credentialId: apiKey.id })).toEqual({
+      ...personalBot,
+      credentialId: apiKey.id,
+    });
   });
 
   it("allows credential edits after archive and checks the current credential when restoring the bot", () => {
     const bots = open().managedBots;
     bots.upsertCredential(subscription);
     const archived = bots.upsertManagedBot({ ...personalBot, archivedAt: 35 });
+    const { archivedAt: _archived, ...restored } = archived;
     bots.upsertCredential({ ...subscription, allowedHarnesses: ["claude-code"] });
     expectRefusal(
-      () => bots.upsertManagedBot({ ...archived, archivedAt: undefined }),
+      () => bots.upsertManagedBot(restored),
       InvalidInput,
       "Choose a credential that supports the codex harness.",
     );

@@ -185,11 +185,15 @@ describe("TerminalAttachments", () => {
     const theirs = attachments.start({ userId: "two", session: "s" }, other.child, true);
     for (const attachment of [opened[1], theirs, opened[0], opened[2]]) {
       const page = sink();
-      attachment.attach(page.value);
-      attachment.detach(page.value, attachments.wait);
+      attachment!.attach(page.value);
+      attachment!.detach(page.value, attachments.wait);
     }
-    await shells[1].ended;
-    expect([shells[0].detached, shells[2].detached, other.detached]).toEqual([false, false, false]);
+    await shells[1]!.ended;
+    expect([shells[0]!.detached, shells[2]!.detached, other.detached]).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 
   it("hands an attachment to the page that takes it, telling the page that held it", () => {

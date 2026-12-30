@@ -102,7 +102,7 @@ describe("opening a chat", () => {
     const again = () =>
       request("GET /bots/:id/conversation", {
         params,
-        query: pageQuery({ start: first.messages[0].id }),
+        query: pageQuery({ start: first.messages[0]!.id }),
         sameBodyAs: firstPage("helper"),
       });
 

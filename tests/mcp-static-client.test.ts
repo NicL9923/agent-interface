@@ -123,9 +123,9 @@ describe("a custom MCP server without dynamic registration", () => {
       callbackUrl: `https://wildbots.example.test/integrations/mcp/callback?code=c&state=${asked.searchParams.get("state")}`,
     });
     expect(finished).toMatchObject({ status: "approved" });
-    expect(tokenRequests[0].get("client_secret")).toBe(client.clientSecret);
+    expect(tokenRequests[0]!.get("client_secret")).toBe(client.clientSecret);
     expect(
-      createHash("sha256").update(tokenRequests[0].get("code_verifier")!).digest("base64url"),
+      createHash("sha256").update(tokenRequests[0]!.get("code_verifier")!).digest("base64url"),
     ).toBe(asked.searchParams.get("code_challenge"));
 
     const listed = JSON.stringify(

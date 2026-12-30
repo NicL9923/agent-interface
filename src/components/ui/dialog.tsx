@@ -55,9 +55,9 @@ export type DialogFocusTarget =
   | (() => HTMLElement | null);
 export type DialogProps = Omit<ComponentProps<"dialog">, "open"> & {
   /** Defaults to open for conditionally mounted sheets. False keeps contents mounted. */
-  open?: boolean;
-  initialFocus?: DialogFocusTarget;
-  fallbackFocus?: DialogFocusTarget;
+  open?: boolean | undefined;
+  initialFocus?: DialogFocusTarget | undefined;
+  fallbackFocus?: DialogFocusTarget | undefined;
 };
 
 function target(value: DialogFocusTarget | undefined, scope: ParentNode): HTMLElement | null {

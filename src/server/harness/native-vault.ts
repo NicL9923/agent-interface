@@ -31,15 +31,15 @@ const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export interface StoredLogin {
   id: string;
-  kind?: string;
+  kind?: string | undefined;
   label: string;
   origin: string;
   identifierType: "email" | "phone" | "username";
   identifier: string;
-  password?: string;
-  otpSecret?: string;
-  createdAt?: string;
-  allowedOrigins?: string[];
+  password?: string | undefined;
+  otpSecret?: string | undefined;
+  createdAt?: string | undefined;
+  allowedOrigins?: string[] | undefined;
 }
 
 export function parseStoredLogin(secretName: string, rawJson: string): StoredLogin | undefined {
@@ -84,7 +84,11 @@ export type LoginInputOutcome =
   | { status: "saved"; loginId: string; origin: string; identifier: string; label: string };
 
 /** `origin` is where the code will be entered. The other fields are the assistant's words. */
-export type CodeInputRequest = { origin: string; description?: string; hint?: string };
+export type CodeInputRequest = {
+  origin: string;
+  description?: string | undefined;
+  hint?: string | undefined;
+};
 export type CodeInputOutcome = { status: "cancelled" } | { status: "submitted"; code: string };
 
 type PendingSecureEntry = {
@@ -94,9 +98,9 @@ type PendingSecureEntry = {
   sessionId: string;
   method: SecureRequestMethod;
   attention: AttentionRequest;
-  requestedBy?: string;
-  expectedOrigin?: string;
-  loginLabel?: string;
+  requestedBy?: string | undefined;
+  expectedOrigin?: string | undefined;
+  loginLabel?: string | undefined;
   settle: (outcome: unknown) => void;
 };
 
@@ -181,7 +185,7 @@ export interface NativeVaultService {
       botId: string;
       name: string;
       prompt: string;
-      requestedBy?: string;
+      requestedBy?: string | undefined;
       epoch: string;
       sessionId: string;
     },
@@ -193,7 +197,7 @@ export interface NativeVaultService {
       origin: string;
       label: string;
       purpose: string;
-      requestedBy?: string;
+      requestedBy?: string | undefined;
       epoch: string;
       sessionId: string;
     },
@@ -202,7 +206,7 @@ export interface NativeVaultService {
   requestCode(
     input: CodeInputRequest & {
       botId: string;
-      requestedBy?: string;
+      requestedBy?: string | undefined;
       epoch: string;
       sessionId: string;
     },
@@ -432,7 +436,7 @@ export function createNativeVaultService({
       case "add_login": {
         const saved = saveLoginRecord(bot, {
           ...input.login,
-          actor: input.actor,
+          ...(input.actor !== undefined ? { actor: input.actor } : {}),
           canManageHousehold: input.canManageHousehold === true,
         });
         return { id: saved.id };

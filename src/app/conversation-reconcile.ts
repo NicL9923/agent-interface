@@ -7,13 +7,13 @@ export type LiveReply = Inflight & { version?: string };
 
 export type ReconcileState = {
   /** Which server process's state the view currently shows. */
-  boot?: string;
+  boot?: string | undefined;
   /** The live reply growth applies to, and from a turn event the read version it pairs with. */
-  latestInflight?: LiveReply;
+  latestInflight?: LiveReply | undefined;
   /** Latest turn event from this process until a read as new as it arrives. */
-  heldTurn?: TurnEvent;
+  heldTurn?: TurnEvent | undefined;
   /** Turn event from another process waiting for a read asked after it. */
-  pending?: { turn: TurnEvent; ask: number };
+  pending?: { turn: TurnEvent; ask: number } | undefined;
 };
 
 /** A progress line arrives mid-task and is not something to catch up on, so it never counts as new. */

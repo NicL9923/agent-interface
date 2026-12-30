@@ -51,8 +51,7 @@ import XCTest
     let fake = FakeServer()
     fake.reply = .init(body: bootstrapJSON(connected: false))
     let api = fake.api()
-    var current: APIClient? = api
-    let url = refreshing(with: fake) { current }
+    let url = refreshing(with: fake) { api }
     let outage = await BackgroundRefresh.refreshWidgets()
     XCTAssertFalse(outage)
     XCTAssertNil(WidgetSnapshotStore.read(from: url), "An outage never refreshes the snapshot's time")
@@ -60,12 +59,11 @@ import XCTest
     let body = bootstrapJSON(), signOut = SignOutDuringRead()
     let late = FakeServer(answer: { _ in signOut.happened = true; return .init(body: body) })
     let lateAPI = late.api()
-    current = lateAPI
-    BackgroundRefresh.client = { signOut.happened ? nil : current }
+    BackgroundRefresh.client = { signOut.happened ? nil : lateAPI }
     let signedOut = await BackgroundRefresh.refreshWidgets()
     XCTAssertFalse(signedOut)
     XCTAssertNil(WidgetSnapshotStore.read(from: url))
-    current = nil
+    BackgroundRefresh.client = { nil }
     let nobody = await BackgroundRefresh.refreshWidgets()
     XCTAssertFalse(nobody)
   }

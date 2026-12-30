@@ -68,7 +68,7 @@ async function household() {
 }
 
 const status = async ({ app }: Booted, headers: Headers, query = "") =>
-  (await app.inject({ url: `/api/google${query}`, headers })).json() as GoogleStatus;
+  (await app.inject({ url: `/api/google${query}`, headers })).json<GoogleStatus>();
 const service = (result: GoogleStatus, name: "gmail" | "calendar") =>
   result.services.find((entry) => entry.service === name)!;
 
@@ -85,7 +85,10 @@ async function consent(
     headers,
   });
   expect(started.statusCode, started.body).toBe(200);
-  const answer = google.consent(started.json().url, { email, scope: options.scope });
+  const answer = google.consent(started.json().url, {
+    email,
+    ...(options.scope !== undefined ? { scope: options.scope } : {}),
+  });
   return {
     started,
     url: `/google/callback?code=${answer.code}&state=${answer.state}`,
@@ -359,9 +362,12 @@ describe("connecting in a browser", () => {
     ],
   ])("refuses %s and saves nothing", async (name, email, message) => {
     const booted = await household();
-    const answered = await connect(booted, booted.one, email(booted), {
-      scope: name.includes("permission") ? "openid email" : undefined,
-    });
+    const answered = await connect(
+      booted,
+      booted.one,
+      email(booted),
+      name.includes("permission") ? { scope: "openid email" } : {},
+    );
     expect(answered.body).toContain(message);
     expect(service(await status(booted, booted.one), "gmail").status).toBe("not_connected");
     // Google is told to forget what it just issued.
@@ -659,14 +665,14 @@ describe("keeping a connection", () => {
       const google = fakeGoogle();
       let revokeAttempts = 0;
       const connections = createGoogleConnections(store, {
-        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
           const url = input instanceof Request ? input.url : input.toString();
           if (url === "https://oauth2.googleapis.com/revoke") {
             revokeAttempts += 1;
             throw new TypeError("revoke unreachable");
           }
           return google.fetchImpl(input, init);
-        }) as typeof fetch,
+        },
       });
       const { app } = await createApp(config, fakeRuntime({ close: async () => {} }), {
         store,

@@ -87,9 +87,9 @@ const write = (payload: object, id?: string) =>
 
 it("preserves unseen overrides and empty allowlists when editing or pausing", async () => {
   const original = rows[0];
-  const response = await write({ ...original, name: "Renamed", enabled: true }, original.id);
+  const response = await write({ ...original!, name: "Renamed", enabled: true }, original!.id);
   expect(response.statusCode).toBe(200);
-  expect(save.mock.calls[0][0]).toEqual({ ...base, name: "Renamed", enabled: true });
+  expect(save.mock.calls[0]![0]).toEqual({ ...base, name: "Renamed", enabled: true });
   expect(response.json()).toMatchObject({
     contextFrom: ["self", "deleted-source"],
     model: "retired-model",
@@ -129,7 +129,7 @@ it("allows explicit clears, validates chosen existing models, and never infers a
       )
     ).statusCode,
   ).toBe(200);
-  expect(save.mock.calls[0][0]).toMatchObject({
+  expect(save.mock.calls[0]![0]).toMatchObject({
     model: null,
     provider: null,
     script: null,

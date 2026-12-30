@@ -143,7 +143,7 @@ export function useSubmission({
   setError,
 }: {
   botId: string;
-  userId?: string;
+  userId?: string | undefined;
   identityEpoch: RefObject<number>;
   /** The open draft as it is now. Read when sending, so typing never re-renders the caller. */
   readDraft: () => Draft;

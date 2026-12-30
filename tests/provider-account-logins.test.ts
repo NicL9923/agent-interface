@@ -128,7 +128,12 @@ async function setup(isolation = true, admins = "one@example.invalid") {
     stranger: signIn(store, origin, "three"),
   };
   const post = (url: string, who: keyof typeof headers, payload?: object) =>
-    app.inject({ method: "POST", url: `/api${url}`, headers: headers[who], payload });
+    app.inject({
+      method: "POST",
+      url: `/api${url}`,
+      headers: headers[who],
+      ...(payload !== undefined ? { payload } : {}),
+    });
   const overview = async (who: keyof typeof headers) =>
     (await app.inject({ url: "/api/provider-accounts", headers: headers[who] })).json();
   const connect = (who: keyof typeof headers, extra: object = {}) =>
@@ -368,7 +373,12 @@ describe("the shared assistants' sign-in in a household with two administrators"
     };
     type Who = keyof typeof headers;
     const send = (who: Who, method: "GET" | "POST" | "PATCH", url: string, payload?: object) =>
-      app.inject({ method, url: `/api${url}`, headers: headers[who], payload });
+      app.inject({
+        method,
+        url: `/api${url}`,
+        headers: headers[who],
+        ...(payload !== undefined ? { payload } : {}),
+      });
     const { account } = (
       await send("admin", "POST", "/provider-accounts", {
         harness: "codex",

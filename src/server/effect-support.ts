@@ -77,7 +77,11 @@ export async function runPromiseWithSignal<A, E>(
   onInterrupt?: () => Error,
 ): Promise<A> {
   if (signal?.aborted) throw (onInterrupt ?? (() => defaultAbortError(signal)))();
-  return toPromise(effect, onInterrupt ?? (() => defaultAbortError(signal)), { signal });
+  return toPromise(
+    effect,
+    onInterrupt ?? (() => defaultAbortError(signal)),
+    signal !== undefined ? { signal } : undefined,
+  );
 }
 
 export interface ForkPeriodicOptions {
@@ -128,7 +132,7 @@ export function forkPeriodic(
 export function withTimeout<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   duration: Duration.Input,
-  options?: { unref?: boolean },
+  options?: { unref?: boolean | undefined },
 ): Effect.Effect<Option.Option<A>, E, R> {
   const timed = Effect.timeoutOption(effect, duration);
   return options?.unref === false ? timed : withUnrefClock(timed);

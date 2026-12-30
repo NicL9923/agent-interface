@@ -67,7 +67,7 @@ public enum ActionRequest: Equatable, Sendable {
     let request: ActionRequest
     switch action {
     case "run":
-      let command = try reader.string("command", required: true, allowEmpty: false)!
+      let command = try reader.requiredString("command", allowEmpty: false)
       guard ActionLimits.commandLength.contains(command.utf16.count) else {
         throw ActionError(.invalidArguments, "command must be 1 to 16384 characters.")
       }
@@ -76,13 +76,13 @@ public enum ActionRequest: Equatable, Sendable {
       let timeout = try reader.int("timeoutSeconds", range: ActionLimits.timeoutSeconds) ?? ActionLimits.defaultTimeoutSeconds
       request = .run(command: command, cwd: cwd, timeoutSeconds: timeout)
     case "read_file":
-      let path = try reader.path("path", required: true)!
+      let path = try reader.requiredPath("path")
       let offset = try reader.int("offset", range: 0...Int.max) ?? 0
       let length = try reader.int("length", range: ActionLimits.readLength) ?? ActionLimits.defaultReadLength
       request = .readFile(path: path, offset: offset, length: length)
     case "write_file":
-      let path = try reader.path("path", required: true)!
-      let content = try reader.string("content", required: true, allowEmpty: true)!
+      let path = try reader.requiredPath("path")
+      let content = try reader.requiredString("content", allowEmpty: true)
       let encoding = try reader.string("encoding", required: false, allowEmpty: false) ?? "utf8"
       let data: Data
       switch encoding {
@@ -147,14 +147,34 @@ private struct ArgumentReader {
     return value
   }
 
-  mutating func string(_ key: String, required: Bool, allowEmpty: Bool) throws -> String? {
+  mutating func requiredString(_ key: String, allowEmpty: Bool) throws -> String {
     guard let value = take(key) else {
-      if required { throw ActionError(.invalidArguments, "\(key) is required.") }
-      return nil
+      throw ActionError(.invalidArguments, "\(key) is required.")
     }
     guard let string = value.stringValue else { throw ActionError(.invalidArguments, "\(key) must be a string.") }
     if !allowEmpty, string.isEmpty { throw ActionError(.invalidArguments, "\(key) must not be empty.") }
     return string
+  }
+
+  mutating func string(_ key: String, required: Bool, allowEmpty: Bool) throws -> String? {
+    guard required else {
+      guard let value = take(key) else { return nil }
+      guard let string = value.stringValue else { throw ActionError(.invalidArguments, "\(key) must be a string.") }
+      if !allowEmpty, string.isEmpty { throw ActionError(.invalidArguments, "\(key) must not be empty.") }
+      return string
+    }
+    return try requiredString(key, allowEmpty: allowEmpty)
+  }
+
+  mutating func requiredPath(_ key: String) throws -> String {
+    let value = try requiredString(key, allowEmpty: false)
+    guard ActionLimits.pathLength.contains(value.utf8.count) else {
+      throw ActionError(.invalidArguments, "\(key) must be at most 4096 bytes.")
+    }
+    guard !value.unicodeScalars.contains(where: { $0.value == 0 }) else {
+      throw ActionError(.invalidArguments, "\(key) must not contain a NUL character.")
+    }
+    return value
   }
 
   mutating func path(_ key: String, required: Bool) throws -> String? {

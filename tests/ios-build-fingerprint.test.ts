@@ -152,7 +152,9 @@ describe("publish-ios refuses a build identical to one already sent to Apple", (
       },
     });
     expect(
-      shippedWithFingerprint(root, fingerprint, "1.0-50").map((m: any) => [m.build, m.state]),
+      shippedWithFingerprint(root, fingerprint, "1.0-50").map(
+        (m: { build: number; state: string }) => [m.build, m.state],
+      ),
     ).toEqual([
       [47, "upload attempted"],
       [48, "uploaded"],
@@ -177,7 +179,7 @@ describe("publish-ios refuses a build identical to one already sent to Apple", (
     });
     const warn = vi.fn();
     const matches = requireChangedBuild(root, fingerprint, "1.0-50", { force: true, warn });
-    expect(matches.map((m: any) => m.build)).toEqual([49]);
+    expect(matches.map((m: { build: number }) => m.build)).toEqual([49]);
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/identical to 1\.0 \(49\) uploaded.*--force was passed/),
     );

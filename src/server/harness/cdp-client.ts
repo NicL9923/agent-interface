@@ -85,7 +85,7 @@ export class CdpPipe {
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
-        sessionId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
         resolve: (value) => {
           signal?.removeEventListener("abort", onAbort);
           resolve(value);
@@ -251,12 +251,14 @@ export class CdpClient {
         throw new Error("No browser tab is open on the shared desktop.");
       return created.targetId;
     }
-    if (pages.length === 1) return pages[0]!.targetId;
+    const [first] = pages;
+    if (!first) throw new Error("No browser tab is open on the shared desktop.");
+    if (pages.length === 1) return first.targetId;
     // Chrome does not list tabs by recent use, so each one is asked.
     const scores = await Promise.all(
       pages.map((page) => this.attention(pipe, page.targetId, signal)),
     );
-    return pages[scores.indexOf(Math.max(...scores))]!.targetId;
+    return (pages[scores.indexOf(Math.max(...scores))] ?? first).targetId;
   }
 
   async withPage<T>(
@@ -304,7 +306,11 @@ export class CdpClient {
         if (handlers?.size === 0) eventListeners.delete(method);
       };
     };
-    const send: CdpSend = (method, params = {}) => pipe.send(method, params, { sessionId, signal });
+    const send: CdpSend = (method, params = {}) =>
+      pipe.send(method, params, {
+        sessionId,
+        ...(signal !== undefined ? { signal } : {}),
+      });
 
     try {
       if (signal?.aborted) throw new Error(cancelled);

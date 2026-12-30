@@ -12,7 +12,7 @@ import {
   weekKey,
   writeCompressedSnapshot,
 } from "./backup-lib.mjs";
-import { isCompletedBackupName } from "./backup-name.mjs";
+import { isCompletedBackupName } from "./backup-name.ts";
 
 const [source, directory] = process.argv.slice(2);
 if (!source || !directory || process.argv.length !== 4) {

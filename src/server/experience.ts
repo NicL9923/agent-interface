@@ -17,7 +17,7 @@ import { isConversationReply } from "../shared/message-origin.js";
 import { assistantNotFoundError, redactAgents, Roster } from "./bot-access.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
-import { id, messageIdSchema } from "./schemas.js";
+import { id, messageIdSchema, stripUndefined } from "./schemas.js";
 
 const target = z.enum(["memory", "user"]);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
@@ -67,7 +67,7 @@ export async function installExperienceRoutes(
         operation: "save_memory",
         profile: params.id,
         target: params.target,
-        ...body,
+        ...stripUndefined(body),
       });
     });
   apiRoute(
@@ -130,6 +130,6 @@ export async function installExperienceRoutes(
     {
       body: cardStateShape.extend({ base: cardStateShape.optional() }).strict(),
     },
-    async (req, state) => cardState(req, state),
+    async (req, state) => cardState(req, stripUndefined(state)),
   );
 }

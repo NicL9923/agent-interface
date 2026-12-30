@@ -151,10 +151,10 @@ describe("find ranges", () => {
     await typeInto(input, "İzmir");
     expect(mount.container.querySelector("[role=status]")?.textContent).toBe("2 of 2");
     expect([...registry.get("find-match")!].map((range) => range.startOffset)).toEqual([0, 10]);
-    expect([...registry.get("find-current")!][0].startOffset).toBe(10);
+    expect([...registry.get("find-current")!][0]!.startOffset).toBe(10);
     expect(open).toHaveBeenLastCalledWith("a", false, "İzmir", 1);
     await key(input, "Enter");
-    expect([...registry.get("find-current")!][0].startOffset).toBe(0);
+    expect([...registry.get("find-current")!][0]!.startOffset).toBe(0);
   });
 
   it("keeps a selected history match through page arrival and the delayed transcript scan", async () => {
@@ -167,7 +167,7 @@ describe("find ranges", () => {
       .mockReset()
       .mockResolvedValueOnce({
         hits: [{ botId: "one", sessionId: "session", messageId: older.id, text: older.text }],
-      } as never);
+      });
     const mount = mountRoot();
     const open = vi.fn();
     const renderPage = (messages: SavedConversation["messages"]) => {
@@ -442,7 +442,7 @@ describe("find ranges", () => {
           },
         ],
         nextCursor: "page-2",
-      } as never)
+      })
       .mockRejectedValueOnce(new Error("Page 2 failed"))
       .mockResolvedValueOnce({
         hits: [
@@ -455,7 +455,7 @@ describe("find ranges", () => {
             snippet: "Barn two",
           },
         ],
-      } as never);
+      });
 
     const convo: SavedConversation = {
       botId: "one",

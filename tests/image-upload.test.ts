@@ -127,7 +127,7 @@ describe("optimizeImage", () => {
         width: this.width,
         height: this.height,
         type: type!,
-        quality: quality as number | undefined,
+        quality: quality,
       });
       const size = this.width > 1 && encodeFails ? null : encodes[type!];
       callback(

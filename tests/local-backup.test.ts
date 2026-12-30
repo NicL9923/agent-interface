@@ -57,7 +57,7 @@ describe("local backup sets", () => {
     expect(list("weekly")).toEqual([name]);
     expect(list("predeploy")).toEqual([]);
     const restored = join(tmp, "restored.sqlite");
-    writeFileSync(restored, gunzipSync(readFileSync(join(backups, "daily", name))));
+    writeFileSync(restored, gunzipSync(readFileSync(join(backups, "daily", name!))));
     const db = new DatabaseSync(restored);
     expect(db.prepare("SELECT body FROM notes").all()).toEqual([{ body: "hay" }]);
     db.close();

@@ -16,8 +16,8 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM tool script without .d.ts
 import * as checkAll from "../.agents/tools/check-all.mjs";
-// @ts-expect-error plain ESM script without .d.ts
-import { FAST_CHECKS } from "../scripts/check-parallel.mjs";
+
+import { FAST_CHECKS } from "../scripts/check-parallel.ts";
 
 function lockYaml(packages: Record<string, { optional?: boolean }>): string {
   const lines = ["lockfileVersion: '9.0'", "", "packages:"];
@@ -317,8 +317,8 @@ exec "$@"
     mkdirSync(join(root, "scripts"), { recursive: true });
     mkdirSync(bin, { recursive: true });
     writeFileSync(
-      join(root, "scripts", "node-engine.mjs"),
-      readFileSync(join(process.cwd(), "scripts", "node-engine.mjs"), "utf8"),
+      join(root, "scripts", "node-engine.ts"),
+      readFileSync(join(process.cwd(), "scripts", "node-engine.ts"), "utf8"),
       "utf8",
     );
 
@@ -505,6 +505,7 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
       "typecheck",
       "lint",
       "format",
+      "knip",
       "docs",
       "build",
       "bun",
@@ -525,6 +526,7 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
       "typecheck",
       "lint",
       "format",
+      "knip",
       "docs",
       "build",
     ]);
@@ -759,7 +761,7 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
     const skippedRun = await checkAll.runBattery(
       root,
       {
-        skip: "typecheck,lint,format,docs,build,test,e2e",
+        skip: "typecheck,lint,format,knip,docs,build,test,e2e",
         keepGoing: false,
         verbose: false,
         lockTimeout: 10,

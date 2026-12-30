@@ -46,12 +46,16 @@ const pages: Record<string, object> = {
   }),
   cook: page("cook", { activity: { state: "failed", detail: "The sign-in failed." } }),
 };
-const reads = () => vi.mocked(api).mock.calls.map(([path]) => String(path).split("?")[0]);
+const reads = () =>
+  vi
+    .mocked(api)
+    .mock.calls.map(([path]) => String(path).split("?")[0])
+    .filter((path): path is string => path !== undefined);
 
 beforeEach(() => {
   ({ container, root } = mountRoot());
   vi.mocked(api).mockReset();
-  vi.mocked(api).mockImplementation(async (path: string) => pages[path.split("/")[2]] as never);
+  vi.mocked(api).mockImplementation(async (path: string) => pages[path.split("/")[2] ?? ""]);
   props = {
     boot: {
       user: { id: "one", name: "One" },
@@ -144,7 +148,7 @@ it("retries a failed reason read on the next change without rereading succeeded 
   vi.mocked(api).mockImplementation(async (path: string) => {
     const id = path.split("/")[2];
     if (id === "cook" && failCook) throw new Error("temporary failure");
-    return pages[id] as never;
+    return pages[id ?? ""];
   });
   await render();
   expect(rowText("cook")).not.toContain("Failed:");

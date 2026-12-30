@@ -48,8 +48,12 @@ let root: Root,
 let signedIn: Bootstrap;
 // This page's controlling worker, and the container the page hears it on.
 const controller = { scriptURL: "http://localhost:3000/sw.js" };
-const workers = Object.assign(new EventTarget(), {
-  controller: controller as object | null,
+const workers: EventTarget & {
+  controller: { scriptURL: string } | null;
+  getRegistration: () => Promise<undefined>;
+  ready: Promise<unknown>;
+} = Object.assign(new EventTarget(), {
+  controller,
   getRegistration: async () => undefined,
   ready: new Promise(() => {}),
 });
@@ -374,7 +378,7 @@ describe("a notification tapped over unsaved work", () => {
     );
     await hear({ type: "OPEN_CHAT", url: "/?view=today" });
     expect(settingsDialog()?.textContent).toContain("Discard your unsaved changes?");
-    signedIn = { ...bootstrap, bots: [bootstrap.bots[0]] };
+    signedIn = { ...bootstrap, bots: [bootstrap.bots[0]!] };
     await act(async () => window.dispatchEvent(new Event("online")));
     await advance(0);
     expect(settingsDialog()).toBeNull();

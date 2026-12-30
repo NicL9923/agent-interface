@@ -125,6 +125,11 @@ function runtimeDouble() {
     watchers,
   };
 }
+function sessionCookie(response: Response): string {
+  const cookie = response.headers.getSetCookie()[0]?.split(";")[0];
+  if (!cookie) throw new Error("Expected Set-Cookie header on sign-in response.");
+  return cookie;
+}
 async function setup() {
   const fake = runtimeDouble();
   const { app, store } = await createApp(
@@ -139,7 +144,7 @@ async function setup() {
     headers: { origin, "content-type": "application/json" },
     body: JSON.stringify({ member: "one" }),
   });
-  const cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+  const cookie = sessionCookie(signIn);
   const { csrfToken } = (await signIn.json()) as { csrfToken: string };
   vi.useFakeTimers(virtualClock);
   return { ...fake, app, store, base, cookie, csrfToken };
@@ -315,7 +320,7 @@ describe("conversation change stream", () => {
         .split("\n\n")
         .filter((frame) => frame.startsWith("event:"))
         .map((frame) => {
-          const [event, data] = frame.split("\n");
+          const [event = "", data = ""] = frame.split("\n");
           return [event.slice(7), JSON.parse(data.slice(6))] as const;
         });
 
@@ -485,7 +490,7 @@ describe("conversation change stream", () => {
         headers: { origin, "content-type": "application/json" },
         body: JSON.stringify({ member: "two" }),
       });
-      const other = login.headers.getSetCookie()[0].split(";")[0];
+      const other = sessionCookie(login);
       s.store.presentations.savePresentation("private-bot", {
         shared: false,
         ownerId: "local-one",
@@ -521,8 +526,8 @@ describe("conversation change stream", () => {
       await events.until(() => events.text.includes("retry"));
       const calls: ToolCall[] = [{ id: "tool", name: "read", status: "running" }];
       await send(s, events, live("Hi", {}, "reply", calls));
-      calls[0].status = "failed";
-      calls[0].error = "unavailable";
+      calls[0]!.status = "failed";
+      calls[0]!.error = "unavailable";
       expect(frames(await send(s, events, live("Hi!", {}, "reply", calls)))).toMatchObject([
         ["inflight-delta", { appendText: "!", toolCalls: calls }],
       ]);
@@ -823,13 +828,14 @@ describe("conversation change stream", () => {
         });
         await waitReal(() => text.includes("retry"), "The stream never opened");
         response.pause();
-        const socket = responses[0],
-          write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
+        const socket = responses[0];
+        if (!socket) throw new Error("Expected server response socket.");
+        const write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
         const noticeWrites: number[] = [];
-        vi.spyOn(socket, "write").mockImplementation(((...args: unknown[]) => {
+        vi.spyOn(socket, "write").mockImplementation((...args: unknown[]) => {
           if (args[0] === "data: change\n\n") noticeWrites.push(Date.now());
           return write(...args);
-        }) as typeof socket.write);
+        });
         // Grow the reply half a megabyte a tick until the socket holds an update the client has not taken. How much the
         // kernel takes before then differs between machines, so nothing here counts on a size for it.
         let reply = "";
@@ -854,7 +860,7 @@ describe("conversation change stream", () => {
         await waitReal(() => noticeWrites.length === 1, "Held notice never wrote");
         expect(noticeWrites).toHaveLength(1);
         // The premise: this is before the hold would have ended on its own.
-        expect(noticeWrites[0] - changedAt).toBeLessThan(TURN_HOLD_MS);
+        expect(noticeWrites[0]! - changedAt).toBeLessThan(TURN_HOLD_MS);
         await pass(TURN_HOLD_MS * 2);
         expect(noticeWrites).toHaveLength(1);
         response.destroy();
@@ -913,10 +919,10 @@ describe("conversation change stream", () => {
           if (ms === TURN_HOLD_MS) holds.push(timer);
           return timer;
         }) as typeof setTimeout;
-        globalThis.clearTimeout = ((timer?: Parameters<typeof clearTimeout>[0]) => {
+        globalThis.clearTimeout = (timer?: Parameters<typeof clearTimeout>[0]) => {
           cleared.push(timer);
           return clear(timer);
-        }) as typeof clearTimeout;
+        };
         try {
           const held = await stream(`${s.base}/api/bots/shared/events?inflight=3`, s.cookie);
           await held.until(() => held.text.includes("retry"));
@@ -1108,11 +1114,12 @@ describe("conversation change stream", () => {
       response.pause();
       // What the server writes, and whether the socket still held an earlier write when it did. How much the
       // kernel takes before the socket fills differs between machines, so nothing here counts on a size for it.
-      const socket = responses[0],
-        write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
+      const socket = responses[0];
+      if (!socket) throw new Error("Expected server response socket.");
+      const write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
       let largest = 0;
       const writtenWhileFull: number[] = [];
-      vi.spyOn(socket, "write").mockImplementation(((...args: unknown[]) => {
+      vi.spyOn(socket, "write").mockImplementation((...args: unknown[]) => {
         const size =
           typeof args[0] === "string" && args[0].startsWith("event: ")
             ? Buffer.byteLength(args[0])
@@ -1120,7 +1127,7 @@ describe("conversation change stream", () => {
         if (size && socket.writableNeedDrain) writtenWhileFull.push(size);
         largest = Math.max(largest, size);
         return write(...args);
-      }) as typeof socket.write);
+      });
       // Each tick grows the reply by half a megabyte until the loopback socket applies backpressure.
       const piece = "x".repeat(512 * 1024);
       let reply = "",
@@ -1266,7 +1273,7 @@ describe("conversation change stream", () => {
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "two" }),
     });
-    const other = login.headers.getSetCookie()[0].split(";")[0];
+    const other = sessionCookie(login);
     const mine = await stream(`${s.base}/api/bots/shared/events?drafts=1`, s.cookie);
     const theirs = await stream(`${s.base}/api/bots/shared/events?drafts=1`, other);
     // The iOS app reads every data line as a change, so a stream that did not ask hears no drafts.
@@ -1468,7 +1475,7 @@ describe("conversation change stream", () => {
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "one" }),
     });
-    const cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+    const cookie = sessionCookie(signIn);
 
     const pending = fetch(`${base}/api/bootstrap?roster=lean`, { headers: { cookie } });
     // All three must start concurrently before any of them resolves.
@@ -1577,14 +1584,14 @@ describe("roster compatibility and household events", () => {
 
   it("ignores unchanged frames, coalesces evaluations, and notifies only the private bot's owner", async () => {
     const s = await setup();
-    s.bots.push({ ...s.bots[0], id: "private", name: "Secret assistant" });
+    s.bots.push({ ...s.bots[0]!, id: "private", name: "Secret assistant" });
     s.store.presentations.savePresentation("private", { shared: false, ownerId: "local-one" });
     const login = await fetch(`${s.base}/api/auth/local`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "two" }),
     });
-    const twoCookie = login.headers.getSetCookie()[0].split(";")[0];
+    const twoCookie = sessionCookie(login);
     const owner = await stream(`${s.base}/api/events`, s.cookie);
     const other = await stream(`${s.base}/api/events`, twoCookie);
     await owner.until(() => owner.text.includes("retry"));
@@ -1601,7 +1608,7 @@ describe("roster compatibility and household events", () => {
     expect(notices(owner)).toBe(0);
     expect(notices(other)).toBe(0);
     expect(s.runtime.listBots).toHaveBeenCalledOnce();
-    s.bots[1].activity = "working";
+    s.bots[1]!.activity = "working";
     for (let i = 0; i < 40; i++) s.rosterChanged();
     await owner.until(() => notices(owner) === 1);
     await pass(1100);
@@ -1620,7 +1627,7 @@ describe("roster compatibility and household events", () => {
     s.runtime.listBots = vi.fn(async () => s.bots.map((bot) => ({ ...bot })));
     const events = await stream(`${s.base}/api/events`, s.cookie);
     await events.until(() => events.text.includes("retry"));
-    s.bots[0].activity = "working";
+    s.bots[0]!.activity = "working";
     vi.mocked(s.runtime.listBots).mockClear();
     s.rosterChanged();
     await events.until(() => events.text.includes("event: roster"));
@@ -1631,7 +1638,7 @@ describe("roster compatibility and household events", () => {
         (await (
           await fetch(`${s.base}/api/bootstrap?roster=lean`, { headers: { cookie: s.cookie } })
         ).json()) as { bots: Bot[] }
-      ).bots[0].activity;
+      ).bots[0]!.activity;
     expect(await read()).toBe("working");
     expect(await read()).toBe("working");
     expect(s.runtime.listBots).toHaveBeenCalledTimes(1);
@@ -1668,7 +1675,7 @@ describe("roster compatibility and household events", () => {
         (await (
           await fetch(`${s.base}/api/bootstrap?roster=lean`, { headers: { cookie: s.cookie } })
         ).json()) as { bots: Bot[] }
-      ).bots[0].activity;
+      ).bots[0]!.activity;
     const older = read();
     await events.until(() => vi.mocked(s.runtime.capabilities).mock.calls.length === 1);
     s.rosterChanged();
@@ -1686,7 +1693,7 @@ describe("roster compatibility and household events", () => {
     const s = await setup();
     const events = await stream(`${s.base}/api/events`, s.cookie);
     s.runtime.submit = async (input) => {
-      s.bots[0].activity = "thinking";
+      s.bots[0]!.activity = "thinking";
       return { requestId: input.requestId, status: "accepted", runId: "run" };
     };
     const headers = {
@@ -1943,7 +1950,7 @@ describe("roster compatibility and household events", () => {
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ member: "one" }),
     });
-    const freshCookie = freshSignIn.headers.getSetCookie()[0].split(";")[0];
+    const freshCookie = sessionCookie(freshSignIn);
     const freshToken = freshCookie.split("=")[1]!;
     s.runtime.listBots = async () => {
       s.store.accounts.deleteSession(hash(freshToken));

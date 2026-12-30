@@ -15,7 +15,7 @@ import {
 import { Icon } from "./Icon";
 import { cn } from "../lib/utils";
 
-const title = (voice: string) => voice[0]!.toUpperCase() + voice.slice(1);
+const title = (voice: string) => (voice[0] ? voice[0].toUpperCase() + voice.slice(1) : voice);
 const grokHints: Record<(typeof GROK_TALK_VOICES)[number], string> = {
   eve: "Energetic",
   ara: "Warm",

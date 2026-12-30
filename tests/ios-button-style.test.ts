@@ -27,8 +27,8 @@ describe("iOS prominent button style guard", () => {
       if (!name.endsWith(".swift") || allowed.has(name)) continue;
       const lines = readFileSync(join(iosDir, name), "utf8").split("\n");
       for (let i = 0; i < lines.length; i += 1) {
-        if (lines[i].includes(".borderedProminent")) {
-          violations.push(`ios/AgentInterface/${name}:${i + 1}: ${lines[i].trim()}`);
+        if (lines[i]!.includes(".borderedProminent")) {
+          violations.push(`ios/AgentInterface/${name}:${i + 1}: ${lines[i]!.trim()}`);
         }
       }
     }
@@ -83,7 +83,7 @@ describe("Watch button contrast guard", () => {
     expect(
       titled
         .filter(
-          (match) => /borderedProminent/.test(match[1]) || /role: \.destructive/.test(match[0]),
+          (match) => /borderedProminent/.test(match[1]!) || /role: \.destructive/.test(match[0]),
         )
         .map((match) => match[0]),
     ).toEqual([]);

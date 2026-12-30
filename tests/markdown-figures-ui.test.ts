@@ -324,12 +324,12 @@ describe("copying a table as HTML or an image", () => {
     await render(table);
     await act(async () => button("Copy as HTML").click());
     expect(written).toHaveLength(1);
-    const [item] = written;
+    const item = written[0]!;
     expect(Object.keys(item).sort()).toEqual(["text/html", "text/plain"]);
-    expect(item["text/html"].type).toBe("text/html");
-    expect(item["text/html"].text).toContain("a &lt; b &amp; west");
-    expect(item["text/html"].text).toMatch(/<th style="[^"]*text-align:right[^"]*">Battery<\/th>/);
-    expect(item["text/plain"].text).toBe(
+    expect(item["text/html"]!.type).toBe("text/html");
+    expect(item["text/html"]!.text).toContain("a &lt; b &amp; west");
+    expect(item["text/html"]!.text).toMatch(/<th style="[^"]*text-align:right[^"]*">Battery<\/th>/);
+    expect(item["text/plain"]!.text).toBe(
       "| Gate | Battery |\n| --- | --- |\n| a < b & west | 48% |",
     );
     expect(writeText).not.toHaveBeenCalled();
@@ -357,13 +357,13 @@ describe("copying a table as HTML or an image", () => {
 
   it("draws the table and puts a PNG on the clipboard", async () => {
     const drawn: string[] = [];
-    const context = new Proxy(
-      {
-        measureText: (text: string) => ({ width: text.length * 8 }),
-        fillText: (text: string) => drawn.push(text),
-      } as Record<string | symbol, unknown>,
-      { get: (target, key) => (key in target ? target[key] : () => {}) },
-    );
+    const target: Record<string | symbol, unknown> = {
+      measureText: (text: string) => ({ width: text.length * 8 }),
+      fillText: (text: string) => drawn.push(text),
+    };
+    const context = new Proxy(target, {
+      get: (obj, key) => (key in obj ? obj[key] : () => {}),
+    });
     let size = "";
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
       context as unknown as CanvasRenderingContext2D,
@@ -377,8 +377,8 @@ describe("copying a table as HTML or an image", () => {
     });
     await render(table);
     await act(async () => button("Copy as image").click());
-    expect(Object.keys(written[0])).toEqual(["image/png"]);
-    expect(written[0]["image/png"].type).toBe("image/png");
+    expect(Object.keys(written[0]!)).toEqual(["image/png"]);
+    expect(written[0]!["image/png"]!.type).toBe("image/png");
     expect(drawn).toEqual(["Gate", "Battery", "a < b & west", "48%"]);
     // Twice the laid-out size, for crisp text.
     const layout = layoutTableImage(
@@ -419,14 +419,14 @@ describe("table export helpers", () => {
     const layout = layoutTableImage([["A", "Notes"], ["x", long], ["yy"]], measure);
     expect(layout.columns).toEqual([minColumn + paddingX * 2, maxColumn + paddingX * 2]);
     expect(layout.lines[2]).toEqual([["yy"], [""]]);
-    const wrapped = layout.lines[1][1].length;
+    const wrapped = layout.lines[1]![1]!.length;
     expect(wrapped).toBeGreaterThan(1);
     expect(layout.rowHeights).toEqual([
       lineHeight + paddingY * 2,
       wrapped * lineHeight + paddingY * 2,
       lineHeight + paddingY * 2,
     ]);
-    expect(layout.width).toBe(layout.columns[0] + layout.columns[1] + 1);
+    expect(layout.width).toBe(layout.columns[0]! + layout.columns[1]! + 1);
   });
 
   it("builds an escaped, aligned HTML table padded to the widest row", () => {

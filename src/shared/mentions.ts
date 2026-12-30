@@ -3,8 +3,9 @@ import type { GroupMember } from "./collaboration.js";
 /** The `@handle` being typed just before the caret, if any. An @ inside a word, like an email, is not one. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
   const match = /(^|[\s([{])@([\w.-]{0,63})$/u.exec(text.slice(0, caret));
-  if (!match) return null;
-  return { start: caret - match[2]!.length - 1, query: match[2]! };
+  const query = match?.[2];
+  if (query === undefined) return null;
+  return { start: caret - query.length - 1, query };
 }
 
 /** Members whose handle or name starts with the query, handles first. */

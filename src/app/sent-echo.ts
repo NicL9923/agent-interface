@@ -26,26 +26,26 @@ export type SentEcho = {
   sender: Pick<User, "id" | "name">;
   sentAt: string;
   /** The last message shown when it was sent. A copy of the same words counts only after it. */
-  after?: string;
+  after?: string | undefined;
   /** Sending: the request is in flight. Unconfirmed: it ended without a receipt. */
   status: "sending" | "unconfirmed" | "accepted";
-  messageId?: string;
-  acceptedAt?: number;
+  messageId?: string | undefined;
+  acceptedAt?: number | undefined;
   /** The conversation has shown activity since the server accepted it. */
-  ran?: boolean;
+  ran?: boolean | undefined;
   /** The server admitted it into the task that was already running. */
-  steered?: boolean;
+  steered?: boolean | undefined;
   /** What the server's answer said about its turn, and the version past its admission; see SubmissionReceipt. */
-  turn?: SubmissionReceipt["turn"];
-  admittedVersion?: string;
+  turn?: SubmissionReceipt["turn"] | undefined;
+  admittedVersion?: string | undefined;
   /** The chat showed work when it was sent, so it can only join that work or wait behind it. */
-  duringWork?: boolean;
+  duringWork?: boolean | undefined;
   /** When the request last went out, and whether it has been out longer than SENDING_ROW_MS. */
-  sendingSince?: number;
-  slow?: boolean;
+  sendingSince?: number | undefined;
+  slow?: boolean | undefined;
   /** When the server's copy arrived while the chat showed no work yet, and the version of that read; see handingOff. */
-  copiedAt?: number;
-  copiedVersion?: string;
+  copiedAt?: number | undefined;
+  copiedVersion?: string | undefined;
 };
 const active = (state: string) => ["thinking", "working", "waiting", "blocked"].includes(state);
 /**
@@ -54,7 +54,13 @@ const active = (state: string) => ["thinking", "working", "waiting", "blocked"].
  * after the message that was last when it was sent. A row another member sent is never the copy.
  */
 function copyIndex(
-  send: { requestId: string; messageId?: string; text: string; after?: string; senderId: string },
+  send: {
+    requestId: string;
+    messageId?: string | undefined;
+    text: string;
+    after?: string | undefined;
+    senderId: string;
+  },
   messages: Message[],
   skip?: ReadonlySet<string>,
 ) {
@@ -106,11 +112,11 @@ export function echoShown(echo: SentEcho, conversation: SavedConversation) {
  */
 export type OwnSend = {
   requestId: string;
-  messageId?: string;
+  messageId?: string | undefined;
   botId: string;
   senderId: string;
   text: string;
-  after?: string;
+  after?: string | undefined;
 };
 export const OWN_SENDS_KEPT = 20;
 /**
@@ -129,7 +135,8 @@ export function ownSentRows(sends: OwnSend[], conversation: SavedConversation | 
       conversation.messages,
       claimed,
     );
-    if (index >= 0) claimed.add(conversation.messages[index].id);
+    const row = conversation.messages[index];
+    if (row) claimed.add(row.id);
   }
   return claimed;
 }
@@ -148,7 +155,7 @@ export function nextEcho(
     receipt: SubmissionReceipt | null;
     sending: boolean;
     conversation: SavedConversation | null;
-    sender?: Pick<User, "id" | "name">;
+    sender?: Pick<User, "id" | "name"> | undefined;
     now: number;
   },
 ): SentEcho | null {
@@ -220,7 +227,7 @@ export function nextEcho(
 export type EchoInput = {
   submissions: SubmissionMap;
   conversation: SavedConversation | null;
-  sender?: Pick<User, "id" | "name">;
+  sender?: Pick<User, "id" | "name"> | undefined;
   now: number;
 };
 
@@ -447,7 +454,7 @@ export function nextSends(
   after: SentEcho[],
   input: {
     receipts: readonly SubmissionReceipt[];
-    sender?: Pick<User, "id" | "name">;
+    sender?: Pick<User, "id" | "name"> | undefined;
     conversation: SavedConversation | null;
   },
 ): OwnSend[] {

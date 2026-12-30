@@ -12,6 +12,7 @@ import type {
 } from "../shared/vault.js";
 import { newOriginNeedsPassword, secureRequester } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
+import { stripUndefined } from "./schemas.js";
 const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "secret"]);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
@@ -50,8 +51,7 @@ const login = z
     origin: z
       .string()
       .trim()
-      .url()
-      .max(2048)
+      .pipe(z.url().max(2048))
       .refine((value) => {
         const url = new URL(value);
         return (
@@ -133,7 +133,7 @@ export async function installVaultRoutes(
       if (input.operation !== "overview") busy.delete(key);
     }
   }
-  const botId = (req: { params: unknown }) => z.object({ id }).passthrough().parse(req.params).id;
+  const botId = (req: { params: unknown }) => z.object({ id }).loose().parse(req.params).id;
   apiRoute(
     app,
     "GET /bots/:id/vault",
@@ -150,7 +150,7 @@ export async function installVaultRoutes(
     return request(signedIn(req).id, {
       operation: "add_login",
       profile: botId(req),
-      login: body,
+      login: stripUndefined(body),
       actor: signedIn(req).id,
       canManageHousehold: canManageHousehold(req),
     });
@@ -160,8 +160,8 @@ export async function installVaultRoutes(
     return request(signedIn(req).id, {
       operation: "update_login",
       profile: botId(req),
-      itemId: z.object({ itemId: id }).passthrough().parse(req.params).itemId,
-      login: body,
+      itemId: z.object({ itemId: id }).loose().parse(req.params).itemId,
+      login: stripUndefined(body),
       actor: signedIn(req).id,
       canManageHousehold: canManageHousehold(req),
     });
@@ -186,7 +186,7 @@ export async function installVaultRoutes(
     return request(signedIn(req).id, {
       operation: "add_secret",
       profile: botId(req),
-      secret: body,
+      secret: stripUndefined(body),
       actor: signedIn(req).id,
       canManageHousehold: canManageHousehold(req),
     });
@@ -209,7 +209,7 @@ export async function installVaultRoutes(
   });
   apiRoute(app, "POST /bots/:id/secure-requests/:requestId", { body: answer }, (req, body) => {
     const params = z.object({ id, requestId: id }).strict().parse(req.params);
-    const payload = body as SecureRequestAnswer;
+    const payload: SecureRequestAnswer = stripUndefined(body);
     // The runtime binds a login the assistant asked for by address to the member whose task asked.
     return request(signedIn(req).id, {
       operation: "answer",

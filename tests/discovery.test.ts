@@ -148,7 +148,7 @@ it("keeps a fixed digest across retries and acknowledges each device independent
     .run(Date.now() - 600000);
   await worker.tick();
   expect(payloads).toHaveLength(2);
-  const tag = JSON.parse(payloads[0].payload).tag;
+  const tag = JSON.parse(payloads[0]!.payload).tag;
   store.events.recordEvents(
     [
       {
@@ -165,8 +165,8 @@ it("keeps a fixed digest across retries and acknowledges each device independent
   store.db.prepare("UPDATE outbox SET next_attempt=0").run();
   await worker.tick();
   expect(payloads).toHaveLength(3);
-  expect(JSON.parse(payloads[2].payload).tag).toBe(tag);
-  expect(JSON.parse(payloads[2].payload).title).toBe("2 updates from 2 assistants");
+  expect(JSON.parse(payloads[2]!.payload).tag).toBe(tag);
+  expect(JSON.parse(payloads[2]!.payload).title).toBe("2 updates from 2 assistants");
   expect(store.notifications.outbox()).toHaveLength(1);
 });
 it("defers approval notifications through quiet hours without marking them delivered", async () => {

@@ -89,7 +89,7 @@ struct MemoryDrawer: View {
         Section {
           Text("What this assistant remembers").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
           Text("Review and correct the facts saved for this assistant.").font(.subheadline).foregroundStyle(Palette.muted)
-          if let value {
+          if value != nil {
             VStack(alignment: .leading, spacing: 6) {
               Text("Assistant: \(store.assistantName(botId))").font(.subheadline.weight(.semibold))
               Text("Changes apply at the next safe turn boundary. Chat history stays unchanged.")

@@ -49,7 +49,9 @@ export function signOutAlert({
       );
     if (!recipients.length)
       log.warn({ credentialId: credential.id }, "Nobody can receive this sign-in alert");
-    const provider = drivers[credential.allowedHarnesses[0]]?.displayName ?? "a model account";
+    const firstHarness = credential.allowedHarnesses[0];
+    const provider =
+      (firstHarness ? drivers[firstHarness]?.displayName : undefined) ?? "a model account";
     for (const user of recipients)
       store.notifications.queueNotification(`reconnect:${credential.id}:${since}`, user.id, {
         title: `Reconnect ${provider}`,

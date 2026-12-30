@@ -172,7 +172,7 @@ it("validates review identities before writing", async () => {
     expect(result.statusCode).toBe(400);
     expect(result.json().error).toBe("Invalid request");
   }
-  expect((await s.today()).readyDrafts?.[0].card).toEqual(revision);
+  expect((await s.today()).readyDrafts?.[0]!.card).toEqual(revision);
 });
 
 it("uses the brief schedule's local calendar day across midnight and chat churn", async () => {
@@ -264,14 +264,14 @@ it("fills the next slot from older work when the newest 50 proposals have filled
   const res = await s.review({ botId: "shared", messageId: "visit-50", cardId: event.id });
   expect(res.json()).toEqual({ ok: true });
   const next = await s.today();
-  expect(next.readyDrafts?.[0].messageId).toBe("visit-49");
+  expect(next.readyDrafts?.[0]!.messageId).toBe("visit-49");
   expect(next.readyDrafts?.at(-1)?.messageId).toBe("visit-0");
 });
 
 it("shows the latest draft immediately even after a burst of routine replies", async () => {
   const s = await setup();
   s.append(cardMessage("old", original));
-  expect((await s.today()).readyDrafts?.[0].card).toEqual(original);
+  expect((await s.today()).readyDrafts?.[0]!.card).toEqual(original);
   s.append(
     cardMessage("new", revision),
     ...chatter(140).map((message) => ({ ...message, text: "[Cron delivery: Update]\n\nDone." })),
@@ -282,7 +282,7 @@ it("shows the latest draft immediately even after a burst of routine replies", a
 it("withholds an old draft until newer rollback writes have been checked for revisions", async () => {
   const s = await setup();
   s.append(cardMessage("old", original));
-  expect((await s.today()).readyDrafts?.[0].card).toEqual(original);
+  expect((await s.today()).readyDrafts?.[0]!.card).toEqual(original);
   const insert = s.store.db
     .prepare(`INSERT INTO transcript_messages(bot_id,seq,message_id,role,text,updated_at,source_runtime)
     VALUES('shared',?,?,'assistant',?,1,'native')`);

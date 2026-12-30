@@ -81,8 +81,8 @@ describe("ReplyCards checklist and itinerary persistence", () => {
       ],
     };
     const saveReply = deferredReply<{ checkedIds: string[]; notes: Record<string, string> }>();
-    vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: {} } as never);
-    vi.mocked(write).mockImplementationOnce(() => saveReply.promise as never);
+    vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: {} });
+    vi.mocked(write).mockImplementationOnce(() => saveReply.promise);
 
     await render(
       createElement(ReplyCards, {
@@ -232,12 +232,12 @@ describe("ReplyCards checklist and itinerary persistence", () => {
     };
     const groceriesList = { id: "g", name: "Groceries", items: [] };
     vi.mocked(api).mockImplementation(async (path) => {
-      if (path === "/lists") return { lists: [groceriesList] } as never;
-      return { checkedIds: ["eggs"], notes: {} } as never;
+      if (path === "/lists") return { lists: [groceriesList] };
+      return { checkedIds: ["eggs"], notes: {} };
     });
     vi.mocked(write).mockImplementation(async (path, body) => {
       if (path === "/lists/g/items") throw new Error("Lost response");
-      return { checkedIds: (body as { checkedIds: string[] }).checkedIds, notes: {} } as never;
+      return { checkedIds: (body as { checkedIds: string[] }).checkedIds, notes: {} };
     });
 
     await render(
@@ -257,7 +257,7 @@ describe("ReplyCards checklist and itinerary persistence", () => {
     // Uncheck Eggs while the picker stays open, then retry saving both.
     const boxes = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     await act(async () => boxes[0]!.click());
-    vi.mocked(write).mockResolvedValueOnce({ list: groceriesList, added: 1 } as never);
+    vi.mocked(write).mockResolvedValueOnce({ list: groceriesList, added: 1 });
     await click("Add 2 items");
 
     const listCalls = vi
@@ -288,8 +288,8 @@ describe("ReplyCards checklist and itinerary persistence", () => {
     };
     const stateReply = deferredReply<{ checkedIds: string[]; notes: Record<string, string> }>();
     vi.mocked(api).mockImplementation(async (path) => {
-      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] } as never;
-      return stateReply.promise as never;
+      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] };
+      return stateReply.promise;
     });
 
     await render(
@@ -314,8 +314,8 @@ describe("ReplyCards checklist and itinerary persistence", () => {
 
     // Once reloaded with all items checked, Save to a list remains disabled.
     vi.mocked(api).mockImplementation(async (path) => {
-      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] } as never;
-      return { checkedIds: ["eggs", "milk"], notes: {} } as never;
+      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] };
+      return { checkedIds: ["eggs", "milk"], notes: {} };
     });
     await click("Reload saved state");
     expect(saveButton().disabled).toBe(true);

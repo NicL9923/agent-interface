@@ -186,10 +186,10 @@ describe("retry a failed turn", () => {
   const receipts = (status: () => string) => {
     const lookups: string[] = [];
     const previous = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
-      if (!path.startsWith("/submissions/")) return previous(path, ...(rest as [])) as T;
-      lookups.push(path.split("/")[2]);
-      return { requestId: path.split("/")[2], status: status() } as T;
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (!path.startsWith("/submissions/")) return previous(path, ...(rest as []));
+      lookups.push(path.split("/")[2]!);
+      return { requestId: path.split("/")[2], status: status() };
     });
     return lookups;
   };
@@ -214,7 +214,7 @@ describe("retry a failed turn", () => {
     await posted(1);
     await act(async () => retrying.click());
     expect(messagesWritten()).toHaveLength(1);
-    const body = messagesWritten()[0][1] as Record<string, unknown>;
+    const body = messagesWritten()[0]![1] as Record<string, unknown>;
     expect(body).toEqual({
       requestId: await turnId(),
       text: "Check the gate",
@@ -313,7 +313,7 @@ describe("retry a failed turn", () => {
     onPostMessage(() => new Promise(() => {}));
     await act(async () => labelled("Send message").click());
     expect(buttonText("Put my message in the message box")).toBeUndefined();
-    expect(messagesWritten()[0][1]).toMatchObject({
+    expect(messagesWritten()[0]![1]).toMatchObject({
       text: "My saved draft\n\nCheck the gate",
       attachments: [file],
     });
@@ -401,8 +401,8 @@ describe("retry a failed turn", () => {
     expect(messagesWritten()).toHaveLength(1);
     await act(async () => buttonText("Retry")!.click());
     await posted(2);
-    expect(messagesWritten()[1][1]).toEqual({
-      ...(messagesWritten()[0][1] as object),
+    expect(messagesWritten()[1]![1]).toEqual({
+      ...(messagesWritten()[0]![1] as object),
       reviewedUncertain: true,
     });
     // Once the conversation moves on, checking stops.
@@ -460,10 +460,10 @@ describe("retry a failed turn", () => {
       ),
     );
     await act(async () => {
-      await hooks[0].run(hooks[0].message!);
+      await hooks[0]!.run(hooks[0]!.message!);
     });
     await act(async () => {
-      await hooks[1].run(hooks[1].message!);
+      await hooks[1]!.run(hooks[1]!.message!);
     });
     const ids = messagesWritten().map(([, body]) => (body as { requestId: string }).requestId);
     expect(ids).toEqual([await turnId(), await turnId()]);
@@ -570,8 +570,8 @@ describe("questions", () => {
     await act(async () =>
       second.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true })),
     );
-    await act(async () => boxes[0].click());
-    await act(async () => boxes[3].click());
+    await act(async () => boxes[0]!.click());
+    await act(async () => boxes[3]!.click());
     await typeInto(
       second.querySelector<HTMLTextAreaElement>('[aria-label="Your answer: Anything else?"]')!,
       "fresh greens",
@@ -667,7 +667,7 @@ describe("questions", () => {
     const boxes = [
       ...container.querySelectorAll<HTMLInputElement>('.question input[type="checkbox"]'),
     ];
-    await act(async () => boxes[2].click());
+    await act(async () => boxes[2]!.click());
     const field = container.querySelector<HTMLTextAreaElement>(
       '[aria-label="Your answer: What should come along?"]',
     )!;
@@ -675,7 +675,7 @@ describe("questions", () => {
     await act(async () =>
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true })),
     );
-    expect(boxes[1].checked).toBe(false);
+    expect(boxes[1]!.checked).toBe(false);
     await act(async () =>
       container.querySelector<HTMLButtonElement>('.attention-card button[type="submit"]')!.click(),
     );
@@ -791,7 +791,7 @@ describe("questions", () => {
       .mocked(write)
       .mock.calls.filter(([path]) => path === "/bots/shared/requests/ask");
     expect(payloads).toHaveLength(2);
-    expect(payloads[0][1]).toEqual(payloads[1][1]);
+    expect(payloads[0]![1]).toEqual(payloads[1]![1]);
     expect(submit.disabled).toBe(true);
   });
 });
@@ -869,7 +869,7 @@ describe("reply actions", () => {
     await act(async () => labelled("Send message").click());
     await act(async () => labelled("Quote in reply").click());
     expect(status()).toContain("still sending");
-    const sent = messagesWritten()[0][1] as { text: string };
+    const sent = messagesWritten()[0]![1] as { text: string };
     expect(sent.text).toBe("My saved draft\n\n> **Pot roast** tonight.\n>\n> Carrots too.\n\n");
   });
 });
@@ -992,7 +992,7 @@ it("skips duplicate read-position saves and retries after a failed save", async 
   expect(savedPositions()).toHaveLength(4);
 
   // Back at 600 while the save for 700 is still on its way: 600 has to be sent again to win.
-  vi.mocked(write).mockImplementation(() => new Promise(() => {}) as never);
+  vi.mocked(write).mockImplementation(() => new Promise(() => {}));
   for (const top of [700, 600]) {
     transcript.scrollTop = top;
     await act(async () => transcript.dispatchEvent(new Event("scroll")));
@@ -1178,11 +1178,13 @@ describe("find in chat", () => {
     // Safari's Enter and Escape that end an IME composition report keyCode 229 and belong to the input method.
     await act(async () =>
       find().dispatchEvent(
+        // oxlint-disable-next-line typescript/no-deprecated -- Safari IME keydown reports keyCode 229 (WebKit bug 165004)
         new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }),
       ),
     );
     await act(async () =>
       find().dispatchEvent(
+        // oxlint-disable-next-line typescript/no-deprecated -- Safari IME keydown reports keyCode 229 (WebKit bug 165004)
         new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }),
       ),
     );
@@ -1222,15 +1224,14 @@ describe("find in chat", () => {
       earlier: 0,
       messages: [prompt("old", "Which gate?"), ...conversation.messages],
     };
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string, ...rest: unknown[]) =>
-        (path === "/bots/shared/conversation?start=q&compactTools=1&livePreviews=1"
-          ? new Promise((resolve) => {
-              finish = resolve;
-            })
-          : path === "/bots/shared/conversation?start=old&compactTools=1&livePreviews=1"
-            ? older
-            : previous(path, ...(rest as []))) as T,
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) =>
+      path === "/bots/shared/conversation?start=q&compactTools=1&livePreviews=1"
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : path === "/bots/shared/conversation?start=old&compactTools=1&livePreviews=1"
+          ? older
+          : previous(path, ...(rest as [])),
     );
     // A change notice starts a refresh of the loaded window, which stays in flight.
     await act(async () => FakeEventSource.notifyAll());
@@ -1267,7 +1268,7 @@ describe("find in chat", () => {
       if (path === "/search?q=ga&botId=shared")
         return new Promise((resolve) => {
           first = resolve;
-        }) as never;
+        });
       if (path.startsWith("/search?"))
         return Promise.resolve({ hits: [], unavailableBots: [] }) as never;
       return serve(path, init);
@@ -1498,7 +1499,7 @@ describe("turn work", () => {
 
   it("offers Watch while the running tool uses the household computer", async () => {
     vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
-      if (path === "/computer/desktop" && method === "POST") return new Promise(() => {}) as never;
+      if (path === "/computer/desktop" && method === "POST") return new Promise(() => {});
       return unconfiguredClientApi(method, path);
     });
     conversation = {
@@ -1514,7 +1515,7 @@ describe("turn work", () => {
       const watch = container.querySelector<HTMLButtonElement>(".activity-watch")!;
       expect(watch.textContent).toBe("Watch");
       await act(async () => watch.click());
-      expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ take: false });
+      expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ take: false });
     } finally {
       window.removeEventListener("wildbots:computer", opened);
     }
@@ -1986,7 +1987,7 @@ describe("send anchor", () => {
       this: Element,
     ) {
       const id = (this as HTMLElement).dataset.messageId;
-      const top = id ? positions[id] - (this.closest(".transcript")?.scrollTop ?? 0) : 0;
+      const top = id ? (positions[id] ?? 0) - (this.closest(".transcript")?.scrollTop ?? 0) : 0;
       return {
         top,
         bottom: top + 60,
@@ -2223,7 +2224,7 @@ describe("live work", () => {
     const original = bootstrap.bots;
     bootstrap.bots = [
       {
-        ...original[0],
+        ...original[0]!,
         avatar: {
           mode: "geometric",
           shape: "fox",
@@ -2239,7 +2240,7 @@ describe("live work", () => {
       async <T>(path: string, body?: unknown, method?: string, init?: RequestInit) =>
         path === "/computer/desktop"
           ? new Promise<T>(() => {})
-          : (fallback(path, body, method, init) as Promise<T>),
+          : fallback(path, body, method, init),
     );
     try {
       conversation = {
@@ -2437,11 +2438,11 @@ describe("form replies", () => {
   const receipts = (statuses: Map<string, string>, otherwise = "uncertain") => {
     const looked: string[] = [];
     const previous = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
-      if (!path.startsWith("/submissions/")) return previous(path, ...(rest as [])) as T;
-      const id = path.split("/")[2];
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (!path.startsWith("/submissions/")) return previous(path, ...(rest as []));
+      const id = path.split("/")[2]!;
       looked.push(id);
-      return { requestId: id, status: statuses.get(id) ?? otherwise } as T;
+      return { requestId: id, status: statuses.get(id) ?? otherwise };
     });
     return looked;
   };
@@ -2462,7 +2463,7 @@ describe("form replies", () => {
     await fill();
     await send();
     await posted(1);
-    const body = messagesWritten()[0][1] as Record<string, unknown>;
+    const body = messagesWritten()[0]![1] as Record<string, unknown>;
     expect(body).toEqual({ requestId: await formId(0), text: answers, attachments: [] });
     await waitForUi(() => expect(sent()).toBe("Sent"));
     expect(card().querySelector("form")).toBeNull();
@@ -2540,7 +2541,7 @@ describe("form replies", () => {
     await fill();
     await send();
     await posted(1);
-    expect((messagesWritten()[0][1] as { requestId: string }).requestId).toBe(await formId(100));
+    expect((messagesWritten()[0]![1] as { requestId: string }).requestId).toBe(await formId(100));
   });
 
   it("treats a server restart as maybe arrived, and sends again only when the person says so", async () => {
@@ -2554,7 +2555,7 @@ describe("form replies", () => {
     await fill();
     await send();
     await posted(1);
-    expect((messagesWritten()[0][1] as { requestId: string }).requestId).toBe(await formId(1));
+    expect((messagesWritten()[0]![1] as { requestId: string }).requestId).toBe(await formId(1));
   });
 
   it("follows the attempt it sent, not a refused earlier one, while WildBots hasn't confirmed it", async () => {
@@ -2587,7 +2588,7 @@ describe("form replies", () => {
     // Every check after the second send asks about the request that send made.
     expect(looked.slice(checkedFrom).length).toBeGreaterThan(0);
     expect(new Set(looked.slice(checkedFrom))).toEqual(
-      new Set([(messagesWritten()[1][1] as { requestId: string }).requestId]),
+      new Set([(messagesWritten()[1]![1] as { requestId: string }).requestId]),
     );
   });
 
@@ -2756,10 +2757,8 @@ describe("form replies", () => {
       null,
     ])
       expect(keepKnownAnswers(stored, restart)).toBe(restart);
-    expect(keepKnownAnswers(known, { ...restart, elsewhere: undefined })).toEqual({
-      ...restart,
-      elsewhere: undefined,
-    });
+    const { elsewhere: _elsewhere, ...restartWithoutElsewhere } = restart;
+    expect(keepKnownAnswers(known, restartWithoutElsewhere)).toEqual(restartWithoutElsewhere);
   });
 
   it("keeps another copy's sent record when a stale copy is edited after a late refusal", async () => {
@@ -2793,14 +2792,14 @@ describe("form replies", () => {
     const previous = vi.mocked(api).getMockImplementation()!;
     // Until this copy sends, the lookup on open finds nothing; after, the server holds the admitted text.
     let tried = false;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) =>
       path.startsWith("/submissions/")
-        ? ({
+        ? {
             requestId: path.split("/")[2],
             status: tried ? "accepted" : "uncertain",
             ...(tried && { text: theirs }),
-          } as T)
-        : (previous(path, ...(rest as [])) as T),
+          }
+        : previous(path, ...(rest as [])),
     );
     onPostMessage(() => {
       tried = true;
@@ -2890,14 +2889,14 @@ describe("form replies", () => {
       'My answers to "Trip details":\n- Destination: Austin\n- Pace: Relaxed\n- Bringing the dog: No';
     let tried = false;
     const previous = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) =>
       path.startsWith("/submissions/")
-        ? ({
+        ? {
             requestId: path.split("/")[2],
             status: tried ? "interrupted" : "uncertain",
             ...(tried && { text: theirs }),
-          } as T)
-        : (previous(path, ...(rest as [])) as T),
+          }
+        : previous(path, ...(rest as [])),
     );
     onPostMessage(() => {
       tried = true;
@@ -2927,14 +2926,14 @@ describe("form replies", () => {
     const previous = vi.mocked(api).getMockImplementation()!;
     // Until this copy sends, the lookup on open finds nothing; after, the server holds the admitted text.
     let tried = false;
-    vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
+    vi.mocked(api).mockImplementation(async (path: string, ...rest: unknown[]) =>
       path.startsWith("/submissions/")
-        ? ({
+        ? {
             requestId: path.split("/")[2],
             status: tried ? "accepted" : "uncertain",
             ...(tried && { text: answers }),
-          } as T)
-        : (previous(path, ...(rest as [])) as T),
+          }
+        : previous(path, ...(rest as [])),
     );
     onPostMessage(() => {
       tried = true;
@@ -3101,7 +3100,7 @@ describe("form replies", () => {
     await fill();
     await send();
     await posted(1);
-    expect(messagesWritten()[0][1]).toMatchObject({ reviewedInterruption: true });
+    expect(messagesWritten()[0]![1]).toMatchObject({ reviewedInterruption: true });
   });
 
   it("works with field IDs that name what every object inherits", async () => {
@@ -3126,7 +3125,7 @@ describe("form replies", () => {
     await typeInto(card().querySelector<HTMLInputElement>('input[type="text"]')!, "Marfa");
     await send();
     await posted(1);
-    expect((messagesWritten()[0][1] as { text: string }).text).toBe(
+    expect((messagesWritten()[0]![1] as { text: string }).text).toBe(
       'My answers to "Trip details":\n- Destination: Marfa',
     );
   });
@@ -3333,7 +3332,9 @@ describe("email draft revisions", () => {
       ],
     };
     await render();
-    const [original, revised] = [...container.querySelectorAll<HTMLElement>(".reply-card-email")];
+    const emailCards = [...container.querySelectorAll<HTMLElement>(".reply-card-email")];
+    const original = emailCards[0]!;
+    const revised = emailCards[1]!;
     // The first draft revises nothing.
     expect(original.querySelector(".email-draft-revision")).toBeNull();
     expect(revised.textContent).toContain("Revises “Reply to Sam”");
@@ -3371,7 +3372,9 @@ describe("email draft revisions", () => {
       ],
     };
     await render();
-    const [, unlinked, same] = [...container.querySelectorAll<HTMLElement>(".reply-card-email")];
+    const emailCards = [...container.querySelectorAll<HTMLElement>(".reply-card-email")];
+    const unlinked = emailCards[1]!;
+    const same = emailCards[2]!;
     expect(unlinked.querySelector(".email-draft-revision")).toBeNull();
     expect(same.textContent).toContain("Same as “Reply to Sam”");
     expect(same.textContent).not.toContain("Hide changes");
@@ -3434,7 +3437,7 @@ describe("reply file chips", () => {
     expect([shownOnce("final.png"), shownOnce("p1.png")]).toEqual([1, 1]);
     const more = chips().at(-1)!;
     expect(more.textContent).toBe("+1 more");
-    await act(async () => chips()[2].click());
+    await act(async () => chips()[2]!.click());
     // The panel loads on first use.
     await waitForUi(
       () => expect(container.querySelector(".artifacts-dialog")).not.toBeNull(),
@@ -3465,7 +3468,7 @@ describe("reply file chips", () => {
         ? new Promise<T>((resolve) => {
             earlierFiles = resolve as (value: unknown) => void;
           })
-        : (original(path) as Promise<T>),
+        : original(path),
     );
     // The person shared the photo before the loaded window; the assistant hands it back with a fix.
     conversation = {
@@ -3491,7 +3494,7 @@ describe("reply file chips", () => {
       [...container.querySelectorAll(".reply-file-name")].map((name) => name.textContent),
     ).toEqual(["fixed.png"]);
     // The panel, opened from the chip, reads the same history and calls the photo Shared.
-    await act(async () => chips()[0].click());
+    await act(async () => chips()[0]!.click());
     await waitForUi(
       () => expect(container.querySelector(".artifacts-dialog")).not.toBeNull(),
       5000,
@@ -3499,7 +3502,7 @@ describe("reply file chips", () => {
     const sources = Object.fromEntries(
       [...container.querySelectorAll(".artifact-item")].map((item) => [
         item.querySelector("strong")!.textContent,
-        item.querySelector("small")!.textContent!.split(" · ")[0],
+        item.querySelector("small")!.textContent.split(" · ")[0],
       ]),
     );
     expect(sources).toEqual({ "photo.png": "Shared", "fixed.png": "Generated" });

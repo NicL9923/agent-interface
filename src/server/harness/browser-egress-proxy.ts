@@ -176,8 +176,11 @@ function parseAbsoluteTarget(target: string | undefined): {
 function endToEndHeaders(rawHeaders: readonly string[], drop: readonly string[] = []): string[] {
   const listed = new Set(drop);
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    if (rawHeaders[i]!.toLowerCase() === "connection") {
-      for (const token of rawHeaders[i + 1]!.split(",")) {
+    const key = rawHeaders[i];
+    const value = rawHeaders[i + 1];
+    if (key === undefined || value === undefined) continue;
+    if (key.toLowerCase() === "connection") {
+      for (const token of value.split(",")) {
         const name = token.trim().toLowerCase();
         if (name) listed.add(name);
       }
@@ -185,9 +188,12 @@ function endToEndHeaders(rawHeaders: readonly string[], drop: readonly string[] 
   }
   const kept: string[] = [];
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    const name = rawHeaders[i]!.toLowerCase();
+    const key = rawHeaders[i];
+    const value = rawHeaders[i + 1];
+    if (key === undefined || value === undefined) continue;
+    const name = key.toLowerCase();
     if (HOP_BY_HOP_HEADERS.has(name) || listed.has(name)) continue;
-    kept.push(rawHeaders[i]!, rawHeaders[i + 1]!);
+    kept.push(key, value);
   }
   return kept;
 }

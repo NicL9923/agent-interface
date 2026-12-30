@@ -117,10 +117,10 @@ function CalendarProposal({ card }: { card: EventCard }) {
 }
 type CardProps<T extends ReplyCard = ReplyCard> = {
   card: T;
-  botId?: string;
-  messageId?: string;
-  userId?: string;
-  unavailable?: boolean;
+  botId?: string | undefined;
+  messageId?: string | undefined;
+  userId?: string | undefined;
+  unavailable?: boolean | undefined;
 };
 const eyebrows: Record<ReplyCard["type"], string> = {
   checklist: "Checklist",
@@ -293,9 +293,10 @@ function SavedCard({
               )}
               {editing === item.id ? (
                 <div className="itinerary-edit [&_.actions]:mt-2 [&_label]:flex [&_label]:flex-col [&_label]:gap-[7px] [&_textarea]:w-full">
-                  <label>
+                  <label htmlFor={`itinerary-note-${item.id}`}>
                     Your itinerary note
                     <Textarea
+                      id={`itinerary-note-${item.id}`}
                       maxLength={REPLY_CARD_LIMITS.note}
                       rows={3}
                       value={draft.notes[item.id] || ""}
@@ -387,10 +388,10 @@ export function ReplyCards({
   unavailable,
 }: {
   document: ReplyDocument;
-  botId?: string;
-  messageId?: string;
-  userId?: string;
-  unavailable?: boolean;
+  botId?: string | undefined;
+  messageId?: string | undefined;
+  userId?: string | undefined;
+  unavailable?: boolean | undefined;
 }) {
   return (
     <div className="reply-cards my-3.5 grid gap-4">

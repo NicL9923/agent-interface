@@ -167,7 +167,7 @@ describe("request log", () => {
       route: "/api/bots",
       status: 200,
     });
-    expect(line.durationMs as number).toBeGreaterThan(slowRequestMs);
+    expect(line!.durationMs as number).toBeGreaterThan(slowRequestMs);
   });
 
   it("keeps an open event stream out of the slow log but still logs a slow ordinary request", async () => {
@@ -271,11 +271,13 @@ describe("event loop monitor", () => {
     try {
       await stalled(monitor, 250);
       expect(warnings).toHaveLength(1);
-      expect(warnings[0][1]).toBe("The event loop is stalling");
-      expect(warnings[0][0]).toMatchObject({ thresholdMs: 50 });
-      expect(warnings[0][0].p99Ms as number).toBeGreaterThan(50);
-      expect(warnings[0][0].maxMs as number).toBeGreaterThanOrEqual(warnings[0][0].p99Ms as number);
-      expect(monitor.lastP99Ms).toBe(warnings[0][0].p99Ms);
+      expect(warnings[0]![1]).toBe("The event loop is stalling");
+      expect(warnings[0]![0]).toMatchObject({ thresholdMs: 50 });
+      expect(warnings[0]![0].p99Ms as number).toBeGreaterThan(50);
+      expect(warnings[0]![0].maxMs as number).toBeGreaterThanOrEqual(
+        warnings[0]![0].p99Ms as number,
+      );
+      expect(monitor.lastP99Ms).toBe(warnings[0]![0].p99Ms);
     } finally {
       monitor.stop();
     }

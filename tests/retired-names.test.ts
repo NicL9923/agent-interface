@@ -39,19 +39,6 @@ const allowed: Record<string, { count: number; reason: string }> = {
     count: 1,
     reason: "`hermes-import` is an actor value stored on imported memory entries.",
   },
-  "src/shared/event-copy.ts": {
-    count: 1,
-    reason:
-      "Recognizes event titles stored before the native runtime; rows expire after 2026-12-26.",
-  },
-  "ios/AgentInterface/ExperienceViews.swift": {
-    count: 1,
-    reason: "Mirrors event-copy.ts's stored legacy event titles; remove with it after 2026-12-26.",
-  },
-  "ios/AgentInterfaceTests/Vectors/event-copy.json": {
-    count: 6,
-    reason: "Vectors proving both platforms still read the stored legacy event titles.",
-  },
   "tests/store-migrations.test.ts": {
     count: 26,
     reason: "Builds pre-native databases to prove store-database.ts migrates them.",
@@ -92,7 +79,7 @@ function scan() {
   const found = new Map<string, string[]>();
   for (const row of output.split("\n")) {
     const [path, line, text] = row.split("\0");
-    if (!path || history.has(path) || !retired.test(text)) continue;
+    if (!path || !text || history.has(path) || !retired.test(text)) continue;
     found.set(path, [...(found.get(path) ?? []), `${path}:${line}: ${text.trim()}`]);
   }
   return found;

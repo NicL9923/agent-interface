@@ -999,7 +999,7 @@ struct GroupConversationView: View {
   struct TranscriptEntry: Identifiable { var event: GroupEvent; var previousThread: String?; var id: String { event.id } }
   /// Messages, with the lead's hand-offs and the room's notices between them.
   private var transcript: [TranscriptEntry] { session.index.transcript }
-  static func transcript(_ events: [GroupEvent]) -> [TranscriptEntry] {
+  nonisolated static func transcript(_ events: [GroupEvent]) -> [TranscriptEntry] {
     var previous: String?
     var entries: [TranscriptEntry] = []
     for event in events {
@@ -1118,7 +1118,7 @@ struct GroupConversationView: View {
       .padding(.horizontal, 8).padding(.vertical, 2).overlay(Capsule().strokeBorder(Palette.line))
   }
   private func threadContext(_ root: GroupEvent, thread: String?, proxy: ScrollViewProxy) -> some View {
-    let _ = thread
+    _ = thread
     return Button { jumpToEvent(root.id, proxy: proxy) } label: {
       Text("In thread with \(context(root))").font(.footnote).foregroundStyle(Palette.muted)
         .multilineTextAlignment(.leading)

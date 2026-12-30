@@ -67,17 +67,6 @@ import { startFrames } from "./avatar-frames";
 import "./avatar.css";
 import { shapes } from "./avatar-shapes";
 
-export const avatarStates: ActivityState[] = [
-  "idle",
-  "thinking",
-  "working",
-  "waiting",
-  "blocked",
-  "done",
-  "disconnected",
-  "failed",
-  "interrupted",
-];
 export { stateLabels };
 export const avatarColors = [
   "#1084FE",
@@ -297,6 +286,7 @@ function renderWispStrokes(
   const nodes: React.ReactElement[] = [];
   for (let slot = 0; slot < strokes.length; slot++) {
     const stroke = strokes[slot];
+    if (!stroke) continue;
     const scaledWidth = stroke.width * widthScale;
     if (stroke.taper) {
       const poly = taperedRibbonPolygon(stroke.points, scaledWidth);
@@ -342,6 +332,7 @@ function renderSparks(
   const nodes: React.ReactElement[] = [];
   for (let slot = 0; slot < sparks.length; slot++) {
     const spark = sparks[slot];
+    if (!spark) continue;
     const x = spark.x.toFixed(2);
     const y = spark.y.toFixed(2);
     const r = spark.r.toFixed(2);
@@ -375,18 +366,18 @@ export const Avatar = memo(function Avatar({
   prop,
   interactive = false,
 }: {
-  avatar?: AvatarConfig;
-  state?: ActivityState;
-  size?: number;
-  name?: string;
-  botId?: string;
-  reducedMotion?: boolean;
-  showState?: boolean;
-  offline?: boolean;
+  avatar?: AvatarConfig | undefined;
+  state?: ActivityState | undefined;
+  size?: number | undefined;
+  name?: string | undefined;
+  botId?: string | undefined;
+  reducedMotion?: boolean | undefined;
+  showState?: boolean | undefined;
+  offline?: boolean | undefined;
   /** A tool to hold while working, such as a magnifying glass during a search. */
-  prop?: AvatarProp;
+  prop?: AvatarProp | undefined;
   /** When true, clicking or pressing Enter/Space triggers a playful elastic boop. */
-  interactive?: boolean;
+  interactive?: boolean | undefined;
 }) {
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);

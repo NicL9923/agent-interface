@@ -66,7 +66,7 @@ export async function installAuth(
   app.decorateRequest("nativeSessionHash", null);
   app.addHook("onRequest", async (req, reply) => {
     if (!isApiRequest(req)) return;
-    const route = routePattern(req);
+    const route = routePattern(req) ?? "";
     reply.header("Cache-Control", "no-store");
     if (selfAuthenticatedRoutes.includes(route)) return;
     const authorization = req.headers.authorization;
@@ -178,7 +178,7 @@ export async function installAuth(
         id: payload.sub,
         email: payload.email.toLowerCase(),
         name: payload.name ?? "Household member",
-        picture: payload.picture,
+        ...(payload.picture !== undefined ? { picture: payload.picture } : {}),
       },
       reply,
       payload.iat ? Math.min(payload.iat * 1000, Date.now()) : undefined,

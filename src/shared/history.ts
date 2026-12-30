@@ -18,7 +18,7 @@ export function historyWindow(
     turns = Math.max(turns, HISTORY_PAGE_TURNS);
   }
   let from = end;
-  while (from > 0 && turns > 0) if (messages[--from].role === "user") turns--;
+  while (from > 0 && turns > 0) if (messages[--from]?.role === "user") turns--;
   return { messages: messages.slice(from), earlier: from };
 }
 const fileIds = (messages: Message[]) =>
@@ -47,6 +47,6 @@ export function filesBefore(messages: Message[], before?: string): EarlierFiles 
     messages: messages
       .slice(0, end < 0 ? messages.length : end)
       .filter((message) => message.files?.length)
-      .map(({ id, role, files }) => ({ id, role, files })),
+      .map(({ id, role, files }) => ({ id, role, ...(files !== undefined ? { files } : {}) })),
   };
 }

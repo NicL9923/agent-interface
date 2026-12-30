@@ -20,13 +20,13 @@ import {
   gateClasses,
   runGateCheck,
   TEST_DIRECTORY,
-} from "../ios/tools/ci-gate-tests.mjs";
+} from "../ios/tools/ci-gate-tests.ts";
 import {
   AREA_CHECK_RUNS,
   changedAreas,
   classify,
   IOS_INPUTS_OUTSIDE_IOS,
-} from "../scripts/ci-changes.mjs";
+} from "../scripts/ci-changes.ts";
 import { REQUIRED_CHECK } from "../scripts/deploy.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -36,12 +36,12 @@ const workflow = (name: string) => readFileSync(join(workflows, name), "utf8");
 describe("workflows", () => {
   it("has the required summary job, under the name deploys look for, wait for every other job", () => {
     const checks = workflow("checks.yml");
-    const jobs = [...checks.slice(checks.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map(
-      (match) => match[1],
-    );
+    const jobs = [...checks.slice(checks.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)]
+      .map((match) => match[1])
+      .filter((job): job is string => job !== undefined);
     const summary = checks.slice(checks.indexOf("\n  required:\n"));
     expect(summary).toContain(`name: ${REQUIRED_CHECK}\n`);
-    const needs = /^ {4}needs: \[(.*)\]$/m.exec(summary)![1].split(", ");
+    const needs = /^ {4}needs: \[(.*)\]$/m.exec(summary)![1]!.split(", ");
     expect(needs.sort()).toEqual(jobs.filter((job) => job !== "required").sort());
     // A path filter here would leave the required check pending forever.
     expect(checks).not.toMatch(/^\s+paths(-ignore)?:/m);
@@ -80,7 +80,7 @@ describe("workflows", () => {
       const needs = /^ {4}needs: \[(.*)\]$/m.exec(
         checks.slice(checks.indexOf("\n  required:\n")),
       )![1];
-      for (const job of needs.split(", "))
+      for (const job of needs!.split(", "))
         expect(run).toContain(`check ${job} "\${{ needs.${job}.result }}"`);
       for (const area of ["app", "ios", "mac"])
         expect(checks).toContain(
@@ -127,7 +127,7 @@ describe("workflows", () => {
 
   it("only runs on free standard runners", () => {
     const labels = readdirSync(workflows).flatMap((name) =>
-      [...workflow(name).matchAll(/^\s+runs-on:\s*(.+)$/gm)].map((match) => match[1].trim()),
+      [...workflow(name).matchAll(/^\s+runs-on:\s*(.+)$/gm)].map((match) => match[1]!.trim()),
     );
     expect(labels.length).toBeGreaterThan(0);
     for (const label of labels) expect(["ubuntu-latest", "macos-26", "xcode-27"]).toContain(label);
@@ -135,7 +135,7 @@ describe("workflows", () => {
 
   it("shards Vitest and browser smoke tests with distinct artifact names", () => {
     const checks = workflow("checks.yml");
-    expect(checks).toContain("node scripts/check-parallel.mjs --skip test");
+    expect(checks).toContain("node scripts/check-parallel.ts --skip test");
     expect(checks).toContain("--shard=${{ matrix.shard }}/3");
     expect(checks).toContain("--shard=${{ matrix.shard }}/2");
     expect(checks).toContain("name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}");
@@ -207,6 +207,8 @@ describe("which areas a change touches", () => {
     [[".github/workflows/ios.yml"], { app: true, ios: true, mac: false }],
     [[".github/workflows/mac.yml"], { app: true, ios: false, mac: true }],
     [[".github/workflows/checks.yml"], { app: true, ios: true, mac: true }],
+    [[".swiftlint.yml"], { app: false, ios: true, mac: true }],
+    [[".swiftlint.baseline.json"], { app: false, ios: true, mac: true }],
   ])("classifies %j", (files, areas) => {
     expect(classify(files)).toEqual(areas);
   });
@@ -410,7 +412,7 @@ describe("which areas a change touches", () => {
             ...allSuccessRuns,
             {
               id: 999,
-              name: AREA_CHECK_RUNS.app[2],
+              name: AREA_CHECK_RUNS.app[2]!,
               status: "completed",
               conclusion: "failure",
             },
@@ -736,7 +738,7 @@ describe("the iOS classes that block a pull request", () => {
       chmodSync(xcrunPath, 0o755);
       const cli = spawnSync(
         process.execPath,
-        [join(root, "ios/tools/ci-gate-tests.mjs"), "check", bundle],
+        [join(root, "ios/tools/ci-gate-tests.ts"), "check", bundle],
         {
           env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
           encoding: "utf8",
@@ -755,7 +757,7 @@ describe("the iOS classes that block a pull request", () => {
     expect(ios).toContain("ARCHS=arm64");
     expect(ios).toContain("-default-test-execution-time-allowance 60");
     expect(ios).toContain("-maximum-test-execution-time-allowance 60");
-    expect(ios).toContain("node ios/tools/ci-gate-tests.mjs check build/unit.xcresult");
+    expect(ios).toContain("node ios/tools/ci-gate-tests.ts check build/unit.xcresult");
     expect(ios).not.toContain("continue-on-error");
   });
 
@@ -778,7 +780,7 @@ describe("the iOS classes that block a pull request", () => {
         ui,
       );
     expect(match).toBeTruthy();
-    const script = match![1].replace(/^          /gm, "");
+    const script = match![1]!.replace(/^          /gm, "");
     const run = (only: string) => {
       const bin = mkdtempSync(join(tmpdir(), "wb-ui-wf-"));
       try {

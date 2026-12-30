@@ -2,9 +2,9 @@ export const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
 
 export interface ModelCacheOptions {
   /** How long a cacheable model catalog stays fresh. Default 5 minutes; <= 0 disables caching. */
-  ttlMs?: number;
+  ttlMs?: number | undefined;
   /** Clock used for TTL expiry. Defaults to `Date.now`. */
-  now?: () => number;
+  now?: (() => number) | undefined;
 }
 
 export interface ModelCacheLoadResult<T> {

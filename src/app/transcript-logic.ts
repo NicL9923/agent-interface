@@ -27,7 +27,8 @@ export function retryTarget(messages: Message[], state: ActivityState): Message 
         !isActivityMessage(message) &&
         !!message.text.trim(),
     );
-  return replied || messages[index].id.endsWith("-inflight") ? undefined : messages[index];
+  const target = messages[index];
+  return !target || replied || target.id.endsWith("-inflight") ? undefined : target;
 }
 
 /**
@@ -44,7 +45,8 @@ export function regenerateTarget(
   let replyIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.role === "tool" || message.interim || isActivityMessage(message)) continue;
+    if (!message || message.role === "tool" || message.interim || isActivityMessage(message))
+      continue;
     if (message.id.endsWith("-inflight")) return undefined;
     if (message.role === "assistant" && message.text.trim()) {
       replyIndex = i;
@@ -52,15 +54,17 @@ export function regenerateTarget(
     }
     if (isHumanMessage(message)) return undefined;
   }
-  if (replyIndex < 0) return undefined;
+  const reply = messages[replyIndex];
+  if (replyIndex < 0 || !reply) return undefined;
   for (let i = replyIndex - 1; i >= 0; i--) {
     const candidate = messages[i];
     if (
+      candidate &&
       isHumanMessage(candidate) &&
       !candidate.id.endsWith("-inflight") &&
       (!!candidate.text.trim() || !!(candidate.files && candidate.files.length > 0))
     ) {
-      return { replyId: messages[replyIndex].id, prompt: candidate };
+      return { replyId: reply.id, prompt: candidate };
     }
   }
   return undefined;
@@ -182,7 +186,8 @@ export function nextUnanswered(
 ) {
   for (let step = 1; step <= questions.length; step++) {
     const index = (from + step) % questions.length;
-    if (!answered(answers, questions[index])) return index;
+    const question = questions[index];
+    if (question && !answered(answers, question)) return index;
   }
   return undefined;
 }

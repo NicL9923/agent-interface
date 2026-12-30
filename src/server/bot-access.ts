@@ -46,7 +46,7 @@ export async function visibleBots(
   userId: string,
 ) {
   return (await runtime.listBots())
-    .map((bot) => ({ ...bot, ...store.presentations.presentation(bot.id) }) as Bot)
+    .map((bot): Bot => ({ ...bot, ...store.presentations.presentation(bot.id) }))
     .filter((bot) => visible(bot, userId));
 }
 
@@ -98,7 +98,9 @@ export function fileBotId(runtime: Pick<Runtime, "fileBotId">, fileId: string) {
   }
   try {
     const botId = (
-      JSON.parse(Buffer.from(fileId.split(".")[0], "base64url").toString()) as { botId?: unknown }
+      JSON.parse(Buffer.from(fileId.split(".")[0] ?? "", "base64url").toString()) as {
+        botId?: unknown;
+      }
     ).botId;
     return typeof botId === "string" ? botId : undefined;
   } catch {
@@ -116,7 +118,7 @@ export class Roster {
   /** The newest answer, whatever its shape, with its marks: it says which absences prove nothing. */
   private latest?: Bot[];
   private at = 0;
-  private refreshing?: Promise<void>;
+  private refreshing?: Promise<void> | undefined;
   // Every name an assistant has had is stored, so an old agent message still matches after a rename or restart.
   constructor(
     private runtime: Pick<Runtime, "listBots">,
@@ -124,12 +126,13 @@ export class Roster {
   ) {}
   note(bots: unknown) {
     if (!Array.isArray(bots)) return;
-    this.latest = bots as Bot[];
+    const entries = bots as Bot[];
+    this.latest = entries;
     // A non-empty roster where every assistant is disconnected proves nothing; an empty roster clears stale entries.
-    if (bots.length > 0 && bots.every((bot) => bot?.activity === "disconnected")) return;
-    this.bots = bots;
+    if (entries.length > 0 && entries.every((bot) => bot?.activity === "disconnected")) return;
+    this.bots = entries;
     this.at = Date.now();
-    this.store?.presentations.rememberNames(bots as Bot[]);
+    this.store?.presentations.rememberNames(entries);
   }
   /** After this app creates, renames or deletes an assistant, the next check reads the runtime again. */
   forget() {
@@ -224,16 +227,14 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
     const target = handoffTarget(call.arguments);
     return !target || named(target);
   };
-  const call = (call: ToolCall): ToolCall =>
-    mayNotRead(call.origin) || hides(call)
-      ? {
-          ...call,
-          arguments: JSON.stringify({ target: "another member's assistant" }),
-          result: undefined,
-          error: undefined,
-          origin: undefined,
-        }
-      : call;
+  const call = (call: ToolCall): ToolCall => {
+    if (!mayNotRead(call.origin) && !hides(call)) return call;
+    const { result: _r, error: _e, origin: _o, ...rest } = call;
+    return {
+      ...rest,
+      arguments: JSON.stringify({ target: "another member's assistant" }),
+    };
+  };
   const message = <T extends Message>(message: T): T => {
     const envelope = agentEnvelope(message);
     const originHidden =
@@ -513,7 +514,7 @@ export function installBotAccess(
     typeof botId === "string" && !visibleTo(store, botId, req.user?.id);
   const refuse = (reply: FastifyReply) => reply.code(404).send(notFound);
   app.addHook("onRequest", async (req, reply) => {
-    const url = routePattern(req);
+    const url = routePattern(req) ?? "";
     const param = scoped.exec(url)?.[1];
     const scope = assistantRoutes[key(req.method, url)];
     if (!param && !scope) return;
@@ -526,7 +527,8 @@ export function installBotAccess(
         : scope === "file"
           ? fileBotId(runtime, (req.params as { id: string }).id)
           : undefined;
-    req.assistantId = botId;
+    if (botId !== undefined) req.assistantId = botId;
+    else delete req.assistantId;
     if (queryIds.length > 1 || queryIds.some((id) => hidden(req, id)) || hidden(req, botId))
       return refuse(reply);
     if (req.method === "DELETE" && url === "/api/bots/:id" && botId && req.user) {
@@ -535,8 +537,9 @@ export function installBotAccess(
         if (!options?.canRetryPendingDeletion?.(req)) return refuse(reply);
         req.pendingDeletionGeneration = generation;
       } else if (runtime.botLifetime) {
-        req.deletionTarget = runtime.botLifetime(botId);
-        if (req.deletionTarget === undefined) return refuse(reply);
+        const target = runtime.botLifetime(botId);
+        if (target === undefined) return refuse(reply);
+        req.deletionTarget = target;
       }
     }
     if (param && req.pendingDeletionGeneration === undefined && !(await roster.exists(botId!)))
@@ -544,7 +547,8 @@ export function installBotAccess(
   });
   // Body and routine checks need the parsed body or the scheduler, so they run just before the handler.
   app.addHook("preHandler", async (req, reply) => {
-    const scope = assistantRoutes[key(req.method, routePattern(req))];
+    const pattern = routePattern(req);
+    const scope = pattern ? assistantRoutes[key(req.method, pattern)] : undefined;
     if (scope?.startsWith("routine")) {
       const routineId = (req.params as { id?: string }).id;
       // Refused only when every routine with this ID is hidden; the handler acts on the one this person sees.
@@ -564,7 +568,7 @@ export function installBotAccess(
     }
     if (scope === "body" || scope === "routine and body") {
       const bodyIds = namedIds(req.body);
-      req.assistantId ??= bodyIds[0];
+      if (req.assistantId === undefined && bodyIds[0] !== undefined) req.assistantId = bodyIds[0];
       if (bodyIds.length > 1 || bodyIds.some((id) => hidden(req, id))) return refuse(reply);
     }
   });

@@ -108,9 +108,9 @@ export function Icon({
   className,
 }: {
   name: IconName;
-  size?: number;
-  filled?: boolean;
-  className?: string;
+  size?: number | undefined;
+  filled?: boolean | undefined;
+  className?: string | undefined;
 }) {
   const fill = filled || filledIcons.includes(name);
   return (

@@ -131,7 +131,7 @@ let baseConversationProps: Props;
 beforeEach(() => {
   baseConversationProps = conversationProps({
     boot,
-    selected: bot,
+    ...(bot !== undefined ? { selected: bot } : {}),
     botId: "bot",
     state: "working",
     showActivity: true,
@@ -228,7 +228,7 @@ describe("transcript re-rendering", () => {
 
   it("re-renders the latest turn when its run ends", async () => {
     const before = await mounted();
-    await view(page(base, { activity: { state: "done" } as SavedConversation["activity"] }), {
+    await view(page(base, { activity: { state: "done" } }), {
       state: "done",
       showActivity: false,
     });
@@ -249,7 +249,7 @@ describe("composer prompt recall during a stream", () => {
     const { useOwnPrompts } = await import("../src/app/Composer");
     const seen: string[][] = [];
     const Probe = ({ messages }: { messages: Message[] }) => {
-      seen.push(useOwnPrompts(messages, "nic") as string[]);
+      seen.push(useOwnPrompts(messages, "nic"));
       return null;
     };
     await mount.render(createElement(Probe, { messages: base }));

@@ -116,22 +116,21 @@ export function highlight(code: string, language: string): string | null {
     const pieces = highlightPieces(code);
     const parts: string[] = [];
     for (let at = 0; at < pieces.length;) {
-      let { text, plain } = pieces[at++];
-      if (plain || spent()) {
+      const piece = pieces[at++];
+      if (!piece) continue;
+      let { text } = piece;
+      if (piece.plain || spent()) {
         parts.push(escapeHtml(text));
         continue;
       }
       let result = run(text);
       // highlight.js reports the mode a piece ended in; only the language itself has no parent.
       // Inside any other, the next piece would start in the wrong state, so the two go together.
-      while (
-        (result._top as { parent?: unknown } | undefined)?.parent &&
-        at < pieces.length &&
-        !pieces[at].plain &&
-        text.length + pieces[at].text.length < HIGHLIGHT_LIMITS.JOINED &&
-        !spent()
-      ) {
-        text += "\n" + pieces[at++].text;
+      while ((result._top as { parent?: unknown } | undefined)?.parent && !spent()) {
+        const next = pieces[at];
+        if (!next || next.plain || text.length + next.text.length >= HIGHLIGHT_LIMITS.JOINED) break;
+        at++;
+        text += "\n" + next.text;
         result = run(text);
       }
       parts.push(result.value);

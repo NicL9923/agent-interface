@@ -111,7 +111,7 @@ export function parseSha256Sums(text: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
     const match = /^\s*([a-fA-F0-9]{64})\s+\*?(.+?)\s*$/.exec(line);
-    if (match) map.set(match[2]!, match[1]!.toLowerCase());
+    if (match?.[1] && match[2]) map.set(match[2], match[1].toLowerCase());
   }
   return map;
 }
@@ -232,11 +232,11 @@ const updaterEnvironment = () =>
 /** Allows Claude Code's install script in a `--prefix` install, which takes it from package.json. */
 async function allowClaudeScript(prefixDir: string): Promise<void> {
   const path = join(prefixDir, "package.json");
-  const manifest = await readFile(path, "utf8").then(
+  const manifest: { allowScripts?: Record<string, boolean> } = await readFile(path, "utf8").then(
     (text) => JSON.parse(text) as { allowScripts?: Record<string, boolean> },
     (error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
-      return {} as { allowScripts?: Record<string, boolean> };
+      return {};
     },
   );
   manifest.allowScripts = { ...manifest.allowScripts, [CLAUDE_PACKAGE]: true };
@@ -419,7 +419,10 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
       }
       const skip = preflightVersionedUpdate("Codex", installedVersion, latest);
       if (skip) return skip;
-      const latestVersion = latest.latestVersion!;
+      const latestVersion = latest.latestVersion;
+      if (!latestVersion) {
+        throw new Error("Could not determine the latest standalone Codex release.");
+      }
       const releaseBase = `${CODEX_RELEASES_BASE}/rust-v${latestVersion}`;
       const sumsText = await fetchWithin(
         ctx.fetchImpl,
@@ -455,6 +458,7 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
         binPath: join(targetDir, "bin", "codex"),
         linkPath: strategy.commandPath!,
       });
+      return undefined;
     },
   },
   antigravity: {
@@ -810,7 +814,11 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
   async function lookupLatest(harness: NativeHarnessKind, force = false): Promise<LatestResult> {
     const cached = latestCache.get(harness);
     if (!force && cached && now() < cached.expiresAt) {
-      return { latestVersion: cached.latestVersion, manifest: cached.manifest, fresh: false };
+      return {
+        latestVersion: cached.latestVersion,
+        ...(cached.manifest !== undefined ? { manifest: cached.manifest } : {}),
+        fresh: false,
+      };
     }
     const currentGen = latestGenerations.get(harness) ?? 0;
     if (!force) {
@@ -830,7 +838,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
         const latest = latestCache.get(harness);
         return {
           latestVersion: latest?.latestVersion ?? null,
-          manifest: latest?.manifest,
+          ...(latest?.manifest !== undefined ? { manifest: latest.manifest } : {}),
           fresh: false,
         };
       }
@@ -838,7 +846,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
         latestCache.set(harness, {
           expiresAt: now() + CHECK_CACHE_TTL_MS,
           latestVersion: result.latestVersion,
-          manifest: result.manifest,
+          ...(result.manifest !== undefined ? { manifest: result.manifest } : {}),
         });
         return { ...result, fresh: true };
       }
@@ -847,11 +855,11 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
         latestCache.set(harness, {
           expiresAt: now() + CHECK_FAILURE_RETRY_MS,
           latestVersion: fallback.latestVersion,
-          manifest: fallback.manifest,
+          ...(fallback.manifest !== undefined ? { manifest: fallback.manifest } : {}),
         });
         return {
           latestVersion: fallback.latestVersion,
-          manifest: fallback.manifest,
+          ...(fallback.manifest !== undefined ? { manifest: fallback.manifest } : {}),
           fresh: false,
         };
       }
@@ -899,7 +907,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     const nextVersion = await installedVersionOf(recipeCtx, strategy.commandPath);
     return {
       ok: true,
-      version: nextVersion,
+      ...(nextVersion !== undefined ? { version: nextVersion } : {}),
       message: nextVersion
         ? `Updated ${recipe.label} to ${nextVersion}.`
         : `Updated ${recipe.label}.`,

@@ -62,23 +62,22 @@ export function createSafePushAgent(
   options: Omit<https.AgentOptions, "keepAlive" | "lookup"> = {},
 ): https.Agent {
   const safeLookup: NonNullable<https.AgentOptions["lookup"]> = (hostname, opts, callback) => {
-    const cb = callback as unknown as (
-      err: NodeJS.ErrnoException | null,
-      address: string | { address: string; family: number }[],
-      family?: number,
-    ) => void;
     const all = typeof opts === "object" && opts !== null && opts.all === true;
     void resolveVettedAddresses(hostname, {
       allowPrivate: false,
       label: "push subscription endpoint",
-      lookupFn,
+      ...(lookupFn !== undefined ? { lookupFn } : {}),
     }).then(
       (entries) => {
-        if (all) cb(null, [...entries]);
-        else cb(null, entries[0]!.address, entries[0]!.family);
+        if (all) callback(null, [...entries]);
+        else {
+          const first = entries[0];
+          if (first) callback(null, first.address, first.family);
+          else callback(new Error("No vetted addresses resolved."), "");
+        }
       },
       (error: unknown) => {
-        cb(error as NodeJS.ErrnoException, "");
+        callback(error as NodeJS.ErrnoException, "");
       },
     );
   };
@@ -170,8 +169,8 @@ export const WORKER_WAKE_MS = 50;
 type Job = "runtime" | "outbox" | "live" | "widgets";
 export class BackgroundWorker {
   private readonly scope: ManagedScope = makeManagedScope();
-  private loopFiber?: Fiber.Fiber<void, never>;
-  private wakeFiber?: Fiber.Fiber<void, never>;
+  private loopFiber?: Fiber.Fiber<void, never> | undefined;
+  private wakeFiber?: Fiber.Fiber<void, never> | undefined;
   private lastWakeAt = 0;
   private jobs = makeJobs<Job>((error) => this.loop.failure(error));
   private outbox?: Promise<void>;
@@ -445,7 +444,7 @@ export class BackgroundWorker {
       const urgent: DeliveryGroup[] = [];
       const ordinary: DeliveryGroup[] = [];
       for (const group of groups) {
-        const kind = JSON.parse(group.payload).kind;
+        const { kind } = JSON.parse(group.payload) as { kind?: unknown };
         (kind === "reminder" || kind === "security" ? urgent : ordinary).push(group);
       }
       let remainingUrgent = 8,
@@ -458,7 +457,7 @@ export class BackgroundWorker {
           // A reminder can become due during a send without any change to the outbox.
           checkReminders();
           const latest = notifications.newestNotification();
-          if (latest > after) {
+          if (latest > after && groups[0]) {
             const added = notifications.urgentSince(groups[0].user_id, after, remainingUrgent);
             for (const row of added) urgent.push({ ...row, items: [row] });
             remainingUrgent -= added.length;
@@ -468,7 +467,8 @@ export class BackgroundWorker {
         // Keep FIFO order within each class. An ongoing alarm burst must still let chat updates through.
         const direct = priority < urgent.length && (burst < 4 || next === ordinary.length);
         burst = direct ? burst + 1 : 0;
-        await this.deliverGroup(direct ? urgent[priority++] : ordinary[next++], roster, timedOut);
+        const chosen = direct ? urgent[priority++] : ordinary[next++];
+        if (chosen) await this.deliverGroup(chosen, roster, timedOut);
       }
     });
   }
@@ -499,8 +499,9 @@ export class BackgroundWorker {
       // News the person is reading in the chat, or already read there on any device, needs no alert.
       if (!direct)
         item.items = item.items.filter((row) => {
+          const { botId } = JSON.parse(row.payload) as { botId?: string };
           const due =
-            visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
+            visibleTo(this.store, botId, item.user_id) &&
             !this.store.notifications.seenInChat(row.id);
           if (!due) this.store.notifications.finishDelivery(row.id, "suppressed");
           return due;
@@ -508,8 +509,17 @@ export class BackgroundWorker {
       if (!item.items.length) return;
       // Rebuild the frozen membership's display after revocation, preserving its
       // tag and each endpoint's delivery receipts without exposing removed titles.
-      const original = JSON.parse(item.payload);
-      const itemPayloads = item.items.map((row) => JSON.parse(row.payload));
+      type StoredPayload = {
+        title: string;
+        body: string;
+        kind?: string;
+        botId?: string;
+        url?: string;
+        tag?: string;
+        [key: string]: unknown;
+      };
+      const original = JSON.parse(item.payload) as StoredPayload;
+      const itemPayloads = item.items.map((row) => JSON.parse(row.payload) as StoredPayload);
       const display =
         original.url === "/?view=today" ? { ...original, ...digestCopy(itemPayloads) } : original;
       // The person's app badge as of this delivery, including what it is about to tell them.
@@ -517,7 +527,7 @@ export class BackgroundWorker {
       // Every payload carries the hashed account marker so the iOS app and notification service extension
       // match it to the signed-in account and refuse actions for another account; the web service worker
       // ignores `account` (browser subscriptions rebind on sign-in, guarded by `target.held()`).
-      const accountBody = {
+      const accountBody: Record<string, unknown> = {
         ...display,
         ...(badge === undefined ? {} : { badge }),
         account: accountMarker(item.user_id),
@@ -538,29 +548,35 @@ export class BackgroundWorker {
       // delivery before its frozen payload reaches another endpoint. The next pass drops it.
       // Reading the chat on one device meanwhile likewise stops the alert reaching the others.
       const stillVisible = () =>
-        item.items.every(
-          (row) =>
-            direct ||
-            (visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
-              !this.store.notifications.seenInChat(row.id)),
-        );
+        item.items.every((row) => {
+          if (direct) return true;
+          const { botId } = JSON.parse(row.payload) as { botId?: string };
+          return (
+            visibleTo(this.store, botId, item.user_id) &&
+            !this.store.notifications.seenInChat(row.id)
+          );
+        });
       let revoked = false;
       const sendBadge = badge === undefined ? undefined : this.sendBadge;
       const webDevices = this.store.notifications.subscriptionDevices(item.user_id);
       const targets: DeliveryTarget[] = [
-        ...subscriptions.map((subscription): DeliveryTarget => ({
-          endpoint: subscription.endpoint,
-          deviceId: webDevices.get(subscription.endpoint),
-          held: () => this.store.notifications.hasSubscription(item.user_id, subscription.endpoint),
-          deliver: async () => {
-            await this.send!(subscription, accountPayload);
-          },
-          channel: this.webPush,
-          dead: webPushDead,
-          drop: () => this.store.notifications.unsubscribe(item.user_id, subscription.endpoint),
-          describe: (error) =>
-            `Web Push ${(error as { statusCode?: number }).statusCode ?? "error"}: ${error instanceof Error ? error.message : String(error)}`,
-        })),
+        ...subscriptions.map((subscription): DeliveryTarget => {
+          const deviceId = webDevices.get(subscription.endpoint);
+          return {
+            endpoint: subscription.endpoint,
+            ...(deviceId !== undefined ? { deviceId } : {}),
+            held: () =>
+              this.store.notifications.hasSubscription(item.user_id, subscription.endpoint),
+            deliver: async () => {
+              await this.send!(subscription, accountPayload);
+            },
+            channel: this.webPush,
+            dead: webPushDead,
+            drop: () => this.store.notifications.unsubscribe(item.user_id, subscription.endpoint),
+            describe: (error) =>
+              `Web Push ${(error as { statusCode?: number }).statusCode ?? "error"}: ${error instanceof Error ? error.message : String(error)}`,
+          };
+        }),
         ...devices.map((device): DeliveryTarget => ({
           endpoint: `apns:${device.environment}:${device.token}`,
           deviceId: device.deviceId,
@@ -581,11 +597,13 @@ export class BackgroundWorker {
             const apns = error instanceof ApnsError ? error : undefined;
             return `APNs ${apns?.apnsStatus ?? "error"}: ${apns?.reason ?? (error instanceof Error ? error.message : String(error))}`;
           },
-          quiet:
-            sendBadge &&
-            (async () => {
-              await sendBadge(device, badge!);
-            }),
+          ...(sendBadge
+            ? {
+                quiet: async () => {
+                  await sendBadge(device, badge!);
+                },
+              }
+            : {}),
         })),
       ];
       const marked = (endpoint: string) =>
@@ -607,14 +625,16 @@ export class BackgroundWorker {
             this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
           return "dead";
         }
-        const previous = notifications.endpointRetry(item.items[0].id, target.endpoint);
+        const firstItem = item.items[0];
+        if (!firstItem) return "done";
+        const previous = notifications.endpointRetry(firstItem.id, target.endpoint);
         const attempts = previous?.attempts ?? 0;
         mostAttempts = Math.max(mostAttempts, attempts);
         if (attempts >= maxDeliveryAttempts) {
           failed ??= "Endpoint retry limit reached";
           return "failed";
         }
-        if (previous && item.items[0].next_attempt !== 0 && previous.at > Date.now()) {
+        if (previous && firstItem.next_attempt !== 0 && previous.at > Date.now()) {
           failed ??= "Waiting for endpoint retry";
           nextRetry = Math.min(nextRetry, previous.at);
           return "failed";
@@ -760,7 +780,17 @@ export class BackgroundWorker {
       );
       // A phone that changed hands can have rows for both people.
       const key = `${row.user_id} ${endpoint}`;
-      const entry = byDevice.get(key) ?? { device, userId: row.user_id, tags: [], rows: [] };
+      const entry: {
+        device?: NativeDevice;
+        userId: string;
+        tags: string[];
+        rows: { id: string; endpoint: string }[];
+      } = byDevice.get(key) ?? {
+        ...(device !== undefined ? { device } : {}),
+        userId: row.user_id,
+        tags: [],
+        rows: [],
+      };
       byDevice.set(key, entry);
       entry.rows.push({ id: row.outbox_id, endpoint: row.endpoint });
       // The device that read the chat already cleared its own notifications.

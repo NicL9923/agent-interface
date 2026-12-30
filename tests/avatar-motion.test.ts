@@ -158,7 +158,7 @@ describe("avatar motion", () => {
       );
       // Yaw may wrap by a whole turn when the spin finishes.
       const jumps = poses.slice(1).map((pose, i) => {
-        const d = Math.abs(pose.yaw - poses[i].yaw);
+        const d = Math.abs(pose.yaw - poses[i]!.yaw);
         return Math.min(d, Math.abs(d - Math.PI * 2));
       });
       expect(Math.max(...jumps)).toBeLessThan(0.1);

@@ -52,8 +52,8 @@ async function setup(
 ) {
   const result = await createApp(config, runtime, {
     background: false,
-    verifyGoogle,
-    sendApns: config.apns ? async () => {} : undefined,
+    ...(verifyGoogle !== undefined ? { verifyGoogle } : {}),
+    ...(config.apns ? { sendApns: async () => {} } : {}),
   });
   apps.push(result);
   return result;
@@ -69,13 +69,13 @@ async function flow(app: Awaited<ReturnType<typeof createApp>>["app"], purpose?:
   });
   const response = await app.inject(`/native/sign-in?${query}`);
   expect(response.statusCode).toBe(200);
-  const nonce = JSON.parse(/const settings = (\{.*?\});/.exec(response.body)![1]).nonce as string;
+  const nonce = JSON.parse(/const settings = (\{.*?\});/.exec(response.body)![1]!).nonce as string;
   return {
     state,
     codeVerifier,
     nonce,
-    cookie: `native_flow=${response.cookies[0].value}`,
-    cookieValue: response.cookies[0].value,
+    cookie: `native_flow=${response.cookies[0]!.value}`,
+    cookieValue: response.cookies[0]!.value,
     response,
   };
 }
@@ -205,7 +205,7 @@ it("keeps pending native sign-ins in the sealed cookie until a member completes,
   });
 
   // Changed cookies are refused.
-  const [encodedPayload, encodedMac] = started.cookieValue.split(".");
+  const [encodedPayload = "", encodedMac = ""] = started.cookieValue.split(".");
   expect(encodedPayload && encodedMac).toBeTruthy();
   const flip = (text: string) => (text[0] === "A" ? "B" : "A") + text.slice(1);
   for (const altered of [
@@ -770,7 +770,7 @@ it("registers a push-to-start token only for the signed-in account and lets the 
     url: `/api/native/live-activity?deviceId=${deviceId}&local=1`,
     headers: headers(one.token),
   });
-  expect(store.devices.liveActivityStarts("sandbox")[0].localAt).toBeGreaterThan(0);
+  expect(store.devices.liveActivityStarts("sandbox")[0]!.localAt).toBeGreaterThan(0);
   // The same device signed in as someone else, after an offline sign-out, takes the token over.
   const other = randomUUID();
   expect(
@@ -852,7 +852,7 @@ it("authorizes native reads and downloads, rejects malformed bearer fallback, an
     headers: { origin },
     payload: { member: "one" },
   });
-  const cookie = `session=${web.cookies[0].value}`;
+  const cookie = `session=${web.cookies[0]!.value}`;
   expect(
     (await app.inject({ url: "/api/bots", headers: { cookie, authorization: "Bearer malformed" } }))
       .statusCode,
@@ -966,65 +966,65 @@ it("signs cached ES256 APNs provider requests and bounds multibyte payloads", as
     });
     await sender(device, payload);
     await sender(device, payload);
-    expect(seen[0].origin).toBe("https://api.sandbox.push.apple.com");
-    expect(seen[0].headers["apns-topic"]).toBe("test.agentinterface");
-    expect(seen[0].headers["apns-push-type"]).toBe("alert");
-    expect(seen[0].headers.authorization).toBe(seen[1].headers.authorization);
-    const jwt = seen[0].headers.authorization.slice(7).split(".");
-    expect(JSON.parse(Buffer.from(jwt[0], "base64url").toString()).alg).toBe("ES256");
+    expect(seen[0]!.origin).toBe("https://api.sandbox.push.apple.com");
+    expect(seen[0]!.headers["apns-topic"]).toBe("test.agentinterface");
+    expect(seen[0]!.headers["apns-push-type"]).toBe("alert");
+    expect(seen[0]!.headers.authorization).toBe(seen[1]!.headers.authorization);
+    const jwt = seen[0]!.headers.authorization!.slice(7).split(".");
+    expect(JSON.parse(Buffer.from(jwt[0]!, "base64url").toString()).alg).toBe("ES256");
     expect(
       verify(
         "sha256",
         Buffer.from(jwt.slice(0, 2).join(".")),
         { key: publicKey, dsaEncoding: "ieee-p1363" },
-        Buffer.from(jwt[2], "base64url"),
+        Buffer.from(jwt[2]!, "base64url"),
       ),
     ).toBe(true);
-    expect(JSON.parse(seen[0].body)).toMatchObject({
+    expect(JSON.parse(seen[0]!.body)).toMatchObject({
       aps: { alert: { title: "Done" } },
       url: "/?bot=bot",
     });
     await sender.refresh(device);
-    expect(seen[2].headers).toMatchObject({
+    expect(seen[2]!.headers).toMatchObject({
       "apns-topic": "test.agentinterface",
       "apns-push-type": "background",
       "apns-priority": "5",
     });
     // Only a nudge: the app reads names and states itself, with its own sign-in.
-    expect(JSON.parse(seen[2].body)).toEqual({
+    expect(JSON.parse(seen[2]!.body)).toEqual({
       aps: { "content-available": 1 },
       refresh: ["widgets"],
     });
     seen.splice(2);
     await sender.clear(device, ["event"]);
-    expect(seen[2].headers).toMatchObject({
+    expect(seen[2]!.headers).toMatchObject({
       "apns-topic": "test.agentinterface",
       "apns-push-type": "background",
       "apns-priority": "5",
     });
-    expect(JSON.parse(seen[2].body)).toEqual({
+    expect(JSON.parse(seen[2]!.body)).toEqual({
       aps: { "content-available": 1 },
       clear: { tags: ["event"] },
     });
     // A known badge rides beside the background clear, and as a silent alert push for a closed app.
     await sender.clear(device, ["event"], 3);
-    expect(JSON.parse(seen[3].body)).toEqual({
+    expect(JSON.parse(seen[3]!.body)).toEqual({
       aps: { "content-available": 1 },
       clear: { tags: ["event"] },
       badge: 3,
     });
-    expect(seen[4].headers).toMatchObject({ "apns-push-type": "alert", "apns-priority": "5" });
-    expect(JSON.parse(seen[4].body)).toEqual({ aps: { badge: 3 } });
+    expect(seen[4]!.headers).toMatchObject({ "apns-push-type": "alert", "apns-priority": "5" });
+    expect(JSON.parse(seen[4]!.body)).toEqual({ aps: { badge: 3 } });
     await sender(
       device,
       JSON.stringify({ title: "Done", body: "Hello", url: "/?bot=bot", tag: "event", badge: 0 }),
     );
-    expect(JSON.parse(seen[5].body).aps).toMatchObject({ alert: { title: "Done" }, badge: 0 });
+    expect(JSON.parse(seen[5]!.body).aps).toMatchObject({ alert: { title: "Done" }, badge: 0 });
     await sender(
       device,
       JSON.stringify({ title: "Done", body: "Hello", url: "/?bot=bot", tag: "event", badge: -1 }),
     );
-    expect(JSON.parse(seen[6].body).aps).not.toHaveProperty("badge");
+    expect(JSON.parse(seen[6]!.body).aps).not.toHaveProperty("badge");
     seen.splice(2);
     const many = apnsClearPayload(
       Array.from({ length: 100 }, (_, index) => `${index}`.padEnd(150, "x")),

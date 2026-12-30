@@ -7,10 +7,10 @@ export function ProviderIcon({
   size = 14,
   className,
 }: {
-  provider?: string;
-  harness?: string;
-  size?: number;
-  className?: string;
+  provider?: string | undefined;
+  harness?: string | undefined;
+  size?: number | undefined;
+  className?: string | undefined;
 }) {
   const key = resolveProviderIconKey(provider, harness);
   return (

@@ -75,7 +75,7 @@ const emptyGets: [RegExp, unknown][] = [
 type RouteLookup = { found: true; value: unknown } | { found: false };
 
 function lookupRoute(map: Map<string, unknown>, method: string, path: string): RouteLookup {
-  const key = path.split("?")[0];
+  const key = path.split("?")[0] ?? path;
   for (const candidate of [`${method} ${path}`, `${method} ${key}`, path, key]) {
     if (map.has(candidate)) return { found: true, value: map.get(candidate) };
   }
@@ -120,7 +120,7 @@ export function createBotSettingsHarness() {
         : hit.value;
     }
     if (method === "GET") {
-      const key = path.split("?")[0];
+      const key = path.split("?")[0] ?? path;
       const baseline = emptyGets.find(([pattern]) => pattern.test(key));
       if (baseline) return baseline[1];
     }
@@ -178,14 +178,11 @@ export function createBotSettingsHarness() {
     writes = new Map<string, unknown>();
     vi.mocked(api)
       .mockReset()
-      .mockImplementation(
-        async (path: string, options?: RequestInit) => answerApi(path, options) as never,
-      );
+      .mockImplementation(async (path: string, options?: RequestInit) => answerApi(path, options));
     vi.mocked(write)
       .mockReset()
-      .mockImplementation(
-        async (path: string, body?: unknown, method?: string) =>
-          answerWrite(path, body, method) as never,
+      .mockImplementation(async (path: string, body?: unknown, method?: string) =>
+        answerWrite(path, body, method),
       );
     // Like a browser, closing queues a close event that arrives after the current work.
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", {

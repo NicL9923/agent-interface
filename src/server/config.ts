@@ -112,7 +112,7 @@ export interface EnvKeySpec {
 /**
  * Canonical registry of application environment variables consumed by `loadConfig()` and server
  * runtime modules. Shared by `scripts/setup.ts` (`pnpm run setup` / `doctor`) and
- * `scripts/check-doc-budget.mjs` so setup shadowing detection and hosting docs cannot drift.
+ * `scripts/check-doc-budget.ts` so setup shadowing detection and hosting docs cannot drift.
  */
 export const CONFIG_ENV_SPECS = [
   // Core server & storage
@@ -235,10 +235,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     vapidPublicKey: env.VAPID_PUBLIC_KEY ?? "",
     vapidPrivateKey: env.VAPID_PRIVATE_KEY ?? "",
     vapidSubject: env.VAPID_SUBJECT ?? "",
-    logLevel: (env.LOG_LEVEL || undefined) as LogLevel | undefined,
-    backupDirectory: env.APP_BACKUP_DIR || undefined,
-    offhostDestination: env.OFFHOST_BACKUP_DESTINATION || undefined,
-    macLinkKey: env.MAC_LINK_KEY || undefined,
+    ...(env.LOG_LEVEL ? { logLevel: env.LOG_LEVEL as LogLevel } : {}),
+    ...(env.APP_BACKUP_DIR ? { backupDirectory: env.APP_BACKUP_DIR } : {}),
+    ...(env.OFFHOST_BACKUP_DESTINATION
+      ? { offhostDestination: env.OFFHOST_BACKUP_DESTINATION }
+      : {}),
+    ...(env.MAC_LINK_KEY ? { macLinkKey: env.MAC_LINK_KEY } : {}),
   };
   if (config.logLevel && !logLevels.includes(config.logLevel))
     throw new Error(`LOG_LEVEL must be one of ${logLevels.join(", ")}`);

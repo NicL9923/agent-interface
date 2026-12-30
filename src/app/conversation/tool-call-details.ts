@@ -41,7 +41,7 @@ export function readToolCall(botId: string, messageId: string, callId: string): 
   const saved = savedRowId(messageId);
   const read = request("GET /bots/:id/tool-calls/:callId", {
     params: { id: botId, callId },
-    query: { messageId: saved },
+    query: saved !== undefined ? { messageId: saved } : {},
   }).then((call) => {
     if (saved !== undefined && made === responseScope()) whole.set(id, call);
     return call;
@@ -76,13 +76,17 @@ export function useToolCallDetails(
   messageId: string | undefined,
 ): ToolCallDetails {
   const wanted = !!(call.compacted && botId && messageId);
-  const known = wanted ? knownToolCall(botId!, messageId!, call.id) : undefined;
+  const known =
+    call.compacted && botId && messageId ? knownToolCall(botId, messageId, call.id) : undefined;
   const path =
-    wanted && open && !known
+    call.compacted && botId && messageId && open && !known
       ? routeUrl(
           "GET /bots/:id/tool-calls/:callId",
-          { id: botId!, callId: call.id },
-          { messageId: savedRowId(messageId!) },
+          { id: botId, callId: call.id },
+          (() => {
+            const saved = savedRowId(messageId);
+            return saved !== undefined ? { messageId: saved } : {};
+          })(),
         )
       : null;
   const offline = () => typeof navigator !== "undefined" && navigator.onLine === false;

@@ -10,13 +10,12 @@ import {
   type ChildProcess,
   type ChildProcessByStdio,
   type ChildProcessWithoutNullStreams,
-  type ExecFileException,
+  type ExecException,
   type ExecFileOptions,
   type SpawnOptions,
   type SpawnOptionsWithoutStdio,
   type SpawnOptionsWithStdioTuple,
   type SpawnSyncOptions,
-  type SpawnSyncReturns,
   type StdioNull,
   type StdioPipe,
 } from "node:child_process";
@@ -68,7 +67,7 @@ export function spawnSync(
   command: string,
   args: readonly string[],
   { env, ...options }: WithEnv<SpawnSyncOptions>,
-): SpawnSyncReturns<string | NonSharedBuffer> {
+) {
   return nodeSpawnSync(command, args, { ...options, env: env.variables });
 }
 
@@ -76,7 +75,7 @@ export function execFile(
   command: string,
   args: readonly string[],
   { env, ...options }: WithEnv<ExecFileOptions>,
-  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+  callback: (error: ExecException | null, stdout: string, stderr: string) => void,
 ): ChildProcess {
   return nodeExecFile(
     command,

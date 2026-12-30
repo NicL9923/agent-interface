@@ -40,7 +40,7 @@ export function useRoutineRuns({
   const [running, setRunning] = useState(false);
   const { oldest, query, path } = useMemo(() => {
     const oldest = complete ? undefined : saved?.find((message) => message.createdAt)?.createdAt;
-    const query = complete ? undefined : { since: oldest };
+    const query = complete || oldest === undefined ? undefined : { since: oldest };
     // Wait for a dated saved row before making a partial read. The URL also identifies the
     // window to useResource, so paging back cancels a pending read for the previous window.
     const path =
@@ -51,7 +51,11 @@ export function useRoutineRuns({
   }, [botId, complete, enabled, saved]);
   const page = useResource(path, {
     load: (_, signal) =>
-      request("GET /bots/:botId/routine-runs", { params: { botId }, query, signal }),
+      request("GET /bots/:botId/routine-runs", {
+        params: { botId },
+        ...(query !== undefined ? { query } : {}),
+        signal,
+      }),
     onData: (value) => setRunning(value.runs.some((run) => run.status === "running")),
     wake: true,
     deps: [lastSaved],
@@ -63,7 +67,7 @@ export function useRoutineRuns({
     if (!saved || !page.data) return [];
     const skip = new Set(hidden.split("\n"));
     const shown = runsInWindow(page.data.runs, {
-      oldest,
+      ...(oldest !== undefined ? { oldest } : {}),
       complete,
       hidden: (routineId) => skip.has(routineId),
     });

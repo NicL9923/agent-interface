@@ -10,7 +10,7 @@ export type PendingMessage = {
   draftRev?: string;
   replyToId?: string;
 };
-export type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent };
+export type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent | undefined };
 export type GroupComposerHandle = {
   focus: () => void;
   quote: (text: string) => void;
@@ -18,14 +18,6 @@ export type GroupComposerHandle = {
   syncTarget: (target: { threadId?: string; replyToId?: string }) => void;
   currentDraft: () => { text: string; rev: string };
 };
-
-export function saved<T>(key: string): T | null {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "null");
-  } catch {
-    return null;
-  }
-}
 
 export function memberById(members: GroupMember[], id: unknown) {
   return members.find((member) => member.member_id === id);
@@ -50,8 +42,9 @@ export function eventSnippet(event: GroupEvent) {
       : "";
   if (text) return text;
   const files = groupEventFiles(event.payload);
-  if (files.length === 1) return files[0].name;
-  if (files.length > 1) return `${files[0].name} (+${files.length - 1} more)`;
+  const firstFile = files[0];
+  if (files.length === 1 && firstFile) return firstFile.name;
+  if (files.length > 1 && firstFile) return `${firstFile.name} (+${files.length - 1} more)`;
   return "Message";
 }
 

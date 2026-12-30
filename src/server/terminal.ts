@@ -36,7 +36,7 @@ export class SystemTerminal {
   readonly target: string;
   private readonly dependencies: boolean;
   private cachedAvailability?: { value: boolean; expiresAt: number };
-  private availabilityCheck?: Promise<boolean>;
+  private availabilityCheck?: Promise<boolean> | undefined;
 
   private async probeAvailable(): Promise<boolean> {
     if (!this.dependencies || !this.config) return false;
@@ -227,13 +227,16 @@ export class OutputHistory {
   append(text: string) {
     if (!text) return;
     const last = this.chunks.length - 1;
-    if (last >= 0 && this.chunks[last].length < HISTORY_CHUNK) this.chunks[last] += text;
+    const lastChunk = last >= 0 ? this.chunks[last] : undefined;
+    if (lastChunk !== undefined && lastChunk.length < HISTORY_CHUNK)
+      this.chunks[last] = lastChunk + text;
     else this.chunks.push(text);
     this.held += text.length;
     this.end += text.length;
     while (this.held > this.limit) {
       const excess = this.held - this.limit,
         first = this.chunks[0];
+      if (first === undefined) break;
       if (first.length <= excess) {
         this.chunks.shift();
         this.held -= first.length;
@@ -336,13 +339,13 @@ export const EXIT_DRAIN_MS = 250;
 class TerminalAttachment {
   readonly id = randomBytes(16).toString("hex");
   readonly history = new OutputHistory();
-  private sink?: TerminalSink;
+  private sink?: TerminalSink | undefined;
   private pending = "";
   private exited = false;
   private gone = false;
-  private exitTimer?: ReturnType<typeof setTimeout>;
-  waitingSince?: number;
-  waitTimer?: ReturnType<typeof setTimeout>;
+  private exitTimer?: ReturnType<typeof setTimeout> | undefined;
+  waitingSince?: number | undefined;
+  waitTimer?: ReturnType<typeof setTimeout> | undefined;
   constructor(
     readonly owner: TerminalOwner,
     readonly child: HostChild,
@@ -436,7 +439,10 @@ class TerminalAttachment {
       this.pending = this.pending.slice(end + 1);
       let value: { type?: unknown; data?: unknown; message?: unknown };
       try {
-        value = JSON.parse(line);
+        const parsed: unknown = JSON.parse(line);
+        if (!parsed || typeof parsed !== "object")
+          return this.broken(1011, "Invalid terminal output");
+        value = parsed;
       } catch {
         return this.broken(1011, "Invalid terminal output");
       }

@@ -85,7 +85,7 @@ export function installChannelRoutes(
     {
       body: z
         .object({
-          requestId: z.string().uuid().optional(),
+          requestId: z.uuid().optional(),
           topic: z.string().trim().min(1).max(CHANNEL_TOPIC_MAX),
           description: z.string().trim().max(CHANNEL_DESCRIPTION_MAX).optional(),
           instructions: z.string().trim().max(10_000).optional(),
@@ -153,12 +153,18 @@ export function installChannelRoutes(
           description,
           instructions: baseInstructions,
           model: mainDetail.model,
-          provider: mainDetail.provider,
-          harness: mainDetail.harness,
+          ...(mainDetail.provider !== undefined ? { provider: mainDetail.provider } : {}),
+          ...(mainDetail.harness !== undefined ? { harness: mainDetail.harness } : {}),
           ...(mainDetail.credential?.id ? { credentialId: mainDetail.credential.id } : {}),
-          enabledMcpServers: mainDetail.enabledMcpServers,
-          enabledTools: mainDetail.enabledTools,
-          enabledSkills: mainDetail.enabledSkills,
+          ...(mainDetail.enabledMcpServers !== undefined
+            ? { enabledMcpServers: mainDetail.enabledMcpServers }
+            : {}),
+          ...(mainDetail.enabledTools !== undefined
+            ? { enabledTools: mainDetail.enabledTools }
+            : {}),
+          ...(mainDetail.enabledSkills !== undefined
+            ? { enabledSkills: mainDetail.enabledSkills }
+            : {}),
           shared: false,
           ownerId: userId,
         };
@@ -182,7 +188,7 @@ export function installChannelRoutes(
         let created: Bot;
         try {
           created = await createBotWithPresentation(
-            { runtime, store, roster, directory },
+            { runtime, store, roster, ...(directory !== undefined ? { directory } : {}) },
             { id, userId, input, presentation: nextPresentation },
           );
         } catch (error) {

@@ -33,13 +33,10 @@ const page = (
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(cachedResponse).mockReturnValue(undefined);
-  vi.mocked(openManagedStream).mockImplementation(
-    () =>
-      ({
-        close: vi.fn(),
-        rebind: vi.fn(),
-      }) as never,
-  );
+  vi.mocked(openManagedStream).mockImplementation(() => ({
+    close: vi.fn(),
+    rebind: vi.fn(),
+  }));
 });
 
 describe("conversation fetch reducer", () => {
@@ -136,7 +133,7 @@ describe("useConversation pagination and anchor races", () => {
         queries.push(options?.query);
         return new Promise<SavedConversation>((resolve) => {
           resolvers.push(resolve);
-        }) as never;
+        });
       }
       return Promise.resolve({}) as never;
     });
@@ -212,7 +209,7 @@ describe("useConversation pagination and anchor races", () => {
         queries.push(options?.query);
         return new Promise<SavedConversation>((resolve, reject) => {
           pending.push({ resolve, reject });
-        }) as never;
+        });
       }
       return Promise.resolve({}) as never;
     });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useResource } from "../app/use-resource";
@@ -22,6 +22,11 @@ export function AdvancedRoutineFields({
   editing: string | null;
 }) {
   const [open, setOpen] = useState(false);
+  const noAgentId = useId();
+  const scriptId = useId();
+  const contextSelfId = useId();
+  const quietStartId = useId();
+  const quietEndId = useId();
   const skillsResource = useResource<Skill[]>(
     open ? routeUrl("GET /bots/:id/skills", { id: value.botId }) : null,
     {
@@ -86,17 +91,19 @@ export function AdvancedRoutineFields({
               </Button>
             </div>
           )}
-          <label className="checkbox-label">
+          <label htmlFor={noAgentId} className="checkbox-label">
             <Input
+              id={noAgentId}
               type="checkbox"
               checked={value.noAgent === true}
               onChange={(event) => set({ noAgent: event.target.checked })}
             />
             Run the script without a model
           </label>
-          <label>
+          <label htmlFor={scriptId}>
             Profile script
             <Input
+              id={scriptId}
               maxLength={ROUTINE_LIMITS.script}
               value={value.script ?? ""}
               onChange={(event) => set({ script: event.target.value || null })}
@@ -185,8 +192,9 @@ export function AdvancedRoutineFields({
             </fieldset>
             <fieldset>
               <legend>Context from previous runs</legend>
-              <label className="checkbox-label">
+              <label htmlFor={contextSelfId} className="checkbox-label">
                 <Input
+                  id={contextSelfId}
                   type="checkbox"
                   checked={refs.includes("self")}
                   onChange={(event) =>
@@ -220,9 +228,10 @@ export function AdvancedRoutineFields({
             </fieldset>
             <fieldset>
               <legend>Quiet hours and missed runs</legend>
-              <label>
+              <label htmlFor={quietStartId}>
                 Quiet hours start (optional)
                 <Input
+                  id={quietStartId}
                   type="time"
                   value={value.quietHours?.start ?? ""}
                   onChange={(event) => {
@@ -240,9 +249,10 @@ export function AdvancedRoutineFields({
                   }}
                 />
               </label>
-              <label>
+              <label htmlFor={quietEndId}>
                 Quiet hours end (optional)
                 <Input
+                  id={quietEndId}
                   type="time"
                   value={value.quietHours?.end ?? ""}
                   onChange={(event) => {
@@ -264,12 +274,14 @@ export function AdvancedRoutineFields({
                 If a scheduled run is missed
                 <select
                   value={value.missedPolicy ?? ""}
-                  onChange={(event) =>
-                    set({
-                      missedPolicy:
-                        (event.target.value as Routine["missedPolicy"] | "") || undefined,
-                    })
-                  }
+                  onChange={(event) => {
+                    const next = event.target.value as Routine["missedPolicy"] | "";
+                    if (next) set({ missedPolicy: next });
+                    else {
+                      const { missedPolicy: _, ...rest } = value;
+                      onChange(rest);
+                    }
+                  }}
                 >
                   <option value="">Server default (skip)</option>
                   <option value="skip">Skip missed run</option>

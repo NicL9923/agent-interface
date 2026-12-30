@@ -7,16 +7,16 @@ const replying = new Set(["thinking", "working"]);
 const SNIPPET_LENGTH = 200;
 export interface ReplyWatch {
   /** The newest saved message already accounted for. Pages of older history never move it. */
-  lastId?: string;
+  lastId?: string | undefined;
   /**
    * A reply that arrived while the assistant was still working: its last row, which may be the unsaved tail, the
    * words of the saved rows before it, and the turn it belongs to.
    */
-  waiting?: Message;
-  waitingBefore?: string[];
-  waitingTurn?: string;
+  waiting?: Message | undefined;
+  waitingBefore?: string[] | undefined;
+  waitingTurn?: string | undefined;
   /** An unsaved reply already read, or already there on load, until its saved rows arrive. */
-  heard?: { text: string; turn?: string };
+  heard?: { text: string; turn?: string | undefined } | undefined;
 }
 // The server shows the unsaved tail of a reply as a message that is replaced by saved rows with new IDs.
 const saved = (message: Message) => !message.id.endsWith("-inflight");

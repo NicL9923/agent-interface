@@ -99,7 +99,7 @@ it("keeps a quiet check-in run out of the outbox on every replay, and still noti
   store.checkIns.track({ botId: "main", jobId: "job", userId: "one" });
   follow(store, "one", "main");
   const checkIn = (id: string, body?: string) =>
-    done(id, { botId: "main", routineId: "job", body });
+    done(id, { botId: "main", routineId: "job", ...(body !== undefined ? { body } : {}) });
   store.events.recordEvents(
     [
       checkIn("silent", "[SILENT]"),
@@ -121,9 +121,9 @@ it("does not queue a delivered or failed event again, or change its state", () =
   const [first, second] = (
     store.db.prepare("SELECT id FROM outbox ORDER BY event_id").all() as { id: string }[]
   ).map((row) => row.id);
-  store.notifications.markDelivered(first, "apns:device");
-  store.notifications.finishDelivery(first);
-  store.notifications.retryDelivery(second, 12, "gone");
+  store.notifications.markDelivered(first!, "apns:device");
+  store.notifications.finishDelivery(first!);
+  store.notifications.retryDelivery(second!, 12, "gone");
   const names = vi.spyOn(store.notifications.botNames, "get");
   store.events.enqueueKnownEvents();
   store.events.enqueueKnownEvents();
@@ -331,17 +331,17 @@ it("skips idle notification scans until a write occurs, then picks up new follow
   }[];
   const oneRow = rows.find((row) => row.user_id === "one")!;
   const twoRow = rows.find((row) => row.user_id === "two")!;
-  store.notifications.markDelivered(oneRow!.id, "apns:sandbox:tok-1");
+  store.notifications.markDelivered(oneRow.id, "apns:sandbox:tok-1");
   expect(store.notifications.readOnDevices()).toEqual([]);
   store.notifications.chatPresence("one", "shared", "client-a", "active");
-  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([oneRow!.id]);
-  store.notifications.markCleared(oneRow!.id, "apns:sandbox:tok-1");
+  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([oneRow.id]);
+  store.notifications.markCleared(oneRow.id, "apns:sandbox:tok-1");
   expect(store.notifications.readOnDevices()).toEqual([]);
 
   // Second connection records a delivery and read after an idle pass.
-  peer.notifications.markDelivered(twoRow!.id, "apns:sandbox:tok-2");
+  peer.notifications.markDelivered(twoRow.id, "apns:sandbox:tok-2");
   peer.notifications.chatPresence("two", "shared", "client-b", "active");
-  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([twoRow!.id]);
+  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([twoRow.id]);
 });
 
 it("skips metadata writes on empty discovery with unchanged cursor so BackgroundWorker stays on the idle replay cache", async () => {

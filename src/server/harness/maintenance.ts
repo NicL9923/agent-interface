@@ -76,11 +76,11 @@ export function createMaintenanceScheduler({
     parentSignal: AbortSignal,
     work: (invokeModel: InvokeModel) => Promise<unknown>,
   ) {
-    if (parentSignal.aborted || isClosed() || isDeleting(botId)) return;
+    if (parentSignal.aborted || isClosed() || isDeleting(botId)) return false;
     // Asked before every call: the call before this one may have used up the month.
-    if (store.usage.backgroundPaused(clock())) return;
+    if (store.usage.backgroundPaused(clock())) return false;
     const currentBot = getBot(botId);
-    if (!currentBot) return;
+    if (!currentBot) return false;
     const passController = new AbortController();
     const onParentAbort = () => passController.abort(parentSignal.reason);
     parentSignal.addEventListener("abort", onParentAbort, { once: true });
@@ -131,6 +131,7 @@ export function createMaintenanceScheduler({
       clearTimeout(timer);
       parentSignal.removeEventListener("abort", onParentAbort);
     }
+    return false;
   }
 
   /** Where each review has got to. The first look at an assistant records a starting place. */
@@ -180,7 +181,7 @@ export function createMaintenanceScheduler({
     // Everyone who sees the assistant reads what is learned and summarized.
     const history = store.transcripts.forPrompt(botId);
     const batch = nextBatch(store.transcripts, botId, from, {
-      upToSeq: ahead !== undefined && ahead > from ? ahead : undefined,
+      ...(ahead !== undefined && ahead > from ? { upToSeq: ahead } : {}),
       budget: learn ? REVIEW_TRANSCRIPT_CHARS : CHECKPOINT_INPUT_CHARS,
       lineLength: learn
         ? (message) =>

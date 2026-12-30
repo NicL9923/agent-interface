@@ -50,8 +50,9 @@ type McpServer = { name: string; url?: string; headers?: Record<string, string> 
 
 const initialized = new Set<string>();
 async function rpc(server: McpServer, method: string, params: unknown) {
-  if (method !== "initialize" && !initialized.has(server.headers!.Authorization)) {
-    initialized.add(server.headers!.Authorization);
+  const auth = server.headers?.Authorization ?? "";
+  if (method !== "initialize" && !initialized.has(auth)) {
+    initialized.add(auth);
     await rpc(server, "initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
@@ -149,7 +150,7 @@ async function boot() {
         harness: "claude-code",
         shared,
       })
-    ).json() as Bot;
+    ).json<Bot>();
 
   /** Runs the whole web sign-in for one member against the fake Google. */
   const connect = async (headers: typeof one, service: "gmail" | "calendar", email: string) => {
@@ -157,7 +158,7 @@ async function boot() {
     const { code, state } = google.consent(started.json().url, { email });
     const answered = await app.inject({
       url: `/google/callback?code=${code}&state=${state}`,
-      headers: { cookie: `google_flow=${started.cookies[0].value}` },
+      headers: { cookie: `google_flow=${started.cookies[0]!.value}` },
     });
     expect(answered.body).toContain("is connected");
   };
@@ -174,10 +175,11 @@ async function boot() {
   const nextSession = async () => {
     await until(() => claude.opened.length > seen, "a session to open");
     const opened = claude.opened[seen++];
+    if (!opened) throw new Error("Expected an opened session.");
     await until(() => opened.session.turns.length > 0, "the turn to start");
     return {
       mcp: opened.spec.mcpServers!.find(({ name }) => name === "wildbots")!,
-      prompt: opened.session.turns[0].text,
+      prompt: opened.session.turns[0]!.text,
       done: (answer = "Done.") => opened.session.complete(answer),
     };
   };
@@ -200,7 +202,7 @@ async function boot() {
         recipientIds: [],
         ...extra,
       })
-    ).json() as { id: string };
+    ).json<{ id: string }>();
     await post(headers, `/api/routines/${saved.id}/run`, { requestId: randomUUID() });
     return { ...(await nextSession()), id: saved.id };
   };
@@ -276,15 +278,15 @@ describe("who can read a connected Google account", () => {
         name: "Yard",
         botIds: [mine.id, household.id],
       })
-    ).json() as { room: { room_id: string } };
+    ).json<{ room: { room_id: string } }>();
     await post(one, `/api/groups/${room.room.room_id}/messages`, {
       requestId: randomUUID(),
       text: "@Scout anything in my mail?",
       threadId: randomUUID(),
     });
     await until(() => claude.opened[0]?.session.turns.length === 1, "the group turn");
-    expect(googleNames(await toolNames(claude.opened[0].spec.mcpServers![0]))).toEqual([]);
-    claude.opened[0].session.complete("Nothing I can see here.");
+    expect(googleNames(await toolNames(claude.opened[0]!.spec.mcpServers![0]!))).toEqual([]);
+    claude.opened[0]!.session.complete("Nothing I can see here.");
 
     const run = await routine(one, mine, { roomIds: [room.room.room_id] });
     expect(googleNames(await toolNames(run.mcp))).toEqual([]);
@@ -307,7 +309,7 @@ describe("what changes while a run can read Google", () => {
         name: "Yard",
         botIds: [mine.id, household.id],
       })
-    ).json() as { room: { room_id: string } };
+    ).json<{ room: { room_id: string } }>();
     const roomId = room.room.room_id;
     const posted = () => JSON.stringify(store.nativeGroups.listMessages(roomId));
     const told = () => JSON.stringify(store.transcripts.listConversationSince(mine.id, 0, 20));
@@ -316,7 +318,7 @@ describe("what changes while a run can read Google", () => {
       const current = (await booted.server.runtime.routines(mine.id)).find(
         ({ id }) => id === routineId,
       )!;
-      await booted.server.runtime.saveRoutine!({ ...current, roomIds }, routineId);
+      await booted.server.runtime.saveRoutine({ ...current, roomIds }, routineId);
     };
     const finished = (routineId: string) =>
       until(
@@ -494,14 +496,14 @@ describe("a hostile email", () => {
     let pending: { id: string; fields: { value: string }[] }[] = [];
     await until(async () => {
       const listed = await app.inject({ url: "/api/confirmations", headers: one });
-      pending = (listed.json() as { confirmations: typeof pending }).confirmations;
+      pending = listed.json<{ confirmations: typeof pending }>().confirmations;
       return pending.length === 1;
     }, "the confirmation card");
     // The whole message is on the card, so nothing hides in it.
-    expect(pending[0].fields.map(({ value }) => value)).toEqual(["the mail"]);
+    expect(pending[0]!.fields.map(({ value }) => value)).toEqual(["the mail"]);
     const declined = await app.inject({
       method: "POST",
-      url: `/api/bots/${mine.id}/confirmations/${pending[0].id}`,
+      url: `/api/bots/${mine.id}/confirmations/${pending[0]!.id}`,
       headers: one,
       payload: { decision: "declined" },
     });
@@ -528,12 +530,16 @@ describe("check-ins and the morning brief", () => {
       const put = async (url: string, payload: object) => {
         const response = await app.inject({ method: "PUT", url, headers: one, payload });
         expect(response.statusCode, response.body).toBe(200);
-        return response.json() as Preferences;
+        return response.json<Preferences>();
       };
       await put("/api/preferences/main", { botId: mine.id });
       const save = (extra: object = {}) =>
         put(`/api/preferences/${path}`, { ...settings, ...extra });
-      const routine = () => store.nativeRoutines.list(mine.id)[0];
+      const routine = () => {
+        const first = store.nativeRoutines.list(mine.id)[0];
+        if (!first) throw new Error("Expected native routine.");
+        return first;
+      };
 
       expect((await save())[key]!.allowUnattendedActions).toBe(false);
       expect(routine().allowUnattendedActions).toBe(false);
@@ -568,6 +574,7 @@ describe("check-ins and the morning brief", () => {
     });
     expect(saved.statusCode, saved.body).toBe(200);
     const routine = store.nativeRoutines.list(mine.id)[0];
+    if (!routine) throw new Error("Expected native routine.");
     const context = () => managedRunContext(store, routine, { scheduled: true, now: Date.now() });
     expect(context).toThrow("Nothing new");
     await connect(one, "gmail", "one@gmail.example");

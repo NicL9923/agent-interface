@@ -1,4 +1,3 @@
-import { useRef } from "react";
 import { request } from "../client-api";
 import { accountGeneration } from "./account-epoch";
 import { useActiveWindow } from "./use-active-window";
@@ -39,7 +38,12 @@ async function closeNotifications(botId: string) {
   if (!("serviceWorker" in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration();
   for (const notification of (await registration?.getNotifications()) ?? []) {
-    const url = new URL(String(notification.data?.url ?? "/"), location.origin);
+    const data: unknown = notification.data;
+    const rawUrl =
+      data && typeof data === "object" && "url" in data && typeof data.url === "string"
+        ? data.url
+        : "/";
+    const url = new URL(rawUrl, location.origin);
     if (url.searchParams.get("bot") === botId && !url.searchParams.has("routine"))
       notification.close();
   }
@@ -50,25 +54,30 @@ async function closeNotifications(botId: string) {
  * stay quiet on every device and the chat counts as read. botId is empty when no chat is on screen.
  */
 export function useChatPresence(botId: string | undefined, userId: string | undefined) {
-  const genRef = useRef<number | null>(null);
   useActiveWindow({
     enabled: !!botId && !!userId,
     heartbeatMs: HEARTBEAT_MS,
     idleMs: IDLE_MS,
-    deps: [botId, userId],
-    onUpdate: ({ active, wasActive, attended }) => {
-      if (!botId) return;
-      if (!wasActive && active) genRef.current = accountGeneration();
-      const generation = genRef.current ?? accountGeneration();
-      if (active) {
-        if (!wasActive) void closeNotifications(botId).catch(() => {});
-        report(botId, "active", generation);
-      } else if (wasActive) {
-        report(botId, attended ? "idle" : "left", generation);
-      }
-    },
-    onLeave: () => {
-      if (botId) report(botId, "left", genRef.current ?? accountGeneration());
+    resetKey: botId && userId ? `${userId}\0${botId}` : undefined,
+    session: () => {
+      const targetBotId = botId;
+      let generation: number | null = null;
+      return {
+        onUpdate: ({ active, wasActive, attended }) => {
+          if (!targetBotId) return;
+          if (!wasActive && active) generation = accountGeneration();
+          const current = generation ?? accountGeneration();
+          if (active) {
+            if (!wasActive) void closeNotifications(targetBotId).catch(() => {});
+            report(targetBotId, "active", current);
+          } else if (wasActive) {
+            report(targetBotId, attended ? "idle" : "left", current);
+          }
+        },
+        onLeave: () => {
+          if (targetBotId) report(targetBotId, "left", generation ?? accountGeneration());
+        },
+      };
     },
   });
 }

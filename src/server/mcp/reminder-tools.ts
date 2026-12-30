@@ -74,8 +74,8 @@ function memberNamed(name: string, members: ReminderPerson[]) {
     (member: ReminderPerson) => member.id === name || member.name.toLowerCase() === wanted,
     (member: ReminderPerson) => member.name.toLowerCase().split(/\s+/)[0] === wanted,
   ]) {
-    const found = members.filter(matches);
-    if (found.length === 1) return found[0]!;
+    const [single] = members.filter(matches);
+    if (single && members.filter(matches).length === 1) return single;
   }
   throw new InvalidInput(
     `"${name}" does not name one household member. Members: ${members.map((member) => member.name).join(", ")}.`,

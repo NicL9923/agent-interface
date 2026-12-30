@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   newOriginNeedsPassword,
   sameOrigin,
@@ -22,7 +22,7 @@ export function VaultLoginForm({
   onSubmitEdit,
   onCancel,
 }: {
-  editing?: VaultLogin;
+  editing?: VaultLogin | undefined;
   disabled: boolean;
   busy: boolean;
   isPersonal: boolean;
@@ -32,8 +32,12 @@ export function VaultLoginForm({
   onSubmitEdit: (itemId: string, body: UpdateVaultLogin) => void;
   onCancel: () => void;
 }) {
+  const labelInput = useRef<HTMLInputElement>(null);
   const originErrorId = useId();
   const movedId = useId();
+  useEffect(() => {
+    labelInput.current?.focus();
+  }, []);
   const [form, setForm] = useState<Omit<AddVaultLogin, "password" | "otpSecret">>(() =>
     editing
       ? {
@@ -117,7 +121,7 @@ export function VaultLoginForm({
       <label>
         Label
         <input
-          autoFocus
+          ref={labelInput}
           required
           maxLength={VAULT_LIMITS.label}
           value={form.label}

@@ -44,7 +44,7 @@ beforeEach(async () => {
   };
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async () => list as never);
+    .mockImplementation(async () => list);
   vi.mocked(write).mockReset().mockResolvedValue({});
   ({ container, root } = mountRoot());
 });
@@ -210,7 +210,7 @@ it("WEB-16: applies confirmed Done locally and shows Retry when the follow-up re
   );
 
   // Clicking Retry succeeds and clears the warning.
-  vi.mocked(api).mockResolvedValueOnce({ ...list, reminders: list.reminders.slice(1) } as never);
+  vi.mocked(api).mockResolvedValueOnce({ ...list, reminders: list.reminders.slice(1) });
   await click(container.querySelector('[role="alert"]')!, "Retry");
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
@@ -351,7 +351,7 @@ it("unwraps { reminder } from add, restore, and snooze when the follow-up refres
   expect(container.querySelector('[role="alert"]')!.textContent).toContain(
     "Couldn't refresh reminders.",
   );
-  vi.mocked(api).mockResolvedValueOnce({ ...list, reminders: [...list.reminders, added] } as never);
+  vi.mocked(api).mockResolvedValueOnce({ ...list, reminders: [...list.reminders, added] });
   await click(container.querySelector('[role="alert"]')!, "Retry");
   expect(container.querySelector('[role="alert"]')).toBeNull();
 
@@ -373,7 +373,7 @@ it("unwraps { reminder } from add, restore, and snooze when the follow-up refres
   vi.mocked(api).mockResolvedValueOnce({
     ...list,
     reminders: [restored, ...list.reminders.slice(1)],
-  } as never);
+  });
   await click(container.querySelector('[role="alert"]')!, "Retry");
   expect(container.querySelector('[role="alert"]')).toBeNull();
 

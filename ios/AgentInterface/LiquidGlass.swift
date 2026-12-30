@@ -73,7 +73,7 @@ extension Button where Label == ModifiedContent<TouchLabel, DangerInk> {
 /// label takes the tap.
 struct TouchLabel: View {
   let title: String
-  init(_ title: String) { self.title = title }
+  nonisolated init(_ title: String) { self.title = title }
   var body: some View { Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
 }
 extension Button where Label == TouchLabel {

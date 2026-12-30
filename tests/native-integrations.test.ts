@@ -671,7 +671,7 @@ describe("native integrations and custom MCP manager", () => {
     const cancelled = (await handler.handle({
       operation: "cancel",
       profile: "alpha",
-      flowId: reconnect.flowId,
+      flowId: reconnect.flowId!,
     })) as IntegrationFlow;
     expect(cancelled.status).toBe("cancelled");
   });
@@ -763,10 +763,10 @@ describe("native integrations and custom MCP manager", () => {
 
     // Another bot cannot inspect or cancel alpha's pending flow.
     await expect(
-      handler.handle({ operation: "flow", profile: "beta", flowId: started.flowId }),
+      handler.handle({ operation: "flow", profile: "beta", flowId: started.flowId! }),
     ).resolves.toMatchObject({ status: "expired" });
     await expect(
-      handler.handle({ operation: "cancel", profile: "beta", flowId: started.flowId }),
+      handler.handle({ operation: "cancel", profile: "beta", flowId: started.flowId! }),
     ).resolves.toMatchObject({ status: "expired" });
 
     // Complete callback for server 1.
@@ -1111,7 +1111,7 @@ describe("native integration credential handling", () => {
   it("verifies a Gemini key with the x-goog-api-key header, never in the URL", async () => {
     const calls: { url: string; headers?: HeadersInit }[] = [];
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
-      calls.push({ url: input, headers: init?.headers });
+      calls.push({ url: input, ...(init?.headers !== undefined ? { headers: init.headers } : {}) });
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
     const { handler } = setup({ env: {}, fetchImpl });
@@ -1171,7 +1171,7 @@ describe("native integration credential handling", () => {
       handler.handle({
         operation: "cancel",
         profile: "personal-one",
-        flowId: started.flowId,
+        flowId: started.flowId!,
         canManageHousehold: false,
       }),
     ).rejects.toMatchObject({
@@ -1179,13 +1179,13 @@ describe("native integration credential handling", () => {
       message: "Only a household integration administrator can change shared connections.",
     });
     await expect(
-      handler.handle({ operation: "flow", profile: "personal-one", flowId: started.flowId }),
+      handler.handle({ operation: "flow", profile: "personal-one", flowId: started.flowId! }),
     ).resolves.toMatchObject({ status: "pending" });
     await expect(
       handler.handle({
         operation: "cancel",
         profile: "personal-one",
-        flowId: started.flowId,
+        flowId: started.flowId!,
         canManageHousehold: true,
       }),
     ).resolves.toMatchObject({ status: "cancelled" });

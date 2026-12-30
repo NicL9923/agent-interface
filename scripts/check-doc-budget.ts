@@ -1,31 +1,76 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, type Stats } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const WORD_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu;
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".private"]);
-const isIgnoredSubtree = (relPath) => relPath === "mac/.build" || relPath.startsWith("mac/.build/");
+const isIgnoredSubtree = (relPath: string): boolean =>
+  relPath === "mac/.build" || relPath.startsWith("mac/.build/");
 
 export const AUTHORING_GUIDANCE =
   "Authoring rules: edit active docs in place for future readers, link to source or config instead of copying values, put diff rationale, rollout steps, and run IDs in the PR description, and never delete real requirements or safety rules to fit (raise the budget in scripts/doc-budget.json and justify it in the PR).";
 
-const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+export interface DocBudgetConfig {
+  budgets: Record<string, number>;
+  excluded: string[];
+}
 
-const toPosix = (p) => (sep === "/" ? p : p.split(sep).join("/"));
+export interface DocBudgetMeasurement {
+  file: string;
+  words: number;
+  budget: number;
+}
+
+export interface MarkdownLink {
+  line: number;
+  target: string;
+}
+
+export interface ApiRouteReference {
+  line: number;
+  method: string | null;
+  path: string;
+}
+
+export interface DefinedApiRoutes {
+  routes: Set<string>;
+  paths: Set<string>;
+}
+
+export interface EnvVarReference {
+  line: number;
+  name: string;
+}
+
+export interface CommentPathReference {
+  line: number;
+  path: string;
+  anchor: string | null;
+}
+
+export interface CommentPathAllowlistEntry {
+  file: string;
+  path: string;
+  reason: string;
+}
+
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const toPosix = (p: string): string => (sep === "/" ? p : p.split(sep).join("/"));
 
 /**
  * Counts word tokens in Markdown so table pipes, divider rows, and wrapping do not skew counts.
  */
-export function countWords(markdown) {
+export function countWords(markdown: string): number {
   return (markdown.match(WORD_TOKEN_RE) ?? []).length;
 }
 
 /**
  * Converts a Markdown heading's raw text into its GitHub GFM anchor slug.
  */
-export function slugifyHeading(rawHeading) {
+export function slugifyHeading(rawHeading: string): string {
   let text = rawHeading.trim();
   // Unwrap inline images and links to their visible text.
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
@@ -46,18 +91,18 @@ export function slugifyHeading(rawHeading) {
  * Extracts all GitHub GFM heading anchor slugs from a Markdown document,
  * skipping fenced code blocks and adding -1/-2 suffixes for duplicate slugs.
  */
-export function extractHeadingSlugs(markdown) {
+export function extractHeadingSlugs(markdown: string): Set<string> {
   const lines = markdown.split(/\r?\n/);
-  const slugs = new Set();
-  const counts = new Map();
-  let fenceChar = null;
+  const slugs = new Set<string>();
+  const counts = new Map<string, number>();
+  let fenceChar: string | null = null;
   let fenceLen = 0;
 
   for (const line of lines) {
     const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
     if (fenceMatch) {
-      const marker = fenceMatch[1];
-      const ch = marker[0];
+      const marker = fenceMatch[1] ?? "";
+      const ch = marker[0] ?? "";
       if (!fenceChar) {
         fenceChar = ch;
         fenceLen = marker.length;
@@ -74,7 +119,7 @@ export function extractHeadingSlugs(markdown) {
     const headingMatch = line.match(/^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
     if (!headingMatch) continue;
 
-    const base = slugifyHeading(headingMatch[1]);
+    const base = slugifyHeading(headingMatch[1] ?? "");
     if (!base) continue;
 
     let candidate = base;
@@ -93,7 +138,7 @@ export function extractHeadingSlugs(markdown) {
 /**
  * Strips inline code spans from a single Markdown line while keeping line content outside code.
  */
-function stripInlineCode(line) {
+function stripInlineCode(line: string): string {
   let out = "";
   let i = 0;
   while (i < line.length) {
@@ -109,7 +154,7 @@ function stripInlineCode(line) {
       i += ticks;
       continue;
     }
-    out += line[i];
+    out += line[i] ?? "";
     i += 1;
   }
   return out;
@@ -118,7 +163,7 @@ function stripInlineCode(line) {
 /**
  * Parses a Markdown inline link destination, handling angle brackets and optional titles.
  */
-function parseLinkDestination(raw) {
+function parseLinkDestination(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   if (trimmed.startsWith("<")) {
@@ -132,18 +177,18 @@ function parseLinkDestination(raw) {
 /**
  * Extracts inline Markdown link destinations and line numbers outside fenced and inline code.
  */
-export function extractMarkdownLinks(markdown) {
+export function extractMarkdownLinks(markdown: string): MarkdownLink[] {
   const lines = markdown.split(/\r?\n/);
-  const links = [];
-  let fenceChar = null;
+  const links: MarkdownLink[] = [];
+  let fenceChar: string | null = null;
   let fenceLen = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
+    const line = lines[idx] ?? "";
     const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
     if (fenceMatch) {
-      const marker = fenceMatch[1];
-      const ch = marker[0];
+      const marker = fenceMatch[1] ?? "";
+      const ch = marker[0] ?? "";
       if (!fenceChar) {
         fenceChar = ch;
         fenceLen = marker.length;
@@ -220,7 +265,7 @@ export function extractMarkdownLinks(markdown) {
     // Also inspect reference-style link definitions: [label]: destination
     const refMatch = clean.match(/^\s{0,3}\[[^\]]+\]:\s*(\S+)/);
     if (refMatch) {
-      const dest = parseLinkDestination(refMatch[1]);
+      const dest = parseLinkDestination(refMatch[1] ?? "");
       if (dest) {
         links.push({ line: idx + 1, target: dest });
       }
@@ -250,7 +295,7 @@ const COMMENT_REPO_PATH_RE =
  * Repo-shaped paths inside source comments that intentionally do not resolve to a tracked file.
  * Keep this list short and state why each entry is exempt.
  */
-export const COMMENT_PATH_ALLOWLIST = [
+export const COMMENT_PATH_ALLOWLIST: readonly CommentPathAllowlistEntry[] = [
   {
     file: "mac/tools/build-app.sh",
     path: "mac/build/WildBots.app",
@@ -268,13 +313,16 @@ export const COMMENT_PATH_ALLOWLIST = [
   },
 ];
 
-function extractCommentSegments(source, ext) {
+function extractCommentSegments(
+  source: string,
+  ext: string,
+): Array<{ line: number; text: string }> {
   const lines = source.split(/\r?\n/);
-  const out = [];
+  const out: Array<{ line: number; text: string }> = [];
   if (ext === ".sh") {
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      let quote = null;
+      const line = lines[i] ?? "";
+      let quote: string | null = null;
       for (let j = 0; j < line.length; j += 1) {
         const ch = line[j];
         if (quote) {
@@ -293,7 +341,7 @@ function extractCommentSegments(source, ext) {
           quote = ch;
           continue;
         }
-        if (ch === "#" && (j === 0 || /\s/.test(line[j - 1]))) {
+        if (ch === "#" && (j === 0 || /\s/.test(line[j - 1] ?? ""))) {
           out.push({ line: i + 1, text: line.slice(j + 1) });
           break;
         }
@@ -306,9 +354,9 @@ function extractCommentSegments(source, ext) {
   const allowBacktickQuote = !isCss && ext !== ".swift";
   let inBlock = false;
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
+    const line = lines[i] ?? "";
     let j = 0;
-    let quote = null;
+    let quote: string | null = null;
     while (j < line.length) {
       if (inBlock) {
         const end = line.indexOf("*/", j);
@@ -361,21 +409,21 @@ function extractCommentSegments(source, ext) {
  * Extracts repo-root file paths (and optional Markdown `#anchor` fragments) from comment lines
  * in supported source files, ignoring bare file names and relative paths.
  */
-export function extractCommentRepoPaths(source, file) {
+export function extractCommentRepoPaths(source: string, file: string): CommentPathReference[] {
   const extMatch = file.match(COMMENT_SOURCE_EXT_RE);
   if (!extMatch) return [];
-  const refs = [];
+  const refs: CommentPathReference[] = [];
   for (const { line, text } of extractCommentSegments(source, extMatch[0])) {
     for (const match of text.matchAll(COMMENT_REPO_PATH_RE)) {
       const refPath = match[1];
-      if (refPath.includes("..")) continue;
+      if (!refPath || refPath.includes("..")) continue;
       refs.push({ line, path: refPath, anchor: match[2] ?? null });
     }
   }
   return refs;
 }
 
-function discoverTrackedFiles(rootDir) {
+function discoverTrackedFiles(rootDir: string): string[] {
   if (existsSync(join(rootDir, ".git"))) {
     const raw = execFileSync("git", ["ls-files", "-z"], {
       cwd: rootDir,
@@ -384,8 +432,8 @@ function discoverTrackedFiles(rootDir) {
     });
     return raw.split("\0").filter(Boolean).sort(cmp);
   }
-  const files = [];
-  const walk = (dir, relDir) => {
+  const files: string[] = [];
+  const walk = (dir: string, relDir: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmp(a.name, b.name));
     for (const entry of entries) {
       if (IGNORED_DIRS.has(entry.name)) continue;
@@ -412,10 +460,15 @@ export function validateCommentPaths({
   files,
   headingsOf,
   allowlist = COMMENT_PATH_ALLOWLIST,
-}) {
+}: {
+  rootDir: string;
+  files: string[];
+  headingsOf: (relPath: string) => Set<string>;
+  allowlist?: readonly CommentPathAllowlistEntry[] | undefined;
+}): string[] {
   const trackedSet = new Set(files);
   const allowed = new Set(allowlist.map((entry) => `${entry.file}\0${entry.path}`));
-  const failures = [];
+  const failures: string[] = [];
   for (const file of files) {
     if (!COMMENT_SOURCE_EXT_RE.test(file)) continue;
     const fullPath = join(rootDir, file);
@@ -442,18 +495,18 @@ export function validateCommentPaths({
 /**
  * Extracts inline backtick code spans and 1-based line numbers outside fenced code blocks.
  */
-function extractInlineCodeSpans(markdown) {
+function extractInlineCodeSpans(markdown: string): Array<{ line: number; code: string }> {
   const lines = markdown.split(/\r?\n/);
-  const spans = [];
-  let fenceChar = null;
+  const spans: Array<{ line: number; code: string }> = [];
+  let fenceChar: string | null = null;
   let fenceLen = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
+    const line = lines[idx] ?? "";
     const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
     if (fenceMatch) {
-      const marker = fenceMatch[1];
-      const ch = marker[0];
+      const marker = fenceMatch[1] ?? "";
+      const ch = marker[0] ?? "";
       if (!fenceChar) {
         fenceChar = ch;
         fenceLen = marker.length;
@@ -492,8 +545,10 @@ function extractInlineCodeSpans(markdown) {
  * Extracts backticked repository file paths and code file names outside fenced code blocks,
  * skipping placeholders containing `*`, `<`, `>`, `:`, or `..`.
  */
-export function extractBacktickedRepoPaths(markdown) {
-  const refs = [];
+export function extractBacktickedRepoPaths(
+  markdown: string,
+): Array<{ line: number; path: string }> {
+  const refs: Array<{ line: number; path: string }> = [];
   for (const { line, code } of extractInlineCodeSpans(markdown)) {
     for (const rawToken of code.split(/[\s"'(),;=]+/)) {
       const token = rawToken.replace(/\.+$/, "");
@@ -519,8 +574,8 @@ export function extractBacktickedRepoPaths(markdown) {
  * Normalizes an `/api/...` route path by dropping query/hash, stripping trailing slashes,
  * and collapsing named path parameters (`:id`, `:roomId`, etc.) to `:param`.
  */
-export function normalizeApiRoutePath(routePath) {
-  const withoutQuery = routePath.split(/[?#]/, 1)[0];
+export function normalizeApiRoutePath(routePath: string): string {
+  const withoutQuery = routePath.split(/[?#]/, 1)[0] ?? "";
   const trimmed = withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, "") : withoutQuery;
   return trimmed.replace(/:[A-Za-z0-9_]+/g, ":param");
 }
@@ -529,9 +584,12 @@ export function normalizeApiRoutePath(routePath) {
  * Extracts defined `/api/...` routes from `src/shared/api.ts` (`ApiRoutes`) and optional
  * Fastify `app.<method>("/api/...")` server route source files.
  */
-export function extractDefinedApiRoutes(apiTsSource, serverSources = []) {
-  const routes = new Set();
-  const paths = new Set();
+export function extractDefinedApiRoutes(
+  apiTsSource: string,
+  serverSources: string[] = [],
+): DefinedApiRoutes {
+  const routes = new Set<string>();
+  const paths = new Set<string>();
 
   if (apiTsSource) {
     const start = apiTsSource.indexOf("export interface ApiRoutes");
@@ -540,8 +598,11 @@ export function extractDefinedApiRoutes(apiTsSource, serverSources = []) {
     const block =
       start !== -1 ? apiTsSource.slice(start, end === -1 ? apiTsSource.length : end) : apiTsSource;
     for (const match of block.matchAll(/"(GET|POST|PUT|PATCH|DELETE)\s+(\/[^"]+)":/g)) {
-      const normalized = normalizeApiRoutePath(`/api${match[2]}`);
-      routes.add(`${match[1]} ${normalized}`);
+      const method = match[1];
+      const pathPart = match[2];
+      if (!method || !pathPart) continue;
+      const normalized = normalizeApiRoutePath(`/api${pathPart}`);
+      routes.add(`${method} ${normalized}`);
       paths.add(normalized);
     }
   }
@@ -550,8 +611,11 @@ export function extractDefinedApiRoutes(apiTsSource, serverSources = []) {
     for (const match of source.matchAll(
       /\bapp\.(get|post|put|patch|delete)\(\s*"(\/api\/[^"]+)"/g,
     )) {
-      const normalized = normalizeApiRoutePath(match[2]);
-      routes.add(`${match[1].toUpperCase()} ${normalized}`);
+      const method = match[1];
+      const pathPart = match[2];
+      if (!method || !pathPart) continue;
+      const normalized = normalizeApiRoutePath(pathPart);
+      routes.add(`${method.toUpperCase()} ${normalized}`);
       paths.add(normalized);
     }
   }
@@ -563,14 +627,14 @@ export function extractDefinedApiRoutes(apiTsSource, serverSources = []) {
  * Extracts backticked `/api/...` route references outside fenced code blocks, ignoring bare
  * prefix references ending in `/` (e.g. `/api/`, `/api/auth/`) and placeholders.
  */
-export function extractBacktickedApiRoutes(markdown) {
-  const refs = [];
+export function extractBacktickedApiRoutes(markdown: string): ApiRouteReference[] {
+  const refs: ApiRouteReference[] = [];
   for (const { line, code } of extractInlineCodeSpans(markdown)) {
     for (const match of code.matchAll(
       /(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(\/api\/[A-Za-z0-9_:/-]*)/g,
     )) {
       const rawPath = match[2];
-      if (rawPath.endsWith("/")) continue;
+      if (!rawPath || rawPath.endsWith("/")) continue;
       if (rawPath.includes("<") || rawPath.includes(">") || rawPath.includes("*")) continue;
       refs.push({ line, method: match[1] ?? null, path: rawPath });
     }
@@ -581,8 +645,12 @@ export function extractBacktickedApiRoutes(markdown) {
 /**
  * Validates backticked `/api/...` route references in a Markdown document against defined routes.
  */
-export function validateDocApiRoutes(markdown, definedRoutes, file = "docs/native-api.md") {
-  const failures = [];
+export function validateDocApiRoutes(
+  markdown: string,
+  definedRoutes: DefinedApiRoutes,
+  file = "docs/native-api.md",
+): string[] {
+  const failures: string[] = [];
   for (const { line, method, path: rawPath } of extractBacktickedApiRoutes(markdown)) {
     const normalized = normalizeApiRoutePath(rawPath);
     const matched = method
@@ -599,8 +667,8 @@ export function validateDocApiRoutes(markdown, definedRoutes, file = "docs/nativ
 /**
  * Extracts canonical application environment variable names from `src/server/config.ts`.
  */
-export function extractCanonicalEnvKeys(configTsSource) {
-  const keys = new Set();
+export function extractCanonicalEnvKeys(configTsSource: string): Set<string> {
+  const keys = new Set<string>();
   const specsStart = configTsSource.indexOf("export const CONFIG_ENV_SPECS");
   if (specsStart !== -1) {
     const specsEnd = configTsSource.indexOf("] as const", specsStart);
@@ -609,11 +677,11 @@ export function extractCanonicalEnvKeys(configTsSource) {
         ? configTsSource.slice(specsStart, specsEnd)
         : configTsSource.slice(specsStart);
     for (const match of block.matchAll(/\bkey:\s*"([A-Z][A-Z0-9_]+)"/g)) {
-      keys.add(match[1]);
+      if (match[1]) keys.add(match[1]);
     }
   }
   for (const match of configTsSource.matchAll(/\benv\.([A-Z][A-Z0-9_]+)\b/g)) {
-    keys.add(match[1]);
+    if (match[1]) keys.add(match[1]);
   }
   return keys;
 }
@@ -622,12 +690,12 @@ export function extractCanonicalEnvKeys(configTsSource) {
  * Extracts backticked uppercase env-var identifiers (`FOO_BAR`) outside fenced code blocks,
  * excluding documented non-config host/shell placeholders (`APP_BASE`, `SSH_CONNECTION`).
  */
-export function extractBacktickedEnvVars(markdown) {
-  const refs = [];
+export function extractBacktickedEnvVars(markdown: string): EnvVarReference[] {
+  const refs: EnvVarReference[] = [];
   for (const { line, code } of extractInlineCodeSpans(markdown)) {
     for (const match of code.matchAll(/\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b/g)) {
       const name = match[1];
-      if (NON_CONFIG_ENV_ALLOWLIST.has(name)) continue;
+      if (!name || NON_CONFIG_ENV_ALLOWLIST.has(name)) continue;
       refs.push({ line, name });
     }
   }
@@ -637,8 +705,12 @@ export function extractBacktickedEnvVars(markdown) {
 /**
  * Validates backticked env var references in a Markdown document against canonical config env keys.
  */
-export function validateDocEnvVars(markdown, canonicalKeys, file = "docs/Hosting.md") {
-  const failures = [];
+export function validateDocEnvVars(
+  markdown: string,
+  canonicalKeys: Set<string>,
+  file = "docs/Hosting.md",
+): string[] {
+  const failures: string[] = [];
   for (const { line, name } of extractBacktickedEnvVars(markdown)) {
     if (!canonicalKeys.has(name)) {
       failures.push(
@@ -649,25 +721,27 @@ export function validateDocEnvVars(markdown, canonicalKeys, file = "docs/Hosting
   return failures;
 }
 
-function isExternalTarget(target) {
+function isExternalTarget(target: string): boolean {
   return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target) || target.startsWith("//");
 }
 
-function isValidConfigPath(relPath) {
+function isValidConfigPath(relPath: string): boolean {
   if (typeof relPath !== "string" || !relPath) return false;
   if (relPath.includes("\\") || relPath.startsWith("/") || relPath.startsWith("./")) return false;
   const parts = relPath.split("/");
   return parts.every((part) => part !== "" && part !== "." && part !== "..");
 }
 
-function isSortedUnique(list) {
+function isSortedUnique(list: readonly string[]): boolean {
   for (let i = 1; i < list.length; i += 1) {
-    if (cmp(list[i - 1], list[i]) >= 0) return false;
+    const prev = list[i - 1] ?? "";
+    const curr = list[i] ?? "";
+    if (cmp(prev, curr) >= 0) return false;
   }
   return true;
 }
 
-function hasSymlinkSegment(rootDir, relPath) {
+function hasSymlinkSegment(rootDir: string, relPath: string): boolean {
   const parts = relPath.split("/");
   let current = rootDir;
   for (const part of parts) {
@@ -685,11 +759,14 @@ function hasSymlinkSegment(rootDir, relPath) {
  * Discovers all Markdown files under `rootDir` (ignoring build/VCS directories)
  * and records any symlinks inside covered doc trees or Markdown paths.
  */
-export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"])) {
-  const files = [];
-  const symlinks = [];
+export function discoverMarkdownFiles(
+  rootDir: string,
+  coveredRoots: Set<string> = new Set(["docs"]),
+): { files: string[]; symlinks: string[] } {
+  const files: string[] = [];
+  const symlinks: string[] = [];
 
-  const walk = (dir, relDir) => {
+  const walk = (dir: string, relDir: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmp(a.name, b.name));
     for (const entry of entries) {
       if (IGNORED_DIRS.has(entry.name)) continue;
@@ -708,7 +785,7 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
           // Broken symlink: treat conservatively as disallowed if under a covered doc tree or .md.
           pointsToDir = true;
         }
-        const topDir = relPath.split("/")[0];
+        const topDir = relPath.split("/")[0] ?? "";
         if (entry.name.endsWith(".md") || pointsToDir || coveredRoots.has(topDir)) {
           symlinks.push(relPath);
         }
@@ -727,9 +804,9 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
 }
 
 /** The name of every file in the repository, for docs that leave out the folder. */
-function repoFileNames(rootDir) {
-  const names = new Set();
-  const walk = (dir, relDir) => {
+function repoFileNames(rootDir: string): Set<string> {
+  const names = new Set<string>();
+  const walk = (dir: string, relDir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (IGNORED_DIRS.has(entry.name)) continue;
       const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
@@ -745,9 +822,17 @@ function repoFileNames(rootDir) {
 /**
  * Validates doc word budgets, config hygiene, symlink rejection, and relative Markdown links/anchors.
  */
-export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT_PATH_ALLOWLIST }) {
+export function checkDocBudget({
+  rootDir,
+  config,
+  commentPathAllowlist = COMMENT_PATH_ALLOWLIST,
+}: {
+  rootDir: string;
+  config: DocBudgetConfig;
+  commentPathAllowlist?: readonly CommentPathAllowlistEntry[] | undefined;
+}): DocBudgetMeasurement[] {
   const resolvedRoot = resolve(rootDir);
-  const failures = [];
+  const failures: string[] = [];
 
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error(`Invalid doc budget config: expected a JSON object.\n\n${AUTHORING_GUIDANCE}`);
@@ -794,7 +879,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
       failures.push(`"${key}" cannot appear in both "budgets" and "excluded".`);
     }
     const parts = key.split("/");
-    if (parts.length > 1) coveredRoots.add(parts[0]);
+    if (parts.length > 1 && parts[0]) coveredRoots.add(parts[0]);
   }
 
   for (const key of excludedList) {
@@ -803,7 +888,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
       continue;
     }
     const parts = key.split("/");
-    if (parts.length > 1) coveredRoots.add(parts[0]);
+    if (parts.length > 1 && parts[0]) coveredRoots.add(parts[0]);
   }
 
   const { files, symlinks } = discoverMarkdownFiles(resolvedRoot, coveredRoots);
@@ -843,26 +928,29 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
     }
   }
 
-  const contentsCache = new Map();
-  const headingsCache = new Map();
-  const readDoc = (relPath) => {
-    if (!contentsCache.has(relPath)) {
-      contentsCache.set(relPath, readFileSync(join(resolvedRoot, relPath), "utf8"));
-    }
-    return contentsCache.get(relPath);
+  const contentsCache = new Map<string, string>();
+  const headingsCache = new Map<string, Set<string>>();
+  const readDoc = (relPath: string): string => {
+    const cached = contentsCache.get(relPath);
+    if (cached !== undefined) return cached;
+    const text = readFileSync(join(resolvedRoot, relPath), "utf8");
+    contentsCache.set(relPath, text);
+    return text;
   };
-  const headingsOf = (relPath) => {
-    if (!headingsCache.has(relPath)) {
-      headingsCache.set(relPath, extractHeadingSlugs(readDoc(relPath)));
-    }
-    return headingsCache.get(relPath);
+  const headingsOf = (relPath: string): Set<string> => {
+    const cached = headingsCache.get(relPath);
+    if (cached !== undefined) return cached;
+    const slugs = extractHeadingSlugs(readDoc(relPath));
+    headingsCache.set(relPath, slugs);
+    return slugs;
   };
 
-  const measurements = [];
+  const measurements: DocBudgetMeasurement[] = [];
 
   for (const key of budgetKeys) {
     if (!discoveredSet.has(key)) continue;
     const limit = config.budgets[key];
+    if (limit === undefined) continue;
     const words = countWords(readDoc(key));
     measurements.push({ file: key, words, budget: limit });
     if (typeof limit === "number" && Number.isInteger(limit) && limit > 0 && words > limit) {
@@ -881,7 +969,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
       const hashIndex = target.indexOf("#");
       const rawPathPart = hashIndex === -1 ? target : target.slice(0, hashIndex);
       const rawFragment = hashIndex === -1 ? "" : target.slice(hashIndex + 1);
-      const pathWithoutQuery = rawPathPart.split("?")[0];
+      const pathWithoutQuery = rawPathPart.split("?")[0] ?? "";
 
       let decodedPath = pathWithoutQuery;
       try {
@@ -926,7 +1014,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
         continue;
       }
 
-      let targetStat;
+      let targetStat: Stats;
       try {
         targetStat = lstatSync(targetFull);
       } catch {
@@ -952,7 +1040,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
   }
 
   // Verify backticked repo file paths in budgeted active docs exist on disk.
-  let fileNames;
+  let fileNames: Set<string> | undefined;
   for (const file of budgetKeys) {
     if (!discoveredSet.has(file)) continue;
     for (const { line, path: refPath } of extractBacktickedRepoPaths(readDoc(file))) {
@@ -982,14 +1070,14 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
   // Verify backticked /api/... routes in docs/native-api.md against src/shared/api.ts (+ src/server/*.ts).
   if (budgetSet.has("docs/native-api.md") && discoveredSet.has("docs/native-api.md")) {
     const apiTsPath = join(resolvedRoot, "src/shared/api.ts");
-    let apiTsSource = null;
+    let apiTsSource: string | null = null;
     try {
       apiTsSource = readFileSync(apiTsPath, "utf8");
     } catch {
       apiTsSource = null;
     }
     if (apiTsSource !== null) {
-      const serverSources = [];
+      const serverSources: string[] = [];
       const serverDir = join(resolvedRoot, "src/server");
       try {
         for (const name of readdirSync(serverDir).sort(cmp)) {
@@ -1010,7 +1098,7 @@ export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT
   // Verify backticked env vars in docs/Hosting.md against canonical keys in src/server/config.ts.
   if (budgetSet.has("docs/Hosting.md") && discoveredSet.has("docs/Hosting.md")) {
     const configTsPath = join(resolvedRoot, "src/server/config.ts");
-    let configTsSource = null;
+    let configTsSource: string | null = null;
     try {
       configTsSource = readFileSync(configTsPath, "utf8");
     } catch {
@@ -1050,7 +1138,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(2);
   }
   const rootDir = fileURLToPath(new URL("../", import.meta.url));
-  const config = JSON.parse(readFileSync(join(rootDir, "scripts/doc-budget.json"), "utf8"));
+  const config = JSON.parse(
+    readFileSync(join(rootDir, "scripts/doc-budget.json"), "utf8"),
+  ) as DocBudgetConfig;
   try {
     const results = checkDocBudget({ rootDir, config });
     const totalWords = results.reduce((sum, item) => sum + item.words, 0);

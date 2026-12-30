@@ -32,7 +32,7 @@ export function installEtags(app: FastifyInstance) {
       return payload;
     if (
       !isApiRequest(req) ||
-      routePattern(req).startsWith("/api/files/") ||
+      (routePattern(req) ?? "").startsWith("/api/files/") ||
       req.headers.upgrade !== undefined
     )
       return payload;

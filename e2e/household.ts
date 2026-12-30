@@ -368,7 +368,7 @@ class Session implements HarnessSession {
       turnId,
       requestId,
       title: "A quick question",
-      prompt: questions[0]!.question,
+      prompt: questions[0]?.question ?? "",
       questions,
     });
     return answers;
@@ -385,7 +385,8 @@ class Session implements HarnessSession {
     const step = Object.keys(SCRIPT).find((word) => new RegExp(`\\b${word}\\b`).test(wanted));
     if (attachments?.length)
       await this.#say(turnId, `I can see ${attachments.map((file) => file.name).join(", ")}. `);
-    if (step) await SCRIPT[step]!(this.#hands(turnId));
+    const handler = step ? SCRIPT[step] : undefined;
+    if (handler) await handler(this.#hands(turnId));
     else {
       await this.#tool(turnId, "Bash", { command: "ls barn" }, "feed\nhalters\ntack");
       await this.#say(
@@ -485,9 +486,9 @@ class Driver implements HarnessDriver {
 }
 
 const directory = mkdtempSync(join(tmpdir(), "wildbots-household-"));
-const speech = readFileSync(
-  join("public/voice-previews", readdirSync("public/voice-previews")[0]!),
-);
+const firstPreview = readdirSync("public/voice-previews")[0];
+if (!firstPreview) throw new Error("Expected at least one voice preview file.");
+const speech = readFileSync(join("public/voice-previews", firstPreview));
 // Voice goes through the app's real OpenAI client, whose requests end here.
 process.env.OPENAI_API_KEY = "demo-key-that-reaches-nothing";
 const realFetch = globalThis.fetch;
@@ -585,9 +586,11 @@ async function seed() {
     headers: { origin },
     payload: { member: "one" },
   });
+  const sessionCookie = signedIn.cookies[0]?.value;
+  if (!sessionCookie) throw new Error("Expected local sign-in to set a session cookie.");
   const headers = {
     origin,
-    cookie: `session=${signedIn.cookies[0]!.value}`,
+    cookie: `session=${sessionCookie}`,
     "x-csrf-token": signedIn.json<{ csrfToken: string }>().csrfToken,
   };
   const post = async <T>(url: string, payload: object) => {

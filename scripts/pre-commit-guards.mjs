@@ -14,7 +14,7 @@ export function stagedGuardsFor(paths) {
   const normalized = paths.map((p) => p.replaceAll("\\", "/")).filter(Boolean);
   const commands = [];
   if (normalized.some((p) => p.endsWith(".md"))) {
-    commands.push({ label: "check:docs", argv: ["node", "scripts/check-doc-budget.mjs"] });
+    commands.push({ label: "check:docs", argv: ["node", "scripts/check-doc-budget.ts"] });
   }
   if (normalized.some((p) => IOS_PROJECT_INPUT_RE.test(p))) {
     commands.push({

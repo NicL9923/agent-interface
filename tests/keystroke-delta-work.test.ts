@@ -416,7 +416,7 @@ describe("the chat header's renders", () => {
   ): ComponentProps<typeof ChatHeader> => ({
     view: "conversation",
     boot: { preferences: { presentation: "simple" } } as Bootstrap,
-    selected: bootstrap.bots[0],
+    ...(bootstrap.bots[0] ? { selected: bootstrap.bots[0] } : {}),
     avatarState: "idle",
     railOpen: false,
     onOpenRail: () => {},

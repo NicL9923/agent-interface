@@ -66,7 +66,7 @@ describe("sections", () => {
       { ...house, botIds: ["ranch"] },
       { ...kids, botIds: ["homework", "kitchen"] },
     ]);
-    expect(setSectionBots(next, "kids", []).sections[1].botIds).toEqual([]);
+    expect(setSectionBots(next, "kids", []).sections[1]!.botIds).toEqual([]);
   });
 
   it("adds a section with a fresh id, and can move a bot into it at once", () => {

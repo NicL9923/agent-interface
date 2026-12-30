@@ -151,8 +151,8 @@ it("fails when the release's pinned Bun is not installed", () => {
 
 it("documents check-terminal for the terminal systemd unit in docs/Hosting.md", () => {
   const hosting = readFileSync(new URL("../docs/Hosting.md", import.meta.url), "utf8");
-  const iniBlocks = [...hosting.matchAll(/```ini\r?\n([\s\S]*?)```/g)].map((m) => m[1]);
-  const terminalBlock = iniBlocks.find((block) => /bun-launch\.sh\s+terminal\b/.test(block));
+  const iniBlocks = [...hosting.matchAll(/```ini\r?\n([\s\S]*?)```/g)].map((m) => m[1] ?? "");
+  const terminalBlock = iniBlocks.find((block) => /bun-launch\.sh\s+terminal\b/.test(block)) ?? "";
   expect(terminalBlock).toBeDefined();
   expect(terminalBlock).toMatch(
     /^ExecStartPre=\/bin\/sh\s+APP_BASE\/current\/scripts\/bun-launch\.sh\s+check-terminal$/m,

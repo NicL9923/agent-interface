@@ -138,7 +138,9 @@ async function connect(next: string) {
     if (socket !== client) return;
     let message: { type?: unknown; data?: unknown; message?: unknown };
     try {
-      message = JSON.parse(String(event.data));
+      const parsed: unknown = JSON.parse(String(event.data));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      message = parsed;
     } catch {
       return;
     }
@@ -244,7 +246,7 @@ screen.addEventListener(
   "touchmove",
   (event) => {
     const point = event.touches[0];
-    if (!touch || event.touches.length !== 1) return;
+    if (!point || !touch || event.touches.length !== 1) return;
     if (!touch.moved && Math.hypot(point.clientX - touch.x, point.clientY - touch.y) < 10) return;
     touch.moved = true;
     event.preventDefault();

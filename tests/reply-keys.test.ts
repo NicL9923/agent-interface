@@ -144,7 +144,7 @@ describe("which key a turn's rows render under", () => {
       else if (choice === 2) text = random(2) && text !== undefined ? `${text} word` : "Fresh";
       else if (choice === 3 && saved.length)
         saved = saved.filter((_, index) => index !== random(saved.length));
-      else if (choice === 4 && saved.length > 1) saved = [...saved.slice(1), saved[0]];
+      else if (choice === 4 && saved.length > 1) saved = [...saved.slice(1), saved[0]!];
       else if (choice === 5) text = undefined;
       const rows = [question, ...saved, ...(text === undefined ? [] : [live(text)])];
       const result = replyKeys(record, rows);
@@ -152,8 +152,8 @@ describe("which key a turn's rows render under", () => {
       if (new Set(keys).size !== keys.length)
         failures.push(`step ${step}: duplicate key in ${JSON.stringify(keys)}`);
       for (let index = 0; index < rows.length; index++) {
-        const message = rows[index];
-        const key = keys[index];
+        const message = rows[index]!;
+        const key = keys[index]!;
         if (message.interim && key !== message.id)
           failures.push(`step ${step}: interim ${message.id} got ${key}`);
         if (!message.id.endsWith("-inflight")) {
@@ -165,12 +165,13 @@ describe("which key a turn's rows render under", () => {
       // The same rows again change nothing.
       const replay = replyKeys(result.record, rows);
       for (let index = 0; index < rows.length; index++) {
-        if (replay.key(rows[index]) !== keys[index]) {
-          failures.push(`step ${step}: replay changed key for ${rows[index].id}`);
+        const row = rows[index]!;
+        if (replay.key(row) !== keys[index]) {
+          failures.push(`step ${step}: replay changed key for ${row.id}`);
           break;
         }
       }
-      previous = new Map(rows.map((message, index) => [message.id, keys[index]]));
+      previous = new Map(rows.map((message, index) => [message.id, keys[index]!]));
       record = result.record;
     }
     expect(failures).toEqual([]);

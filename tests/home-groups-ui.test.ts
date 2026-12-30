@@ -95,16 +95,16 @@ beforeEach(() => {
     csrfToken: "x",
   } as unknown as Bootstrap;
   catalog = { supported: true, canSend: true, rooms: [supper, quiet, fences] };
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
-    if (path === "/bootstrap?roster=lean") return boot as T;
-    if (path === "/groups") return catalog as T;
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === "/bootstrap?roster=lean") return boot;
+    if (path === "/groups") return catalog;
     if (path.startsWith("/groups/") && path.includes("/log"))
-      return { events: [], cursor: 0, has_more: false } as T;
+      return { events: [], cursor: 0, has_more: false };
     if (path.startsWith("/groups/"))
       return {
         room: catalog.rooms.find((room) => path === `/groups/${room.room_id}`),
         driver_status: { working: false, blocked: false, pending_actions: [] },
-      } as T;
+      };
     if (path.startsWith("/bots/") && path.includes("/conversation"))
       return {
         botId: path.split("/")[2],
@@ -112,8 +112,8 @@ beforeEach(() => {
         approvals: [],
         files: [],
         activity: { state: "idle" },
-      } as T;
-    return null as T;
+      };
+    return null;
   });
   ({ container, root } = mountRoot());
 });
@@ -135,20 +135,23 @@ describe("group chats on home", () => {
       ),
     ).toEqual(["Today", "Outputs", "Lists", "Automations"]);
     const [fence, supperRow, quietRow] = roomRows();
-    expect(fence.querySelector("small")?.textContent).toContain("You: Posts are ordered.");
-    expect(supperRow.querySelector("small")?.textContent).toContain(
+    expect(fence).toBeDefined();
+    expect(supperRow).toBeDefined();
+    expect(quietRow).toBeDefined();
+    expect(fence!.querySelector("small")?.textContent).toContain("You: Posts are ordered.");
+    expect(supperRow!.querySelector("small")?.textContent).toContain(
       "Kitchen companion: The smoker is free Sunday.",
     );
-    expect(supperRow.querySelector("time")).not.toBeNull();
-    expect(quietRow.querySelector("small")?.textContent).toContain("No messages yet");
-    expect(quietRow.querySelector("time")).toBeNull();
+    expect(supperRow!.querySelector("time")).not.toBeNull();
+    expect(quietRow!.querySelector("small")?.textContent).toContain("No messages yet");
+    expect(quietRow!.querySelector("time")).toBeNull();
     // Overlapping faces: two for a pair, three for a bigger room.
     expect(
-      [...fence.querySelectorAll(".avatar-wrap")].map(
+      [...fence!.querySelectorAll(".avatar-wrap")].map(
         (face) => face.getAttribute("aria-label")?.split(":")[0],
       ),
     ).toEqual(["Ranch hand", "Kitchen companion", "Garden planner"]);
-    expect(supperRow.querySelectorAll(".avatar-wrap")).toHaveLength(2);
+    expect(supperRow!.querySelectorAll(".avatar-wrap")).toHaveLength(2);
     expect(
       container.querySelector(".home-list")?.getAttribute("aria-label") ??
         container.querySelector(".bot-section")?.getAttribute("aria-label"),
@@ -177,10 +180,10 @@ describe("group chats on home", () => {
 
   it("opens a room in the main pane like a conversation, and the conversation again from its row", async () => {
     await render();
-    await act(async () => roomRows()[1].click());
+    await act(async () => roomRows()[1]!.click());
     await loaded();
     await advance(20);
-    expect(roomRows()[1].getAttribute("aria-current")).toBe("page");
+    expect(roomRows()[1]!.getAttribute("aria-current")).toBe("page");
     expect(container.querySelector(".chat-header h1")?.textContent).toBe("Supper planning");
     expect(container.querySelector(".chat-header p")?.textContent).toBe(
       "Household · Ranch hand and Kitchen companion",
@@ -190,7 +193,7 @@ describe("group chats on home", () => {
     expect(location.search).toContain("view=group");
     expect(location.search).toContain("room=supper");
     // Picking an assistant leaves the room, and the room row no longer reads as open.
-    await act(async () => rows()[0].click());
+    await act(async () => rows()[0]!.click());
     await advance(20);
     expect(container.querySelector(".group-panel")).toBeNull();
     expect(roomRows().some((row) => row.getAttribute("aria-current") === "page")).toBe(false);
@@ -289,7 +292,7 @@ describe("group chats on home", () => {
     expect(document.activeElement).toBe(plus);
     await act(async () => plus.click());
     await act(async () =>
-      [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')][1].click(),
+      [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')][1]!.click(),
     );
     await loaded();
     expect(container.querySelector('[role="menu"]')).toBeNull();
@@ -346,8 +349,8 @@ describe("group chats on home", () => {
         .click(),
     );
     const items = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    expect(items[0].disabled).toBe(false);
-    expect(items[1].disabled).toBe(true);
+    expect(items[0]!.disabled).toBe(false);
+    expect(items[1]!.disabled).toBe(true);
     expect(container.querySelector('[role="menu"] small')?.textContent).toContain(
       "group coordinator must be running",
     );
@@ -365,9 +368,10 @@ describe("group chats on home", () => {
     catalog = { supported: true, canSend: true, rooms: [] };
     await render();
     const row = [...container.querySelectorAll<HTMLElement>(".room-pending")][0];
-    expect(row.textContent).toContain("Finish creating group");
-    expect(row.textContent).toContain("Garden crew · 2 assistants");
-    await act(async () => row.click());
+    expect(row).toBeDefined();
+    expect(row!.textContent).toContain("Finish creating group");
+    expect(row!.textContent).toContain("Garden crew · 2 assistants");
+    await act(async () => row!.click());
     await loaded();
     expect(container.querySelector(".group-create-sheet h2")?.textContent).toBe(
       "Finish creating group",
@@ -378,7 +382,7 @@ describe("group chats on home", () => {
     history.replaceState(null, "", "/?view=group&room=fences");
     await render();
     expect(container.querySelector(".chat-header h1")?.textContent).toBe("Fence repair");
-    expect(roomRows()[0].getAttribute("aria-current")).toBe("page");
+    expect(roomRows()[0]!.getAttribute("aria-current")).toBe("page");
   });
 
   it("goes to a room from the command palette and offers a new group there", async () => {

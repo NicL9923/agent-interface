@@ -46,7 +46,7 @@ export interface PromptParts {
 export interface PromptBuilderOptions {
   store: Store;
   drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
-  resolvedComputer?: NativeComputerService;
+  resolvedComputer?: NativeComputerService | undefined;
   imageGenerationAvailable: boolean;
   isDeleting: (botId: string) => boolean;
 }

@@ -5,7 +5,6 @@ import {
   MORNING_BRIEF_ROUTINE_NAME,
   checkInSchedule,
   morningBriefCron,
-  scheduleMinutes,
   mainIneligibleReason,
   validCheckInHours,
   validMorningBriefTime,
@@ -35,7 +34,6 @@ import { ianaTimezone, id } from "./schemas.js";
 import { cleanSpeakerName } from "./speaker.js";
 import type { CheckInJob } from "./store-check-ins.js";
 import type { Store } from "./store.js";
-export { scheduleMinutes };
 
 const followUpReview =
   "Call `task_list` for open tasks and the current UTC time (`now`). Compare each `followUpAt` with `now` and show times in the member's timezone. Check the saved notes and recent messages given below for changes or resolution. State the commitment, its source and the next step only when supported by evidence. Respect reminder preferences. Never take external action without explicit authorization.";
@@ -64,13 +62,16 @@ export function morningBriefPrompt(input: { member: string; timezone: string; ti
 }
 
 /** Managed prompts are persisted on save. Refresh them at run time for existing schedules too. */
-export function managedRoutinePrompt(store: Store, routine: Pick<Routine, "botId" | "id">) {
+export function managedRoutinePrompt(
+  store: Store,
+  routine: Pick<Routine, "botId" | "id">,
+): string | undefined {
   const kind = managedRoutineKind(store, routine);
-  if (!kind) return;
+  if (!kind) return undefined;
   const bot = store.managedBots.getManagedBot(routine.botId);
-  if (!bot?.ownerId || bot.shared) return;
+  if (!bot?.ownerId || bot.shared) return undefined;
   const prefs = store.personalState.preferences(bot.ownerId);
-  if (prefs.mainBotId !== bot.id) return;
+  if (prefs.mainBotId !== bot.id) return undefined;
   const member = store.accounts.getUser(bot.ownerId)?.name ?? "this member";
   if (kind === "check-in" && prefs.checkIns?.enabled) {
     const prompt = checkInPrompt({ ...prefs.checkIns, member });
@@ -86,6 +87,7 @@ export function managedRoutinePrompt(store: Store, routine: Pick<Routine, "botId
   }
   if (kind === "morning-brief" && prefs.morningBrief?.enabled)
     return morningBriefPrompt({ ...prefs.morningBrief, member });
+  return undefined;
 }
 
 /**
@@ -362,12 +364,13 @@ export async function clearMainAssistantAfterSharing(
   if (!main && !hasCheckIns && !hasBriefs) return;
   await removeManagedRoutinesForBot(store, runtime, botId);
   if (main)
-    store.personalState.updatePreferences(userId, (current) => ({
-      ...current,
-      mainBotId: current.mainBotId === botId ? undefined : current.mainBotId,
-      checkIns: current.checkIns && { ...current.checkIns, enabled: false },
-      morningBrief: current.morningBrief && { ...current.morningBrief, enabled: false },
-    }));
+    store.personalState.updatePreferences(userId, (current) => {
+      const next = { ...current };
+      if (current.mainBotId === botId) delete next.mainBotId;
+      if (current.checkIns) next.checkIns = { ...current.checkIns, enabled: false };
+      if (current.morningBrief) next.morningBrief = { ...current.morningBrief, enabled: false };
+      return next;
+    });
 }
 
 export function installMainAssistantRoutes(
@@ -433,16 +436,20 @@ export function installMainAssistantRoutes(
         if (changed && previous) {
           await removeManagedRoutinesForBot(store, runtime, previous);
         }
-        store.personalState.updatePreferences(userId, (current) => ({
-          ...current,
-          mainBotId: botId ?? undefined,
-          ...(changed && current.checkIns
-            ? { checkIns: { ...current.checkIns, enabled: false } }
-            : {}),
-          ...(changed && current.morningBrief
-            ? { morningBrief: { ...current.morningBrief, enabled: false } }
-            : {}),
-        }));
+        store.personalState.updatePreferences(userId, (current) => {
+          const next = {
+            ...current,
+            ...(changed && current.checkIns
+              ? { checkIns: { ...current.checkIns, enabled: false } }
+              : {}),
+            ...(changed && current.morningBrief
+              ? { morningBrief: { ...current.morningBrief, enabled: false } }
+              : {}),
+          };
+          if (botId) next.mainBotId = botId;
+          else delete next.mainBotId;
+          return next;
+        });
       });
       return preferences(userId);
     },

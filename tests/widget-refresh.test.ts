@@ -143,7 +143,6 @@ describe("widget refresh pushes", () => {
     // Clearing mainBotId restores favorite order and wakes the device again.
     store.personalState.savePreferences("one", {
       ...defaultPreferences,
-      mainBotId: undefined,
       favorites: ["garden", "kitchen"],
     });
     await tick(WIDGET_REFRESH_MS);

@@ -1,5 +1,11 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
+
+let warningSettings: [SwiftSetting] = [
+  .treatAllWarnings(as: .error),
+  // Keep SDK deprecations non-fatal so future macOS SDK updates do not break builds.
+  .treatWarning("DeprecatedDeclaration", as: .warning),
+]
 
 let package = Package(
   name: "WildBotsMac",
@@ -10,12 +16,12 @@ let package = Package(
   ],
   targets: [
     // Everything that can run headlessly: protocol, policy, confinement, journal, link state machine.
-    .target(name: "WildBotsMacCore"),
+    .target(name: "WildBotsMacCore", swiftSettings: warningSettings),
     // The menu bar app: SwiftUI screens and the macOS services that need a logged-in session.
-    .executableTarget(name: "WildBotsMac", dependencies: ["WildBotsMacCore"]),
-    // Tests share fixtures across tasks freely; the code under test keeps Swift 6 checking.
+    .executableTarget(
+      name: "WildBotsMac", dependencies: ["WildBotsMacCore"], swiftSettings: warningSettings),
     .testTarget(
       name: "WildBotsMacCoreTests", dependencies: ["WildBotsMacCore"], exclude: ["Fixtures"],
-      swiftSettings: [.swiftLanguageMode(.v5)]),
+      swiftSettings: warningSettings),
   ]
 )

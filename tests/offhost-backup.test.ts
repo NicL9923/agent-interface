@@ -23,7 +23,7 @@ import {
   encryptStream,
   readPrivateKey,
   readPublicKey,
-} from "../.agents/tools/bundle-crypto.mjs";
+} from "../.agents/tools/bundle-crypto.ts";
 import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { Store } from "../src/server/store.js";
@@ -287,7 +287,7 @@ describe("off-host backup and restore", () => {
     it("still authenticates the rest, and keeps nothing from a damaged bundle", async () => {
       const long = await longBundle();
       const damaged = Buffer.from(long.bundle);
-      damaged[damaged.length - 1] ^= 1;
+      damaged[damaged.length - 1]! ^= 1;
       long.write(damaged);
       const result = long.restore();
       expect(result.status).toBe(1);
@@ -453,7 +453,7 @@ describe("off-host backup and restore", () => {
     expect(left).toContain("family-photos.wbb");
     expect(left).not.toContain(`${days[0]}.partial`);
     expect(left.filter((name) => name.startsWith("wildbots-2026-01"))).toEqual(
-      [days[10], days[17], days[18], days[19]].sort(),
+      [days[10]!, days[17]!, days[18]!, days[19]!].sort(),
     );
   });
 
@@ -506,7 +506,7 @@ exec bash -c "$command"
       expect(result.status, result.stderr).toBe(0);
       const folder = join(remote, "wild bots");
       expect(bundles(folder)).toHaveLength(1);
-      expect(restore(join(folder, bundles(folder)[0]), join(tmp, "restored")).status).toBe(0);
+      expect(restore(join(folder, bundles(folder)[0]!), join(tmp, "restored")).status).toBe(0);
       const call = read(join(tmp, "ssh.log")).split("\n")[0];
       expect(call).toContain(`-F ${join(home, ".ssh/config")}`);
       expect(call).toContain("-o BatchMode=yes");
@@ -532,6 +532,6 @@ exec bash -c "$command"
 
 function flip(data: Buffer, at: number) {
   const copy = Buffer.from(data);
-  copy[at] ^= 1;
+  copy[at]! ^= 1;
   return copy;
 }

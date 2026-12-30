@@ -28,9 +28,9 @@ export async function runRoutineScript({
   redact,
 }: RoutineScriptOptions): Promise<string> {
   signal.throwIfAborted();
-  const parts = command.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) throw new Error("Routine script command is empty.");
-  const { child, close } = spawnHarnessProcess(parts[0]!, parts.slice(1), { cwd, osUser, env });
+  const [bin, ...args] = command.trim().split(/\s+/).filter(Boolean);
+  if (!bin) throw new Error("Routine script command is empty.");
+  const { child, close } = spawnHarnessProcess(bin, args, { cwd, osUser, env });
   child.stdin.end();
   return new Promise<string>((resolve, reject) => {
     const stdout: Buffer[] = [];

@@ -60,7 +60,7 @@ async function stage(req: FastifyRequest, path: string, limit: number) {
       }
       const hash = createHash("sha256");
       const output = createWriteStream(path, { flags: "wx", mode: 0o600 });
-      part.file.on("data", (bytes) => hash.update(bytes));
+      part.file.on("data", (bytes: Buffer | string) => hash.update(bytes));
       await pipeline(part.file, output);
       if (part.file.truncated || output.bytesWritten > limit) throw tooLarge();
       input = { name: name.name, mime, size: output.bytesWritten, digest: hash.digest("hex") };
@@ -81,7 +81,7 @@ interface Session {
   fingerprint: string;
   paths: string[];
   offset: number;
-  pending?: Promise<FileRef>;
+  pending?: Promise<FileRef> | undefined;
   completed?: FileRef;
   expires: number;
 }

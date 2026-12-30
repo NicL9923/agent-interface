@@ -14,7 +14,7 @@ export const MAX_MIME_LENGTH = 128;
 const BIDI_CONTROL_CHARS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
 
 export function normalizeMime(mime: string): string {
-  return mime.split(";", 1)[0]!.trim().toLowerCase();
+  return (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
 }
 
 export function validateDisplayFilename(

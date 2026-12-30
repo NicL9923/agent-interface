@@ -333,7 +333,7 @@ describe("interactive reply contracts", () => {
         "toggle",
         "textarea",
       ]);
-      expect(card.fields[1].value).toBe("2");
+      expect(card.fields[1]!.value).toBe("2");
       expect(formStart(card)).toEqual({
         city: "",
         nights: "2",
@@ -434,7 +434,7 @@ describe("interactive reply contracts", () => {
           nights: "lots",
           when: "2026-13-01",
           room: "Suite",
-          pets: "yes" as never,
+          pets: "yes",
         }),
       ).toEqual({
         nights: "Enter a number.",

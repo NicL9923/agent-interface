@@ -41,8 +41,8 @@ function createFixture() {
     copyFileSync(join(TOOLS, file), join(repo, ".agents", "tools", file));
   }
   copyFileSync(
-    join(TOOLS, "..", "..", "scripts", "ci-changes.mjs"),
-    join(repo, "scripts", "ci-changes.mjs"),
+    join(TOOLS, "..", "..", "scripts", "ci-changes.ts"),
+    join(repo, "scripts", "ci-changes.ts"),
   );
   writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
 

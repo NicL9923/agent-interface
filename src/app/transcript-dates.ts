@@ -12,14 +12,14 @@ export interface TurnDateDivider {
 
 export interface UnreadAnchor {
   /** ISO timestamp from initial read-through or readPosition's message. */
-  readAt?: string;
+  readAt?: string | undefined;
   /** Initial readPosition.messageId captured when opening the chat. */
-  readMessageId?: string;
+  readMessageId?: string | undefined;
 }
 
 export interface TurnDescriptor {
   /** Primary timestamp of the turn (usually its first dated message). */
-  timestamp?: string;
+  timestamp?: string | undefined;
   /** Message IDs contained in this turn. */
   messageIds: readonly string[];
 }
@@ -129,7 +129,7 @@ export function unreadTurnIndex(
     if (nextIndex >= turns.length) return -1;
     if (readMs !== undefined) {
       for (let index = nextIndex; index < turns.length; index++) {
-        const turnMs = parseTime(turns[index].timestamp)?.getTime();
+        const turnMs = parseTime(turns[index]?.timestamp)?.getTime();
         if (turnMs === undefined || turnMs > readMs) return index;
       }
       return -1;
@@ -187,14 +187,24 @@ export function planTurnDividers(
     unreadAnchor,
     now = Date.now(),
     locale,
-  }: { unreadAnchor?: UnreadAnchor | null; now?: number; locale?: string } = {},
+  }: {
+    unreadAnchor?: UnreadAnchor | null | undefined;
+    now?: number | undefined;
+    locale?: string | undefined;
+  } = {},
 ): TurnDividers {
   let previousDay: string | undefined;
   const days = turns.map((turn): TurnDateDivider | undefined => {
     const key = calendarDayKey(turn.timestamp);
     if (!key || key === previousDay) return undefined;
     previousDay = key;
-    return { key, label: formatDayLabel(turn.timestamp!, { now, locale }) };
+    return {
+      key,
+      label: formatDayLabel(turn.timestamp!, {
+        now,
+        ...(locale !== undefined ? { locale } : {}),
+      }),
+    };
   });
   const unreadIndex = unreadTurnIndex(turns, unreadAnchor);
   return { days, unreadIndex };

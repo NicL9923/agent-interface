@@ -167,20 +167,21 @@ describe("Codex app-server HarnessDriver", () => {
       ],
     });
     // The shared catalog shape: Codex tier IDs become WildBots speeds, efforts become levels.
-    expect(catalog.models[0]).toMatchObject({
+    expect(catalog!.models[0]).toMatchObject({
       reasoning: { levels: ["low", "high"], default: "low" },
       speeds: { tiers: ["normal", "fast"], default: "fast" },
     });
-    expect(catalog.models[1]).toMatchObject({
+    expect(catalog!.models[1]).toMatchObject({
       speeds: { tiers: ["normal", "fast"], default: "normal" },
     });
-    expect(catalog.models[1]).not.toHaveProperty("reasoning");
-    expect(catalog.warning).toBeUndefined();
+    expect(catalog!.models[1]).not.toHaveProperty("reasoning");
+    expect(catalog!.warning).toBeUndefined();
     const [signedOut] = await driver("signed-out").listModels();
-    expect(signedOut.authenticated).toBe(false);
-    expect(signedOut.warning).toBe("Sign in to Codex with ChatGPT or connect an OpenAI API key.");
-    expect(signedOut.models.length).toBeGreaterThan(0);
-    expect(signedOut.models.every((model) => !model.available)).toBe(true);
+    expect(signedOut).toBeDefined();
+    expect(signedOut!.authenticated).toBe(false);
+    expect(signedOut!.warning).toBe("Sign in to Codex with ChatGPT or connect an OpenAI API key.");
+    expect(signedOut!.models.length).toBeGreaterThan(0);
+    expect(signedOut!.models.every((model) => !model.available)).toBe(true);
     await expect(driver("bad-cursor").listModels()).rejects.toThrow("repeated a model list cursor");
   });
 
@@ -510,7 +511,7 @@ describe("Codex accounts", () => {
       env: { OPENAI_API_KEY: "sk-synthetic-openai-key" },
     };
     const [catalog] = await codex.listModels(ctx);
-    expect(catalog.authenticated).toBe(true);
+    expect(catalog!.authenticated).toBe(true);
     await expect(codex.auth?.status?.(ctx)).resolves.toEqual({
       state: "connected",
       accountLabel: "API key",
@@ -889,10 +890,9 @@ for await (const line of rl) {
       supportedReasoningEfforts: ["low", "high"],
       defaultReasoningEffort: "low",
     });
-    const noDefault = makeModel({
+    const { defaultReasoningEffort: _omit, ...noDefault } = makeModel({
       id: "legacy",
       supportedReasoningEfforts: ["low"],
-      defaultReasoningEffort: undefined,
     });
 
     expect(codexEffort("high", astra)).toBe("high");
@@ -964,7 +964,7 @@ for await (const line of rl) {
 `;
     const { driver: customDriver } = createInlineMockDriver(mockScript, { WIRE_LOG: logPath });
     const [catalog] = await customDriver.listModels();
-    expect(catalog.models[0]).toMatchObject({
+    expect(catalog!.models[0]).toMatchObject({
       id: "gpt-6-astra",
       defaultReasoningEffort: "medium",
       reasoning: { levels: ["low", "medium", "high"], default: "medium" },

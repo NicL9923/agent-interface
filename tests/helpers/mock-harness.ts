@@ -14,7 +14,7 @@ import { createHarnessRuntime } from "../../src/server/harness/runtime.js";
 import { Store } from "../../src/server/store.js";
 
 export class MockSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
+  private listener: ((event: HarnessEvent) => void) | undefined;
   readonly turns: HarnessTurnInput[] = [];
   closed = false;
   interrupted = false;
@@ -159,14 +159,18 @@ export function createMockHarnessEnv(
     files,
     backgroundMaintenance: options.backgroundMaintenance ?? false,
     idleSessionTtlMs: options.idleSessionTtlMs ?? 60_000,
-    now: options.now,
-    fallback: options.fallback,
-    fallbackCooldownMs: options.fallbackCooldownMs,
-    defaultMcpServers: options.defaultMcpServers,
-    sharedOsUser: options.sharedOsUser,
-    memberOsUsers: options.memberOsUsers,
-    grantAcl: options.grantAcl,
-    onTurnUsage: options.onTurnUsage,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.fallback !== undefined ? { fallback: options.fallback } : {}),
+    ...(options.fallbackCooldownMs !== undefined
+      ? { fallbackCooldownMs: options.fallbackCooldownMs }
+      : {}),
+    ...(options.defaultMcpServers !== undefined
+      ? { defaultMcpServers: options.defaultMcpServers }
+      : {}),
+    ...(options.sharedOsUser !== undefined ? { sharedOsUser: options.sharedOsUser } : {}),
+    ...(options.memberOsUsers !== undefined ? { memberOsUsers: options.memberOsUsers } : {}),
+    ...(options.grantAcl !== undefined ? { grantAcl: options.grantAcl } : {}),
+    ...(options.onTurnUsage !== undefined ? { onTurnUsage: options.onTurnUsage } : {}),
   });
 
   if (!options.store) {

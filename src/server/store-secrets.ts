@@ -5,7 +5,7 @@ import { serverSecretLiterals } from "./server-secrets.js";
 import type { StoreDatabase } from "./store-database.js";
 
 export type SecretScope = { kind: "bot" | "owner" | "household"; id: string };
-export type SecretBotContext = { botId: string; ownerId?: string; shared: boolean };
+export type SecretBotContext = { botId: string; ownerId?: string | undefined; shared: boolean };
 
 export interface HeadnetVaultClient {
   getSecret(name: string, scope: SecretScope): Promise<string | undefined>;
@@ -107,7 +107,7 @@ function associatedData(scope: SecretScope, name: string): Buffer {
 /** Local writes always use SQLite. The adapter is queried only with scopes visible to the bot. */
 export class SecretRepository {
   private readonly key: Buffer;
-  private readonly headnetVault?: HeadnetVaultClient;
+  private readonly headnetVault?: HeadnetVaultClient | undefined;
   private readonly returnedValues = new Map<string, Set<string>>();
 
   constructor(
@@ -124,7 +124,7 @@ export class SecretRepository {
       key?: string;
       /** When true, refuses to fall back to a database-stored key if `key` is unset. */
       requireKey?: boolean;
-      headnetVault?: HeadnetVaultClient;
+      headnetVault?: HeadnetVaultClient | undefined;
     } = {},
   ) {
     this.headnetVault = headnetVault;
@@ -359,6 +359,7 @@ export class SecretRepository {
       this.returnedValues.set(bot.botId, known);
       return value;
     }
+    return undefined;
   }
 
   hasHeadnetVault(): boolean {

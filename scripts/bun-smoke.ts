@@ -120,7 +120,9 @@ try {
         upload: async (botId, { name, mime, data }) => {
           assert.equal(botId, bot.id);
           assert(!Buffer.isBuffer(data));
-          assert.equal(await readFile(data.paths[0]!, "utf8"), "smoke upload");
+          const firstPath = data.paths[0];
+          assert.ok(firstPath);
+          assert.equal(await readFile(firstPath, "utf8"), "smoke upload");
           return { id: "smoke-file", name, mime, size: data.length };
         },
         close: async () => {

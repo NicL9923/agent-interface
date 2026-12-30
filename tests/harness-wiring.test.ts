@@ -32,7 +32,7 @@ class ProbeOnlyDriver implements HarnessDriver {
   probes = 0;
   result: HarnessProbeResult | Error = { available: true, version: "1.0.0" };
   /** Set by `stall()`: probes wait on it, as they do while a CLI is slow to print its version. */
-  private held?: Promise<void>;
+  private held: Promise<void> | undefined;
 
   /** Later probes answer at once; the ones already waiting keep waiting. */
   resume() {
@@ -237,7 +237,7 @@ describe("createHarnessRuntime routing", () => {
     const roster = await app.inject({ url: "/api/bots", headers });
     expect(roster.statusCode).toBe(200);
     expect(
-      (roster.json() as { id: string; harness?: string }[]).map(({ id, harness }) => ({
+      roster.json<{ id: string; harness?: string }[]>().map(({ id, harness }) => ({
         id,
         harness,
       })),
@@ -361,7 +361,7 @@ describe("createHarnessRuntime harnessOptions", () => {
     await runtime.harnessOptions();
     codex.result = { available: true };
     codex.resume();
-    await runtime.reconnect!();
+    await runtime.reconnect();
     // Only now does the abandoned round answer, with what was true before the install.
     release();
     await new Promise((resolve) => setImmediate(resolve));
@@ -400,7 +400,7 @@ describe("createHarnessRuntime harnessOptions", () => {
     // Explicit reconnect() clears the cache and forces a fresh probe immediately.
     codex.result = { available: false, reason: "missing" };
     grok.result = { available: false, reason: "missing" };
-    const reconnected = await runtime.reconnect!();
+    const reconnected = await runtime.reconnect();
     expect(reconnected).toEqual({
       connected: true,
       code: "ready",

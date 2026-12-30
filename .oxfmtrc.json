@@ -7,6 +7,7 @@
     "ios/AgentInterfaceTests/Avatar/avatar-art.json",
     "ios/AgentInterfaceTests/Motion/avatar-motion.json",
     "src/components/avatar-shape-art.ts",
-    "src/motion.css"
+    "src/motion.css",
+    ".swiftlint.baseline.json"
   ]
 }

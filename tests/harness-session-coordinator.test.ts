@@ -10,7 +10,7 @@ import { HarnessSessionCoordinator } from "../src/server/harness/session-coordin
 import { Store } from "../src/server/store.js";
 
 class FakeSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
+  private listener: ((event: HarnessEvent) => void) | undefined;
   readonly providerSessionId: string;
   closed = false;
   closeError?: Error;
@@ -54,7 +54,7 @@ class FakeDriver implements HarnessDriver {
     supportsSpeed: true,
   };
   readonly opened: FakeSession[] = [];
-  nextOpen?: (spec: HarnessSessionSpec) => Promise<FakeSession>;
+  nextOpen: ((spec: HarnessSessionSpec) => Promise<FakeSession>) | undefined;
 
   async probe() {
     return { available: true };

@@ -4,15 +4,15 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runParallelChecks } from "../scripts/check-parallel.mjs";
-import { formatSlowFilesSummary } from "../scripts/vitest-slow-summary.mjs";
+import { runParallelChecks } from "../scripts/check-parallel.ts";
+import { formatSlowFilesSummary } from "../scripts/vitest-slow-summary.ts";
 
-const SCRIPT = fileURLToPath(new URL("../scripts/check-parallel.mjs", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../scripts/check-parallel.ts", import.meta.url));
 const SLOW_SUMMARY_SCRIPT = fileURLToPath(
-  new URL("../scripts/vitest-slow-summary.mjs", import.meta.url),
+  new URL("../scripts/vitest-slow-summary.ts", import.meta.url),
 );
 
-describe("scripts/check-parallel.mjs", () => {
+describe("scripts/check-parallel.ts", () => {
   let tmp: string;
   let binDir: string;
 
@@ -54,10 +54,11 @@ exit 0
       "build:client",
       "test",
       "check:docs",
+      "knip",
     ]) {
       expect(result.stdout).toMatch(new RegExp(`${name}\\s+PASS\\s+\\d+\\.\\d{2}s`));
     }
-    expect(result.stdout).toContain("All 6 checks passed in ");
+    expect(result.stdout).toContain("All 7 checks passed in ");
     expect(result.stdout).not.toContain("noisy stdout from");
     expect(result.stderr).toBe("");
   });
@@ -84,7 +85,7 @@ esac
     expect(result.stdout).toMatch(/lint\s+FAIL\s+\d+\.\d{2}s/);
     expect(result.stdout).toMatch(/typecheck\s+FAIL\s+\d+\.\d{2}s/);
     expect(result.stdout).toMatch(/format:check\s+PASS\s+\d+\.\d{2}s/);
-    expect(result.stdout).toContain("2 of 6 checks failed: lint, typecheck.");
+    expect(result.stdout).toContain("2 of 7 checks failed: lint, typecheck.");
     expect(result.stdout).not.toContain("quiet passing output from");
 
     expect(result.stderr).toContain("--- FAIL: lint (exit 1,");
@@ -128,7 +129,7 @@ esac
       encoding: "utf8",
     });
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain("6 of 6 checks failed:");
+    expect(result.stdout).toContain("7 of 7 checks failed:");
     // Node names the error code; Bun says the same in words.
     expect(result.stderr).toMatch(/ENOENT|Executable not found/);
   });
@@ -154,7 +155,7 @@ exit 0
 `);
     const result = spawnSync(process.execPath, [SCRIPT], { env, encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("All 6 checks passed in ");
+    expect(result.stdout).toContain("All 7 checks passed in ");
     expect(result.stdout).toContain("Test Files  2 passed (2)");
     expect(result.stdout).toContain("Tests  9 passed | 1 skipped (10)");
     expect(result.stdout).toContain("Duration  1.61s (tests 55%)");
@@ -169,7 +170,7 @@ exit 0
       encoding: "utf8",
     });
     expect(skipped.status, skipped.stderr).toBe(0);
-    expect(skipped.stdout).toContain("All 5 checks passed in ");
+    expect(skipped.stdout).toContain("All 6 checks passed in ");
     expect(skipped.stdout).not.toMatch(/^test\s+PASS/m);
 
     const invalid = spawnSync(process.execPath, [SCRIPT, "--skip", "bogus"], {

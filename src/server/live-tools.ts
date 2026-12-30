@@ -10,7 +10,7 @@ export function isToolSnapshot(calls: ToolCall[]): boolean {
 /** One live turn. Each tool update replaces a flat call and retires the last snapshot. */
 export class LiveTools {
   private readonly calls = new Map<string, ToolCall>();
-  private current?: ToolCall[];
+  private current?: ToolCall[] | undefined;
 
   get size() {
     return this.calls.size;

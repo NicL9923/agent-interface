@@ -143,10 +143,12 @@ function runtimeDouble(calls: string[]) {
     watch: () => () => {},
     watchTurns: () => () => {},
     // Like the runtime, only a genuine signature names the file's assistant.
-    fileBotId: (id: string) =>
-      id.endsWith(".signature")
-        ? JSON.parse(Buffer.from(id.split(".")[0], "base64url").toString()).botId
-        : undefined,
+    fileBotId: (id: string) => {
+      const part = id.split(".")[0];
+      return id.endsWith(".signature") && part
+        ? JSON.parse(Buffer.from(part, "base64url").toString()).botId
+        : undefined;
+    },
     saveRoutine: async (input: { botId: string }) => {
       calls.push("saveRoutine");
       return { ...input, id: "r-new" };
@@ -275,10 +277,10 @@ const request = (method: string, url: string, botId: string) => {
   return {
     method: method as "GET",
     url: query ? `${path}?${query}` : path,
-    payload:
-      method === "GET"
-        ? undefined
-        : {
+    ...(method === "GET"
+      ? {}
+      : {
+          payload: {
             botId,
             profile: botId,
             botIds: [botId, "family"],
@@ -289,6 +291,7 @@ const request = (method: string, url: string, botId: string) => {
             enabled: true,
             recipientIds: [],
           },
+        }),
   };
 };
 const scoped = (url: string) => /^\/api\/bots\/:(id|botId)(\/|$)/.test(url);
@@ -343,8 +346,10 @@ describe("private assistants", () => {
         .filter((route) => route.url.startsWith("/api/") && route.method !== "HEAD")
         .map((route) => `${route.method} ${route.url}`),
     );
-    for (const route of api)
-      if (!scoped(route.split(" ")[1])) expect(assistantRoutes[route], route).toBeDefined();
+    for (const route of api) {
+      const path = route.split(" ")[1] ?? "";
+      if (!scoped(path)) expect(assistantRoutes[route], route).toBeDefined();
+    }
     for (const route of Object.keys(assistantRoutes))
       expect(api.has(route), `${route} is listed but not registered`).toBe(true);
     const app = Fastify(),
@@ -363,7 +368,11 @@ describe("private assistants", () => {
       const scope = assistantRoutes[`${method} ${url}`];
       if (
         method === "HEAD" ||
-        !(scoped(url) || ["body", "query", "file", "routine", "routine and body"].includes(scope))
+        !(
+          scoped(url) ||
+          (scope !== undefined &&
+            ["body", "query", "file", "routine", "routine and body"].includes(scope))
+        )
       )
         continue;
       // The owner's pass below may have deleted or reshaped it.
@@ -1555,7 +1564,7 @@ describe("private assistant redaction across tools, restarts and failed creation
           id: `missing-${name}`,
           name,
           status: "completed",
-          arguments: rawArgs,
+          ...(rawArgs !== undefined ? { arguments: rawArgs } : {}),
           result: "Opaque result",
         });
         expect(redacted.arguments).toBe(JSON.stringify({ target: "another member's assistant" }));

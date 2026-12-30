@@ -19,7 +19,7 @@ vi.mock("../src/server/harness/process-spawn.js", async (load) => {
       args: readonly string[],
       { osUser, ...options }: Parameters<typeof real.spawnHarnessProcess>[2],
     ) => {
-      launches.push({ args, osUser });
+      launches.push({ args, ...(osUser !== undefined ? { osUser } : {}) });
       return real.spawnHarnessProcess(command, args, {
         ...options,
         env: { ...options.env, FAKE_ACCOUNT_HOME: accountHome.path },

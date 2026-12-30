@@ -21,7 +21,7 @@ import {
   validateDocApiRoutes,
   validateDocEnvVars,
   type DocBudgetConfig,
-} from "../scripts/check-doc-budget.mjs";
+} from "../scripts/check-doc-budget.ts";
 
 const tempDirs: string[] = [];
 
@@ -415,7 +415,7 @@ describe("documentation budget and Markdown link guard", () => {
   });
 
   it("refuses CLI flags such as --write so budget changes stay deliberate hand edits", () => {
-    const scriptPath = fileURLToPath(new URL("../scripts/check-doc-budget.mjs", import.meta.url));
+    const scriptPath = fileURLToPath(new URL("../scripts/check-doc-budget.ts", import.meta.url));
     let failed = false;
     try {
       execFileSync(process.execPath, [scriptPath, "--write"], {

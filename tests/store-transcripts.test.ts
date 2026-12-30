@@ -62,8 +62,8 @@ describe("transcript repository", () => {
     expect(transcripts.messageSeq(otherBot, "other")).toBe(1);
     expect(latest).toMatchObject({
       hasMore: true,
-      oldestSeq: latest.messages[0].seq,
-      newestSeq: latest.messages[1].seq,
+      oldestSeq: latest.messages[0]!.seq,
+      newestSeq: latest.messages[1]!.seq,
     });
     expect(latest.oldestSeq).toBeLessThan(latest.newestSeq!);
     const previous = transcripts.listPage(bot, { limit: 2, beforeSeq: latest.oldestSeq! });
@@ -81,7 +81,7 @@ describe("transcript repository", () => {
       .prepare(
         "EXPLAIN QUERY PLAN SELECT * FROM transcript_messages WHERE bot_id=? AND seq<? ORDER BY seq DESC LIMIT ?",
       )
-      .all(bot, latest.oldestSeq!, 3)
+      .all(bot, latest.oldestSeq, 3)
       .map(({ detail }) => detail)
       .join("\n");
     expect(plan).toMatch(
@@ -107,7 +107,7 @@ describe("transcript repository", () => {
     store.transcripts.appendMessages(otherBot, [message("private", { files })], runtime);
     const prepare = vi.spyOn(store.db, "prepare");
     expect(ids(store.transcripts.listFilesBeforeSeq(bot, 5))).toEqual(["first", "second"]);
-    const sql = prepare.mock.calls[0][0];
+    const sql = prepare.mock.calls[0]![0];
     const plan = store.db
       .prepare("EXPLAIN QUERY PLAN " + sql)
       .all(bot, 5)
@@ -179,9 +179,9 @@ describe("transcript repository", () => {
     ).toMatchObject({ messageCount: 3, lastMessageId: "new", lastSyncedAt: 120 });
     const page = transcripts.listPage(bot, { limit: 3 });
     expect(ids(page.messages)).toEqual(["same", "later", "new"]);
-    expect(page.messages[0]).toMatchObject({ seq: first.seq, text: "edited", updatedAt: 120 });
+    expect(page.messages[0]).toMatchObject({ seq: first!.seq, text: "edited", updatedAt: 120 });
     expect(page.messages[2]).toMatchObject({ text: "last version" });
-    expect(page.messages[2].seq).toBeGreaterThan(page.messages[1].seq);
+    expect(page.messages[2]!.seq).toBeGreaterThan(page.messages[1]!.seq);
   });
 
   it("round-trips message metadata and clears optional fields when an upsert omits them", () => {
@@ -245,9 +245,9 @@ describe("transcript repository", () => {
     const after = transcripts.listPage(bot, { limit: 10 });
     expect(ids(after.messages)).toEqual(["keep", "last", "move", "captured"]);
     expect(after.oldestSeq).toBe(before.oldestSeq);
-    expect(after.messages[1].seq).toBe(before.newestSeq);
-    expect(after.messages[2].seq).toBeGreaterThan(before.newestSeq!);
-    expect(after.messages[3].text).toBe("latest snapshot value");
+    expect(after.messages[1]!.seq).toBe(before.newestSeq);
+    expect(after.messages[2]!.seq).toBeGreaterThan(before.newestSeq!);
+    expect(after.messages[3]!.text).toBe("latest snapshot value");
     transcripts.replaceFromSnapshot(bot, replacement, runtime);
     expect(transcripts.listPage(bot, { limit: 10 })).toEqual(after);
     expect(transcripts.search([bot], "keep obsolete", { limit: 10 })).toEqual([]);
@@ -523,7 +523,7 @@ it("indexes visible attachment names with message text, never signed links or fi
   transcripts.appendMessages(otherBot, [message("other", { files: [attachment] })], runtime);
   const search = (q: string) => transcripts.search([bot], q, { limit: 5 });
   expect(search("budget paddock angstrom")).toMatchObject([{ messageId: "first" }]);
-  expect(search("paddock")[0].snippet).toContain("[Paddock]");
+  expect(search("paddock")[0]!.snippet).toContain("[Paddock]");
   expect(search("unlisted")).toEqual([]);
   expect(search("hidden")).toEqual([]);
   transcripts.appendMessages(

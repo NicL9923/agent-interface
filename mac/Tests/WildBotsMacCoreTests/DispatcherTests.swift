@@ -124,9 +124,10 @@ final class DispatcherTests: XCTestCase {
   func testAMalformedInvokeGetsAJournaledInvalidArgumentsResult() async throws {
     let dispatcher = try dispatcher()
     let message = LinkCodec.decode(#"{"type":"invoke","id":"bad","assistantId":"patch","action":"run"}"#)
-    let first = await dispatcher.handle(message)
-    XCTAssertEqual(first?.id, "bad")
-    assertFailure(first!.outcome, .invalidArguments, containing: "scheduled flag")
+    let response = await dispatcher.handle(message)
+    let first = try XCTUnwrap(response)
+    XCTAssertEqual(first.id, "bad")
+    assertFailure(first.outcome, .invalidArguments, containing: "scheduled flag")
     XCTAssertEqual(journal.unacknowledged().map(\.id), ["bad"])
     let ackAnswer = await dispatcher.handle(.ack(id: "bad"))
     XCTAssertNil(ackAnswer)
@@ -136,7 +137,8 @@ final class DispatcherTests: XCTestCase {
     let dispatcher = try dispatcher()
     var running: [Task<ActionOutcome, Never>] = []
     for index in 0..<4 {
-      running.append(Task { await dispatcher.handle(self.invoke("s\(index)", "screenshot", [:])) })
+      let invocation = invoke("s\(index)", "screenshot", [:])
+      running.append(Task { await dispatcher.handle(invocation) })
     }
     try await waitUntil { self.screenshots.count == 4 }
     XCTAssertEqual(dispatcher.activeCount, 4)
@@ -160,7 +162,8 @@ final class DispatcherTests: XCTestCase {
 
   func testPauseStopsARunningCommand() async throws {
     let dispatcher = try dispatcher()
-    let task = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 60"])) }
+    let invocation = invoke("r1", "run", ["command": "sleep 60"])
+    let task = Task { await dispatcher.handle(invocation) }
     try await waitUntil { dispatcher.activeCount == 1 }
     try await Task.sleep(nanoseconds: 300_000_000)
     dispatcher.cancelAll()
@@ -170,8 +173,10 @@ final class DispatcherTests: XCTestCase {
 
   func testCancelByIdStopsOnlyTheTargetedActionWithoutPausingTheMac() async throws {
     let dispatcher = try dispatcher()
-    let first = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 60"])) }
-    let second = Task { await dispatcher.handle(self.invoke("r2", "run", ["command": "sleep 0.6 && echo still-alive"])) }
+    let firstInvocation = invoke("r1", "run", ["command": "sleep 60"])
+    let secondInvocation = invoke("r2", "run", ["command": "sleep 0.6 && echo still-alive"])
+    let first = Task { await dispatcher.handle(firstInvocation) }
+    let second = Task { await dispatcher.handle(secondInvocation) }
     try await waitUntil { dispatcher.activeCount == 2 }
     dispatcher.cancel(id: "unknown")
     dispatcher.cancel(id: "r1")
@@ -209,7 +214,8 @@ final class DispatcherTests: XCTestCase {
     policy.grants.append(Grant(assistantId: "helper", assistantName: "Helper", abilities: [.run]))
     let live = LivePolicy(policy)
     let dispatcher = try changing(live)
-    let stopped = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 5"])) }
+    let stoppedInvocation = invoke("r1", "run", ["command": "sleep 5"])
+    let stopped = Task { await dispatcher.handle(stoppedInvocation) }
     let kept = Task {
       await dispatcher.handle(
         Invocation(
@@ -233,7 +239,8 @@ final class DispatcherTests: XCTestCase {
     for (name, change) in changes {
       let live = LivePolicy(policy)
       let dispatcher = try changing(live)
-      let task = Task { await dispatcher.handle(self.invoke(name, "run", ["command": "sleep 5"], scheduled: true)) }
+      let invocation = invoke(name, "run", ["command": "sleep 5"], scheduled: true)
+      let task = Task { await dispatcher.handle(invocation) }
       try await waitUntil { dispatcher.activeCount == 1 }
       live.change(change)
       dispatcher.policyChanged()
@@ -262,7 +269,8 @@ final class DispatcherTests: XCTestCase {
   func testAPauseInTheSettingsStopsActionsAsAPause() async throws {
     let live = LivePolicy(policy)
     let dispatcher = try changing(live)
-    let running = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 5"])) }
+    let runningInvocation = invoke("r1", "run", ["command": "sleep 5"])
+    let running = Task { await dispatcher.handle(runningInvocation) }
     try await waitUntil { dispatcher.activeCount == 1 }
     live.change { $0.paused = true }
     dispatcher.policyChanged()
@@ -403,9 +411,9 @@ final class DispatcherTests: XCTestCase {
     let expected = try SafeFiles.sha256(fd: fd, size: size, display: "big.bin")
     close(fd)
     let dispatcher = try dispatcher()
+    let invocation = invoke("w1", "write_file", ["path": "big.bin", "content": "small", "expectedSha256": .string(expected)])
     let task = Task {
-      await dispatcher.handle(
-        self.invoke("w1", "write_file", ["path": "big.bin", "content": "small", "expectedSha256": .string(expected)]))
+      await dispatcher.handle(invocation)
     }
     try await waitUntil { dispatcher.activeCount == 1 }
     dispatcher.cancelAll()
@@ -415,7 +423,8 @@ final class DispatcherTests: XCTestCase {
 
   func testPauseDuringAScreenshotKeepsTheImageFromLeaving() async throws {
     let dispatcher = try dispatcher()
-    let task = Task { await dispatcher.handle(self.invoke("s1", "screenshot", [:])) }
+    let invocation = invoke("s1", "screenshot", [:])
+    let task = Task { await dispatcher.handle(invocation) }
     try await waitUntil { self.screenshots.count == 1 }
     dispatcher.cancelAll()
     screenshots.release()
@@ -475,12 +484,13 @@ final class DispatcherTests: XCTestCase {
     runner.killGrace = 10
     let dispatcher = try dispatcher(runner: runner)
     let pgidFile = box.granted + "/stubborn.pgid"
+    let invocation = invoke("stubborn", "run", ["command": .string("trap '' TERM; echo $$ > '\(pgidFile)'; sleep 30")])
     let task = Task {
-      await dispatcher.handle(
-        self.invoke("stubborn", "run", ["command": .string("trap '' TERM; echo $$ > '\(pgidFile)'; sleep 30")]))
+      await dispatcher.handle(invocation)
     }
     try await waitUntil { self.box.read(pgidFile)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
-    let pgid = try XCTUnwrap(pid_t(box.read(pgidFile)!.trimmingCharacters(in: .whitespacesAndNewlines)))
+    let pgidText = try XCTUnwrap(box.read(pgidFile)).trimmingCharacters(in: .whitespacesAndNewlines)
+    let pgid = try XCTUnwrap(pid_t(pgidText))
     XCTAssertEqual(kill(-pgid, 0), 0, "process group should be alive before stopAndWait")
 
     let started = Date()

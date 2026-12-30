@@ -60,7 +60,7 @@ const startRegistration = (row: StartRow): LiveActivityStartRegistration => ({
   token: row.token,
   environment: row.environment,
   scope: row.scope,
-  started: JSON.parse(row.started),
+  started: JSON.parse(row.started) as CoveredRun[],
   dismissed: row.dismissed === 1,
   localAt: row.local_at,
 });
@@ -331,10 +331,10 @@ export class DeviceRepository {
       userId: row.user_id,
       token: row.token,
       environment: row.environment,
-      armed: JSON.parse(row.armed),
+      armed: JSON.parse(row.armed) as string[],
       armedAt: row.armed_at,
-      lastState: row.last_state ? JSON.parse(row.last_state) : undefined,
-      sentState: row.sent_state ? JSON.parse(row.sent_state) : undefined,
+      ...(row.last_state ? { lastState: JSON.parse(row.last_state) as LiveState } : {}),
+      ...(row.sent_state ? { sentState: JSON.parse(row.sent_state) as LiveState } : {}),
       sentAt: row.sent_at,
       failures: row.failures,
     }));

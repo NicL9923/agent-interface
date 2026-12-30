@@ -118,13 +118,8 @@ export function generateTotpCode(secret: string, nowMs = Date.now()): string {
   const counterBuf = Buffer.alloc(8);
   counterBuf.writeBigUInt64BE(BigInt(counter));
   const digest = createHmac("sha1", key).update(counterBuf).digest();
-  const offset = digest[digest.length - 1]! & 0x0f;
-  const code =
-    (((digest[offset]! & 0x7f) << 24) |
-      ((digest[offset + 1]! & 0xff) << 16) |
-      ((digest[offset + 2]! & 0xff) << 8) |
-      (digest[offset + 3]! & 0xff)) %
-    1_000_000;
+  const offset = (digest[digest.length - 1] ?? 0) & 0x0f;
+  const code = (digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
   return String(code).padStart(6, "0");
 }
 
@@ -186,7 +181,7 @@ export function createVaultMcpTools({
     return items;
   }
 
-  const originsOf = (login: { origin: string; allowedOrigins?: string[] }) => [
+  const originsOf = (login: { origin: string; allowedOrigins?: string[] | undefined }) => [
     ...new Set([login.origin, ...(login.allowedOrigins ?? [])]),
   ];
 
@@ -203,7 +198,10 @@ export function createVaultMcpTools({
         if (name === "vault_list_logins") {
           const parsed = emptySchema.safeParse(args ?? {});
           if (!parsed.success)
-            return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+            return toolFailure(
+              "invalid_arguments",
+              parsed.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const logins = loadLogins(ctx).map((item) => ({
             id: item.id,
             label: item.label,
@@ -226,7 +224,10 @@ export function createVaultMcpTools({
             return toolFailure("browser_unavailable", "The shared browser is not configured.");
           const parsed = fillLoginSchema.safeParse(args ?? {});
           if (!parsed.success)
-            return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+            return toolFailure(
+              "invalid_arguments",
+              parsed.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const login = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
           if (!login || !login.password)
             return toolFailure(
@@ -275,7 +276,10 @@ export function createVaultMcpTools({
             return toolFailure("browser_unavailable", "The shared browser is not configured.");
           const parsed = fillTotpSchema.safeParse(args ?? {});
           if (!parsed.success)
-            return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+            return toolFailure(
+              "invalid_arguments",
+              parsed.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const login = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
           if (!login)
             return toolFailure(
@@ -329,7 +333,10 @@ export function createVaultMcpTools({
             );
           const parsed = requestLoginSchema.safeParse(args ?? {});
           if (!parsed.success)
-            return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+            return toolFailure(
+              "invalid_arguments",
+              parsed.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const origin = normalizeVaultOrigin(parsed.data.origin);
           const outcome = await onRequestLogin(
             {
@@ -364,7 +371,10 @@ export function createVaultMcpTools({
             );
           const parsed = requestCodeSchema.safeParse(args ?? {});
           if (!parsed.success)
-            return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+            return toolFailure(
+              "invalid_arguments",
+              parsed.error.issues[0]?.message ?? "Invalid arguments.",
+            );
           const origin = normalizeVaultOrigin(parsed.data.origin);
           const outcome = await onRequestCode(
             {

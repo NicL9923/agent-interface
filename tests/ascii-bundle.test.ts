@@ -65,7 +65,7 @@ describe("asciiBundle", () => {
     const result = escape(code, map);
     expect(result.code).toBe("/*! \\u00e4 */x();/*\\u00e9*/y()\nz()\n\\u00f1()");
     const after = new SourceMap(result.map!);
-    const column = (line: number, token: string) => result.code.split("\n")[line].indexOf(token);
+    const column = (line: number, token: string) => result.code.split("\n")[line]!.indexOf(token);
     expect(column(0, "x")).toBe(13);
     expect(after.findEntry(0, column(0, "x"))).toMatchObject({
       generatedColumn: 13,

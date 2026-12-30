@@ -13,6 +13,10 @@ export function isAgentExchange(message: Message) {
 }
 const isHandoffCall = (message: Message) =>
   !!message.toolCall && isBotHandoffTool(message.toolCall.name);
+const withoutToolCall = (message: Message): Message => {
+  const { toolCall: _, ...rest } = message;
+  return rest;
+};
 /** An assistant can narrate a handoff and make its tool call in the same saved row. Keep both. */
 export function exchangeMessage(message: Message): Message | undefined {
   const narration =
@@ -20,31 +24,31 @@ export function exchangeMessage(message: Message): Message | undefined {
   const handoff = isHandoffCall(message);
   if (isAgentExchange(message) && !handoff) {
     if (message.toolCall && !narration) return undefined;
-    return message.toolCall ? { ...message, toolCall: undefined } : message;
+    return message.toolCall ? withoutToolCall(message) : message;
   }
   if (isAgentExchange(message) && !narration) return message;
   if (!handoff) return undefined;
+  const { files: _, ...rest } = message;
   return {
-    ...message,
+    ...rest,
     id: `agent-call:${message.id}`,
     role: "tool",
     text: "",
-    files: undefined,
     origin: { kind: "agent", visibility: "activity" },
   };
 }
 /** Provenance can also mark an assistant's ordinary tool calls as agent activity. Keep those in work. */
 export function exchangeWork(message: Message): Message | undefined {
   if (isAgentExchange(message) && message.toolCall && !isHandoffCall(message)) {
-    return { ...message, role: "tool", text: "", origin: undefined, files: undefined };
+    const { origin: _origin, files: _files, ...rest } = message;
+    return { ...rest, role: "tool", text: "" };
   }
   return exchangeMessage(message) ? undefined : message;
 }
 /** One saved row can contain a reply and a handoff, or a reply and an ordinary tool call. */
 export function exchangeDisplay(message: Message): Message[] {
   const exchange = exchangeMessage(message);
-  if (exchange && exchange.id !== message.id)
-    return [{ ...message, toolCall: undefined }, exchange];
+  if (exchange && exchange.id !== message.id) return [withoutToolCall(message), exchange];
   if (isAgentExchange(message) && message.toolCall && !isHandoffCall(message)) {
     const work = { ...exchangeWork(message)!, id: `agent-tool:${message.id}` };
     return exchange ? [exchange, work] : [work];
@@ -113,8 +117,9 @@ function exchange(message: Message, recipient: string, bots: Bot[], currentBotId
     const namedTarget = handoffTarget(message.toolCall?.arguments);
     if (namedTarget) target = namedTarget;
     try {
-      const args = JSON.parse(message.toolCall?.arguments || "{}");
-      if (typeof args.message === "string") body = args.message;
+      const args: unknown = JSON.parse(message.toolCall?.arguments || "{}");
+      if (args && typeof args === "object" && "message" in args && typeof args.message === "string")
+        body = args.message;
     } catch {
       /* Keep the native result available. */
     }
@@ -142,7 +147,7 @@ function exchange(message: Message, recipient: string, bots: Bot[], currentBotId
     receiver: incoming ? here : other,
   };
 }
-type Participant = { bot?: Bot; name: string };
+type Participant = { bot?: Bot | undefined; name: string };
 function ExchangeRoute({ sender, receiver }: { sender: Participant; receiver: Participant }) {
   const face = (person: Participant) =>
     person.bot ? (
@@ -187,7 +192,8 @@ export function exchangeRuns(messages: Message[]): Message[][] {
   const shown = messages.flatMap(exchangeDisplay);
   for (const message of shown) {
     const last = runs.at(-1);
-    if (last && isAgentExchange(message) && isAgentExchange(last[0])) last.push(message);
+    const first = last?.[0];
+    if (last && first && isAgentExchange(message) && isAgentExchange(first)) last.push(message);
     else runs.push([message]);
   }
   return runs;

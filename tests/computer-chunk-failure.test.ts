@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   quietConsoleErrors();
-  vi.mocked(write).mockResolvedValue({} as never);
+  vi.mocked(write).mockResolvedValue({});
   ({ container, root } = mountRoot());
 });
 const open = () =>
@@ -68,12 +68,12 @@ const open = () =>
 
 describe("retired terminal and desktop chunks", () => {
   it("end the desktop in the reload notice instead of reconnecting forever", async () => {
-    vi.mocked(api).mockResolvedValue(computer(true) as never);
+    vi.mocked(api).mockResolvedValue(computer(true));
     vi.mocked(write).mockResolvedValue({
       path: "/api/computer/desktop/ws?ticket=d",
       viewerId: "viewer",
       expiresAt: "future",
-    } as never);
+    });
     await open();
     await advance(100);
     expect(container.querySelector("[role=alert]")?.textContent).toContain("could not load");
@@ -84,13 +84,13 @@ describe("retired terminal and desktop chunks", () => {
   });
 
   it("end the terminal in the reload notice instead of reconnecting forever", async () => {
-    vi.mocked(api).mockResolvedValue(computer(false) as never);
+    vi.mocked(api).mockResolvedValue(computer(false));
     vi.mocked(write).mockResolvedValue({
       path: "/api/computer/terminal/ws?ticket=t",
       sessionId: "shell",
       target: "nicolas@ranch",
       expiresAt: "future",
-    } as never);
+    });
     await open();
     await advance(100);
     await act(async () =>

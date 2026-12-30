@@ -3,7 +3,7 @@ name: Checks
 # Every pull request and push to main runs this. A branch rule should require only the last job,
 # `Required checks`, which scripts/deploy.ts also looks for. GitHub leaves a required check pending
 # forever when a path filter keeps its workflow from running, so this one has none and skips single
-# jobs instead (scripts/ci-changes.mjs). The Node job always runs.
+# jobs instead (scripts/ci-changes.ts). The Node job always runs.
 on:
   pull_request:
   push:
@@ -44,7 +44,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.before }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/ci-changes.mjs
+        run: node scripts/ci-changes.ts
 
   application:
     name: Node (.node-version)
@@ -62,7 +62,23 @@ jobs:
       - name: Check Xcode project sync
         run: node ios/tools/generate-project.mjs --check
       - name: Lint, format, typecheck, build and docs in parallel
-        run: node scripts/check-parallel.mjs --skip test
+        run: node scripts/check-parallel.ts --skip test
+      - name: Lint shell scripts
+        run: pnpm run lint:shell
+      - name: Lint GitHub workflows
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          dir="${RUNNER_TEMP}/actionlint"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$archive"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$dir"
+          tar -xzf "$archive" -C "$dir" actionlint
+          "${dir}/actionlint" -color -config-file .github/actionlint.yaml .github/workflows/*.yml
 
   tests:
     name: Unit tests (${{ matrix.shard }}/3)
@@ -82,7 +98,7 @@ jobs:
         run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile="${RUNNER_TEMP}/vitest-report.json"
       - name: Summarize slowest test files
         if: ${{ always() }}
-        run: node scripts/vitest-slow-summary.mjs "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3"
+        run: node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3"
 
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.
@@ -102,7 +118,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bun="$(node scripts/pinned-bun.mjs)"
+          bun="$(node scripts/pinned-bun.ts)"
           dirname "$bun" >> "$GITHUB_PATH"
       - name: Build server bundle for Bun
         run: pnpm run build:server:bun
@@ -112,14 +128,9 @@ jobs:
         run: pnpm run smoke:bun
       - name: Run Bun server build suite
         run: pnpm exec vitest run tests/bun-server-build.test.ts
-      # Non-blocking until it has a record here. tests/bun-exclusions.ts lists what it skips and why.
+      # tests/bun-exclusions.ts lists what it skips and why.
       - name: Run the server tests under Bun
-        id: bun-tests
-        continue-on-error: true
         run: pnpm run test:bun
-      - name: Flag a non-blocking failure
-        if: ${{ steps.bun-tests.outcome == 'failure' }}
-        run: echo "::warning title=Server tests under Bun::Some failed. This does not block yet; see the step log."
 
   browser:
     # A real browser against the built client and the real server, over a scripted assistant runtime.

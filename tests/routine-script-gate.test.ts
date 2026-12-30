@@ -64,7 +64,7 @@ const person = (member: "one" | "two", confirmed: boolean, now?: number) =>
   signIn(created.store, origin, `local-${member}`, {
     email: `${member}@localhost.invalid`,
     confirmed,
-    now,
+    ...(now !== undefined ? { now } : {}),
   });
 const admin = () => person("one", true);
 const save = (headers: Record<string, string>, payload: object, id?: string) =>
@@ -100,7 +100,7 @@ describe("saving a routine that runs a script", () => {
     rows[0] = { ...rows[0]!, enabled: true };
     const paused = { ...scripted, enabled: false, roomIds: undefined };
     expect((await save(person("two", false), paused, "script1")).statusCode).toBe(200);
-    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+    expect(saveRoutine.mock.calls[0]![2]).toStrictEqual({
       recipientIds: [],
       onAtomicCommit: expect.any(Function),
     });
@@ -123,7 +123,7 @@ describe("saving a routine that runs a script", () => {
 
   it("is allowed to a confirmed administrator, who is recorded", async () => {
     expect((await save(admin(), scripted)).statusCode).toBe(200);
-    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+    expect(saveRoutine.mock.calls[0]![2]).toStrictEqual({
       scriptAuthorId: "local-one",
       recipientIds: [],
       onAtomicCommit: expect.any(Function),
@@ -132,7 +132,7 @@ describe("saving a routine that runs a script", () => {
     expect((await save(admin(), { ...scripted, script: "other.sh" }, "script1")).statusCode).toBe(
       200,
     );
-    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+    expect(saveRoutine.mock.calls[0]![2]).toStrictEqual({
       scriptAuthorId: "local-one",
       recipientIds: [],
       onAtomicCommit: expect.any(Function),

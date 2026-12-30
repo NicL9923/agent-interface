@@ -104,7 +104,7 @@ function messageFromRow(row: MessageRow, owner: string | undefined): TranscriptM
     ...(row.tool_call_json === null
       ? {}
       : { toolCall: toolCallFromRow(row.tool_call_json, row.text) }),
-    ...(row.files_json === null ? {} : { files: JSON.parse(row.files_json) }),
+    ...(row.files_json === null ? {} : { files: JSON.parse(row.files_json) as FileRef[] }),
     ...(row.sender_id === null ? {} : { sender: { id: row.sender_id, name: row.sender_name! } }),
     ...(row.origin_json === null ? {} : { origin: readOrigin(row.origin_json, owner) }),
     ...(row.steered === null ? {} : { steered: Boolean(row.steered) }),
@@ -128,7 +128,7 @@ const fileRevisionSchema = `
     .map(
       ([event, row, when]) => `
   CREATE TEMP TRIGGER IF NOT EXISTS transcript_file_revision_${event}
-  AFTER ${event.toUpperCase()} ON main.transcript_messages WHEN ${when} BEGIN
+  AFTER ${(event ?? "").toUpperCase()} ON main.transcript_messages WHEN ${when} BEGIN
     INSERT INTO transcript_file_revisions VALUES(${row}.bot_id,1)
     ON CONFLICT(bot_id) DO UPDATE SET revision=revision+1;
   END;`,
@@ -305,8 +305,9 @@ export class TranscriptRepository {
             )
             .all(botId, afterSeq, limit + 1)
     ) as MessageRow[];
+    const cursor = rows.length > limit ? rows[limit - 1] : undefined;
     return {
-      ...(rows.length > limit ? { nextAfterSeq: rows[limit - 1]!.seq } : {}),
+      ...(cursor ? { nextAfterSeq: cursor.seq } : {}),
       offset,
       hasMore: rows.length > limit,
       messages: this.messages(botId, rows.slice(0, limit)),
@@ -505,7 +506,10 @@ export class TranscriptRepository {
     const kind = options.kind ?? "all";
     const addRow = (row: MessageRow & { bot_id: string }) => {
       let map = byBot.get(row.bot_id);
-      if (!map) byBot.set(row.bot_id, (map = new Map()));
+      if (!map) {
+        map = new Map();
+        byBot.set(row.bot_id, map);
+      }
       map.set(row.seq, row);
     };
 
@@ -704,7 +708,11 @@ export class TranscriptRepository {
       if (isActivityMessage(message) || !message.text.trim()) continue;
       const text = excerpt(markdownPlain(message.text), 160);
       if (text) {
-        preview = { messageId: message.id, text, at: message.createdAt };
+        preview = {
+          messageId: message.id,
+          text,
+          ...(message.createdAt !== undefined ? { at: message.createdAt } : {}),
+        };
         break;
       }
     }

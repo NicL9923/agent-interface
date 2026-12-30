@@ -69,41 +69,42 @@ export function ModelSelector({
 }: {
   value: ModelChoice;
   /** Renders only the searchable list, for the chat header's model popover. */
-  inline?: boolean;
-  profile?: string;
+  inline?: boolean | undefined;
+  profile?: string | undefined;
   /** Pass "all" to load models across every registered harness. */
-  scope?: "bot" | "all";
+  scope?: "bot" | "all" | undefined;
   /** Filter or load models for a specific harness (e.g. while editing harness in Bot Settings). */
-  harness?: string;
+  harness?: string | undefined;
   /** The assistant's currently saved harness, to badge cross-harness switches. */
-  currentHarness?: string;
+  currentHarness?: string | undefined;
   /** Disables switching to a different harness (e.g. while a turn is running). */
-  crossHarnessDisabled?: boolean;
+  crossHarnessDisabled?: boolean | undefined;
   /** Preview models for a specific model account. */
-  credentialId?: string;
+  credentialId?: string | undefined;
   /** Whether the assistant being created or edited is shared with the household. */
-  shared?: boolean;
+  shared?: boolean | undefined;
   /** Increment to force a cache-bypassing refresh after connecting a provider. */
-  refreshToken?: number;
+  refreshToken?: number | undefined;
   favorites: ModelChoice[];
   disabled: boolean;
   onChange: (choice: ModelChoice) => void;
   onFavoritesSaved: () => void;
-  onCatalog?: (catalog: ModelCatalog) => void;
-  onConnectProvider?: (harness: NativeHarnessKind, provider: ModelProvider) => void;
+  onCatalog?: ((catalog: ModelCatalog) => void) | undefined;
+  onConnectProvider?: ((harness: NativeHarnessKind, provider: ModelProvider) => void) | undefined;
 }) {
   const labelId = useId();
+  const searchId = useId();
   const listRef = useRef<HTMLDivElement>(null);
-  const queryParams = useMemo(
-    () => ({
-      botId: profile || undefined,
+  const queryParams = useMemo(() => {
+    const sharedParam: "1" | "0" = shared ? "1" : "0";
+    return {
+      ...(profile ? { botId: profile } : {}),
       ...(scope ? { scope } : {}),
       ...(harness ? { harness } : {}),
       ...(credentialId ? { credentialId } : {}),
-      ...(shared !== undefined ? { shared: (shared ? "1" : "0") as "1" | "0" } : {}),
-    }),
-    [profile, scope, harness, credentialId, shared],
-  );
+      ...(shared !== undefined ? { shared: sharedParam } : {}),
+    };
+  }, [profile, scope, harness, credentialId, shared]);
   const cacheKey = modelCatalogKey(queryParams);
   const [catalog, setCatalog] = useState<ModelCatalog | undefined>(() =>
     getCachedModelCatalog(cacheKey),
@@ -342,8 +343,15 @@ export function ModelSelector({
     model: model.id,
     ...(provider.harness ? { harness: provider.harness } : {}),
   });
-  const isSelected = (choice: ModelChoice) =>
-    sameChoice({ ...value, harness: value.harness ?? effectiveHarness }, choice);
+  const isSelected = (choice: ModelChoice) => {
+    const resolvedHarness = value.harness ?? effectiveHarness;
+    return sameChoice(
+      resolvedHarness
+        ? { provider: value.provider, model: value.model, harness: resolvedHarness }
+        : { provider: value.provider, model: value.model },
+      choice,
+    );
+  };
   const isFavorite = (choice: ModelChoice) => favorites.some((item) => sameChoice(item, choice));
   // Older models fold behind "Show more", except while searching or when the chosen one is among them.
   const foldFor = (provider: ModelProvider) => {
@@ -429,18 +437,22 @@ export function ModelSelector({
     "model-provider-pill inline-flex min-h-8 cursor-pointer items-center gap-[5px] rounded-full border border-line bg-surface px-2.5 py-1 text-[0.8125rem] font-medium text-muted-text hover:enabled:border-brand hover:enabled:bg-accent-soft hover:enabled:text-ink aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-brand coarse:min-h-[44px]";
   const showFilterPills = allProviders.length >= 2 && !query;
   const content = (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- roving arrow-key navigation across model choice buttons inside the picker
     <div
       className={cn(
         "model-picker-content max-h-[min(440px,55dvh)] overflow-y-auto overscroll-contain border-t border-line p-3",
         inline && "max-h-none overflow-visible border-t-0 p-0",
       )}
       ref={listRef}
+      role="group"
+      aria-label="Model choices"
       onKeyDown={handleKeyDown}
     >
       <div className="model-search-row mb-2 flex items-center gap-1.5">
-        <label className="model-search m-0 min-w-0 flex-1">
+        <label htmlFor={searchId} className="model-search m-0 min-w-0 flex-1">
           <span className="sr-only">Search models</span>
           <Input
+            id={searchId}
             type="search"
             className="min-h-[44px] p-2.5 text-sm tablet:[font-size:max(16px,1rem)]"
             value={search}

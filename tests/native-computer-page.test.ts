@@ -66,7 +66,7 @@ beforeAll(async () => {
 });
 
 it("connects with the ticket in the hash, watch-only and scaled to fit, and reports to the app", async () => {
-  const [client] = mocks.clients;
+  const client = mocks.clients[0]!;
   expect(client.url).toBe(`ws://${location.host}${ticket("a")}`);
   expect([client.viewOnly, client.scaleViewport]).toEqual([true, true]);
   client.dispatchEvent(new Event("connect"));
@@ -75,7 +75,7 @@ it("connects with the ticket in the hash, watch-only and scaled to fit, and repo
 });
 
 it("switches input with control without reconnecting, and reconnects for a new ticket", async () => {
-  const [first] = mocks.clients;
+  const first = mocks.clients[0]!;
   await go(`path=${encodeURIComponent(ticket("a"))}&control=1`);
   expect(mocks.clients).toHaveLength(1);
   expect(first.viewOnly).toBe(false);
@@ -89,7 +89,7 @@ it("switches input with control without reconnecting, and reconnects for a new t
   const before = mocks.reports.length;
   first.dispatchEvent(Object.assign(new Event("disconnect"), { detail: { clean: true } }));
   expect(mocks.reports).toHaveLength(before);
-  mocks.clients[1].dispatchEvent(
+  mocks.clients[1]!.dispatchEvent(
     Object.assign(new Event("disconnect"), { detail: { clean: false } }),
   );
   expect(mocks.reports.at(-1)).toEqual({ type: "disconnected", reason: "lost" });
@@ -146,7 +146,7 @@ it("types for the app only while connected with control", async () => {
 
 it("pastes, shares the desktop's clipboard and switches touch modes for the app, only with control", async () => {
   // Each test empties the body; the trackpad pointer goes beside the page's own screen element.
-  document.body.append(mocks.clients[0].target);
+  document.body.append(mocks.clients[0]!.target);
   await go(`path=${encodeURIComponent(ticket("e"))}&control=0`);
   await vi.waitFor(() => expect(mocks.clients.at(-1)!.url).toContain(ticket("e")));
   const client = mocks.clients.at(-1)!;

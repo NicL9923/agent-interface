@@ -110,7 +110,7 @@ async function callMcpTool(
 }
 
 class InteractiveSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
+  private listener: ((event: HarnessEvent) => void) | undefined;
   readonly providerSessionId = `provider-${randomUUID()}`;
   readonly turns: HarnessTurnInput[] = [];
 
@@ -484,7 +484,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       },
     });
     expect(createRes.statusCode).toBe(200);
-    const bot = createRes.json() as { id: string };
+    const bot = createRes.json<{ id: string }>();
     return { app, store, composed, ownerHeaders, otherHeaders, workspaceRoot, botId: bot.id };
   }
 
@@ -562,7 +562,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botId}/conversation`,
         headers: ownerHeaders,
       });
-      conversation = res.json() as Conversation;
+      conversation = res.json<Conversation>();
       return (
         conversation.activity.state === "idle" &&
         conversation.messages.some((m) => m.role === "assistant" && m.text.includes("budget.md"))
@@ -594,9 +594,9 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       headers: ownerHeaders,
     });
     expect(delivRes.statusCode).toBe(200);
-    const deliverables = delivRes.json() as {
+    const deliverables = delivRes.json<{
       items: { title: string; messageId: string; file?: FileRef }[];
-    };
+    }>();
     expect(deliverables.items.map((item) => item.title).sort()).toEqual([
       "budget.md",
       "chart.png",
@@ -694,7 +694,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botId}/conversation`,
         headers: ownerHeaders,
       });
-      conversation = res.json() as Conversation;
+      conversation = res.json<Conversation>();
       return (
         conversation.activity.state === "idle" &&
         conversation.messages.some((m) => m.role === "assistant")
@@ -746,7 +746,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botId}/conversation`,
         headers: ownerHeaders,
       });
-      conversation = res.json() as Conversation;
+      conversation = res.json<Conversation>();
       return conversation.messages.some((m) => m.id.startsWith("routine-run-"));
     }, "routine delivery");
 
@@ -852,7 +852,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botId}/conversation`,
         headers: ownerHeaders,
       });
-      conversation = res.json() as Conversation;
+      conversation = res.json<Conversation>();
       return (
         conversation.activity.state === "idle" &&
         conversation.messages.some((m) => m.id.startsWith("routine-run-")) &&
@@ -890,7 +890,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       },
     });
     expect(createB.statusCode).toBe(200);
-    return (createB.json() as { id: string }).id;
+    return createB.json<{ id: string }>().id;
   }
 
   it.each(["message_bot", "task_create"])(
@@ -921,7 +921,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       const receipt = await composed.runtime.submit({
         requestId: randomUUID(),
         botId,
-        senderId: store.managedBots.getManagedBot(botId)!.ownerId!,
+        senderId: store.managedBots.getManagedBot(botId)!.ownerId,
         text: "Arrange a fence inspection.",
         attachments: [],
       });
@@ -1006,7 +1006,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botB}/conversation`,
         headers: ownerHeaders,
       });
-      convB = res.json() as Conversation;
+      convB = res.json<Conversation>();
       return (
         convB.activity.state === "idle" &&
         convB.messages.some((m) => m.role === "assistant" && m.text.includes("fence-plan.md"))
@@ -1050,7 +1050,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       },
     });
     expect(createPeer.statusCode).toBe(200);
-    const peerId = (createPeer.json() as { id: string }).id;
+    const peerId = createPeer.json<{ id: string }>().id;
     const room = store.nativeGroups.createRoom({
       name: "Ops Room",
       memberBotIds: [botId, peerId],
@@ -1080,7 +1080,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
         url: `/api/bots/${botId}/conversation`,
         headers: ownerHeaders,
       });
-      conversation = res.json() as Conversation;
+      conversation = res.json<Conversation>();
       return conversation.messages.some((m) => m.id.startsWith("routine-run-"));
     }, "silent routine file delivery");
 
@@ -1342,7 +1342,7 @@ describe("artifacts MIME, CommonMark fences, inline UI, and deliverables", () =>
       },
       ...Array.from({ length: 135 }, (_, i) => ({
         id: `filler-${i}`,
-        role: (i % 2 === 0 ? "tool" : "assistant") as "tool" | "assistant",
+        role: i % 2 === 0 ? ("tool" as const) : ("assistant" as const),
         text: `Chatter ${i}`,
         createdAt: new Date(Date.parse("2026-10-01T10:04:00Z") + i * 1000).toISOString(),
       })),
@@ -1360,10 +1360,10 @@ describe("artifacts MIME, CommonMark fences, inline UI, and deliverables", () =>
 
     let statements = 0;
     const origPrepare = built.store.db.prepare.bind(built.store.db);
-    built.store.db.prepare = ((sql: string) => {
+    built.store.db.prepare = (sql: string) => {
       statements++;
       return origPrepare(sql);
-    }) as typeof built.store.db.prepare;
+    };
     let res;
     try {
       res = await built.app.inject({ method: "GET", url: "/api/deliverables", headers });

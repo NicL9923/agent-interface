@@ -1,4 +1,4 @@
-import { assistantAccount } from "../../../.agents/tools/assistant-account.mjs";
+import { assistantAccount } from "../../../.agents/tools/assistant-account.ts";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import {
   credentialSourceOf,
@@ -39,11 +39,11 @@ export interface LaunchTarget {
   provider: string | undefined;
   env: Record<string, string> | undefined;
   /** Ambient names the credential strips from the harness process. */
-  unset?: string[];
+  unset?: string[] | undefined;
   osUser: string | undefined;
-  credentialRevision?: string;
+  credentialRevision?: string | undefined;
   /** The saved account this launch signs in with. */
-  credentialId?: string;
+  credentialId?: string | undefined;
   isFallback: boolean;
 }
 
@@ -122,11 +122,11 @@ export interface SessionSpecInput {
 export interface CollectedTurn {
   botId: string;
   files: FileRef[];
-  toolDispatched?: boolean;
+  toolDispatched?: boolean | undefined;
   /** The household member whose message a group turn is answering. */
-  requester?: string;
+  requester?: string | undefined;
   /** Whose private words the turn holds, as for a hand-off's turn. */
-  handoffOrigin?: MessageOrigin;
+  handoffOrigin?: MessageOrigin | undefined;
 }
 
 /** The provider could not resume the session, and nothing ran: a fresh session can try again. */
@@ -161,15 +161,15 @@ export interface TurnPolicy {
   botId: string;
   registry: Map<string, CollectedTurn>;
   onUsage: (usage: TurnUsageAccumulator) => void;
-  redactText?: (text: string) => string;
-  requester?: string;
-  handoffOrigin?: MessageOrigin;
+  redactText?: ((text: string) => string) | undefined;
+  requester?: string | undefined;
+  handoffOrigin?: MessageOrigin | undefined;
   /** Hears every event of this turn, for a caller that watches whether it is still working. */
-  observe?: (event: HarnessEvent) => void;
+  observe?: ((event: HarnessEvent) => void) | undefined;
   /** Where events come from, when the session's listener is already taken (a pooled session). */
-  subscribe?: (listener: (event: HarnessEvent) => void) => () => void;
+  subscribe?: ((listener: (event: HarnessEvent) => void) => () => void) | undefined;
   /** Take the reply as it stands instead of waiting for what background work adds to it. */
-  yieldToBackground?: boolean;
+  yieldToBackground?: boolean | undefined;
 }
 
 /**
@@ -324,13 +324,13 @@ export interface LaunchPolicyOptions {
   store: Store;
   drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
   authRoot: string;
-  sharedOsUser?: string;
-  memberOsUsers?: Readonly<Record<string, string>>;
-  fallback?: HarnessFallbackConfig;
-  fallbackCooldownMs?: number;
-  clock?: () => number;
+  sharedOsUser?: string | undefined;
+  memberOsUsers?: Readonly<Record<string, string>> | undefined;
+  fallback?: HarnessFallbackConfig | undefined;
+  fallbackCooldownMs?: number | undefined;
+  clock?: (() => number) | undefined;
   extraEnvForBot: (botId: string) => Record<string, string>;
-  hostEnv?: NodeJS.ProcessEnv;
+  hostEnv?: NodeJS.ProcessEnv | undefined;
 }
 
 export function createLaunchPolicy({
@@ -360,7 +360,10 @@ export function createLaunchPolicy({
   };
 
   /** The account the configuration gives a member, so no assistant record has to name it. */
-  const accounts = loginAccounts({ sharedOsUser, memberOsUsers });
+  const accounts = loginAccounts({
+    ...(sharedOsUser !== undefined ? { sharedOsUser } : {}),
+    ...(memberOsUsers !== undefined ? { memberOsUsers } : {}),
+  });
 
   function memberOsUser(userId: string): string | undefined {
     const member = userId ? store.accounts.getUser(userId) : undefined;
@@ -421,8 +424,9 @@ export function createLaunchPolicy({
 
   function resolveCredentialEnv(
     credential: CredentialRecord,
-    harness: NativeHarnessKind = credential.allowedHarnesses[0],
+    harness: NativeHarnessKind | undefined = credential.allowedHarnesses[0],
   ): CredentialEnv {
+    if (!harness) throw new InvalidInput(`Credential ${credential.id} has no allowed harness.`);
     return resolveSharedCredentialEnv(credential, harness, {
       authRoot,
       secrets: store.secrets,
@@ -673,8 +677,8 @@ export function createLaunchPolicy({
     }
     try {
       const primary = resolvePrimary(bot, {
-        model: modelOverride,
-        provider: providerOverride,
+        ...(modelOverride !== undefined ? { model: modelOverride } : {}),
+        ...(providerOverride !== undefined ? { provider: providerOverride } : {}),
       });
       const result = await run(primary);
       if (useCooldown) clearPrimaryCooldown(bot);

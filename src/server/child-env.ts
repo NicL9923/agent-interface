@@ -45,19 +45,19 @@ export interface ChildEnvOptions {
    * What the child takes from this process: the allowlist, only the language settings (for a child
    * that runs as another account), or nothing.
    */
-  inherit?: "allowlist" | "locale" | "nothing";
+  inherit?: "allowlist" | "locale" | "nothing" | undefined;
   /** Also inherit this CLI's own settings. */
-  driver?: NativeHarnessKind;
+  driver?: NativeHarnessKind | undefined;
   /** More ambient names this one launch needs. */
-  pass?: readonly string[];
+  pass?: readonly string[] | undefined;
   /** A driver option's overrides of the inherited values. */
-  configured?: Readonly<Record<string, string>>;
+  configured?: Readonly<Record<string, string>> | undefined;
   /** Names to withhold from the inherited and configured values. `values` still apply. */
-  unset?: readonly string[];
+  unset?: readonly string[] | undefined;
   /** Chosen for this launch, such as the configured sign-in's key. These win. */
-  values?: Readonly<Record<string, string>>;
+  values?: Readonly<Record<string, string>> | undefined;
   /** Where inherited values are read from. Only allowed names are ever copied. */
-  source?: NodeJS.ProcessEnv;
+  source?: NodeJS.ProcessEnv | undefined;
 }
 
 function assertChildNames(names: Iterable<string>) {

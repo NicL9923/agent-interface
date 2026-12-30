@@ -40,7 +40,7 @@ beforeEach(() => {
   ];
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async () => ({ lists }) as never);
+    .mockImplementation(async () => ({ lists }));
   vi.mocked(write).mockReset();
   ({ container, root } = mountRoot());
 });
@@ -89,7 +89,7 @@ it("keeps the words after a failed add and retries them under the same ID", asyn
   expect(alert()).toBe("Couldn't add Bread. Check your connection and try again.");
   expect(field.value).toBe("Bread");
 
-  vi.mocked(write).mockResolvedValueOnce(answer([item("new", "Bread")]) as never);
+  vi.mocked(write).mockResolvedValueOnce(answer([item("new", "Bread")]));
   await add("Bread");
   const [first, second] = writes().map(
     ([, body]) => (body as { items: { id: string; text: string }[] }).items[0],
@@ -118,7 +118,7 @@ it.each(["saved", "failed"] as const)(
     const first = deferredReply<never>();
     vi.mocked(write)
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(answer([item("milk", "Milk")]) as never);
+      .mockResolvedValueOnce(answer([item("milk", "Milk")]));
     const box = () => row("milk")!.querySelector("input")!;
     await press(box());
     await press(box());
@@ -145,21 +145,21 @@ it.each(["saved", "failed"] as const)(
 it("offers Undo after clearing checked items and after deleting a list", async () => {
   await render();
   const milk = lists[0]!.items[0]!;
-  vi.mocked(write).mockResolvedValueOnce({ list: groceries([milk]), cleared: ["eggs"] } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([milk]), cleared: ["eggs"] });
   await click("Clear checked", container);
   await advance(10);
   expect(row("eggs")).toBeNull();
-  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! });
   await click("Undo", container);
   await advance(10);
   expect(writes().at(-1)).toEqual(["/lists/g/items/restore", { ids: ["eggs"] }]);
   expect(row("eggs")).not.toBeNull();
 
-  vi.mocked(write).mockResolvedValueOnce({ ok: true } as never);
+  vi.mocked(write).mockResolvedValueOnce({ ok: true });
   await click("Delete list", container);
   await advance(10);
   expect(container.querySelector("h2")!.textContent).toBe("Hardware");
-  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! });
   await click("Undo", container);
   await advance(10);
   expect(writes().at(-1)).toEqual(["/lists/g/restore", {}]);
@@ -183,7 +183,7 @@ it("saves a card's items to a chosen list and retries without new IDs", async ()
   await advance(10);
   expect(alert()).toBe("Couldn't save to Groceries. Check your connection and try again.");
 
-  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]!, added: 1 } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]!, added: 1 });
   await click("Add 2 items", container);
   await advance(10);
   const [first, second] = writes();
@@ -210,7 +210,7 @@ it("starts new item IDs when a card is saved to a different list after a failure
     select.value = "h";
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  vi.mocked(write).mockResolvedValueOnce({ list: lists[1]!, added: 1 } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[1]!, added: 1 });
   await click("Add 1 item", container);
   await advance(10);
 
@@ -231,17 +231,17 @@ it("moves focus to the next item, previous item, or add field after removing lis
   await render();
 
   // Remove first item -> focuses next item (Bananas).
-  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b, c]) } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b, c]) });
   await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Apples"]')!);
   expect(row("b")!.contains(document.activeElement)).toBe(true);
 
   // Remove last item (Carrots) -> focuses previous item (Bananas).
-  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b]) } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b]) });
   await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Carrots"]')!);
   expect(row("b")!.contains(document.activeElement)).toBe(true);
 
   // Remove the only remaining item (Bananas) -> focuses the add field.
-  vi.mocked(write).mockResolvedValueOnce({ list: groceries([]) } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([]) });
   await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Bananas"]')!);
   expect(document.activeElement).toBe(
     container.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]'),
@@ -313,14 +313,12 @@ it("disables confirmation when items become empty while open and re-enables when
 it("undo still restores the list if removing an item finishes late", async () => {
   await render();
   const pending = deferredReply<never>();
-  vi.mocked(write)
-    .mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce({ ok: true } as never);
+  vi.mocked(write).mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ ok: true });
   await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Milk"]')!);
   await click("Delete list", container);
   await advance(10);
   await act(async () => pending.resolve(answer([]) as never));
-  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! } as never);
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! });
   await click("Undo", container);
   expect(writes().at(-1)).toEqual(["/lists/g/restore", {}]);
 });
@@ -329,9 +327,7 @@ it("does not resurrect a deleted list when an earlier add resolves after delete 
   // Order 1: Add resolves after Delete completes.
   await render();
   const addReply = deferredReply<never>();
-  vi.mocked(write)
-    .mockReturnValueOnce(addReply.promise)
-    .mockResolvedValueOnce({ ok: true } as never);
+  vi.mocked(write).mockReturnValueOnce(addReply.promise).mockResolvedValueOnce({ ok: true });
 
   const field = container.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]')!;
   await typeInto(field, "Bread");
@@ -358,7 +354,7 @@ it("does not resurrect a deleted list when an earlier add resolves after delete 
   await render(createElement(ListsPanel, { key: "order-2" }));
   const deleteReply = deferredReply<never>();
   vi.mocked(write)
-    .mockResolvedValueOnce(answer([item("milk", "Milk"), item("bread", "Bread")]) as never)
+    .mockResolvedValueOnce(answer([item("milk", "Milk"), item("bread", "Bread")]))
     .mockReturnValueOnce(deleteReply.promise);
   await add("Bread");
   expect(row("bread")).not.toBeNull();
@@ -381,10 +377,10 @@ it("preserves a newer Undo notice and keeps the newer removal removed when an ol
 
   const undoEggs = deferredReply<never>();
   vi.mocked(write)
-    .mockResolvedValueOnce({ list: groceries([milk]) } as never) // DELETE eggs
+    .mockResolvedValueOnce({ list: groceries([milk]) }) // DELETE eggs
     .mockReturnValueOnce(undoEggs.promise) // POST restore [eggs]
-    .mockResolvedValueOnce({ list: groceries([]) } as never) // DELETE milk
-    .mockResolvedValueOnce({ list: groceries([eggs, milk]) } as never); // POST restore [milk]
+    .mockResolvedValueOnce({ list: groceries([]) }) // DELETE milk
+    .mockResolvedValueOnce({ list: groceries([eggs, milk]) }); // POST restore [milk]
 
   await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Eggs"]')!);
   expect(container.textContent).toContain("Removed Eggs.");

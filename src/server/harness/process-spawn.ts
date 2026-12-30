@@ -83,7 +83,7 @@ function explicitEnvironment(
   overrides: Record<string, string> = {},
   trustedInternal: Record<string, string> = {},
 ) {
-  const env: Record<string, string> = Object.create(null);
+  const env = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(overrides)) {
     if (!envName.test(key) || reservedHarnessEnvironment(key) || value.includes("\0"))
       throw new Error(`Invalid harness environment override: ${key}`);
@@ -185,15 +185,15 @@ export const SUPERVISE_SCRIPT = `
 
 export interface HarnessProcessOptions {
   cwd: string;
-  osUser?: string;
+  osUser?: string | undefined;
   /** Session-scoped values supplied by trusted server configuration. */
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /** Ambient names the child must not inherit. Explicit `env` values still apply. */
-  unsetEnv?: readonly string[];
+  unsetEnv?: readonly string[] | undefined;
   /** Strictly allowlisted internal driver control variables (e.g. Pi bridge config path). */
-  trustedInternalEnv?: Record<string, string>;
+  trustedInternalEnv?: Record<string, string> | undefined;
   /** Sets a loopback SSH_CONNECTION inside the child so headless CLIs (e.g. Antigravity) use file storage. */
-  headlessFileStorage?: boolean;
+  headlessFileStorage?: boolean | undefined;
 }
 
 export interface TerminateProcessOptions {

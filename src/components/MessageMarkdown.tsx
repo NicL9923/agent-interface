@@ -46,7 +46,7 @@ import { Shimmer } from "./Shimmer";
 import { ImageLightbox } from "./ImageLightbox";
 import "./message-markdown.css";
 
-export { isSignedFilePath, openableHref } from "./markdown-render";
+export { openableHref } from "./markdown-render";
 
 type Highlighter = typeof import("./code-highlight");
 let highlighter: Highlighter | undefined;
@@ -108,7 +108,6 @@ export function resetMarkdownModulesForTest() {
 }
 
 export const CODE_COLLAPSE_THRESHOLD = 24;
-export const CODE_COLLAPSED_LINES = 18;
 
 /** Counts visible lines in a code block, ignoring its trailing newline. */
 export function codeLineCount(code: string): number {
@@ -124,10 +123,10 @@ interface BlockContext {
   readOnlyCards: boolean;
   hideInteractive: boolean;
   actionableIds: Set<string>;
-  botId?: string;
-  messageId?: string;
-  userId?: string;
-  unavailable?: boolean;
+  botId?: string | undefined;
+  messageId?: string | undefined;
+  userId?: string | undefined;
+  unavailable?: boolean | undefined;
   /** A streaming reply draws each list an item at a time, so only the item that grew is drawn again. */
   itemwise: boolean;
 }
@@ -236,7 +235,7 @@ function CodeBlock({
   finished,
 }: {
   code: string;
-  language?: string;
+  language?: string | undefined;
   finished: boolean;
 }) {
   // Feedback belongs to the code it copied; once a growing block changes, it no longer applies.
@@ -253,21 +252,21 @@ function CodeBlock({
   const lineCount = codeLineCount(code);
   const collapsible = finished && lineCount > CODE_COLLAPSE_THRESHOLD;
   const collapsed = collapsible && !expanded;
-  const highlightable = finished && !!language;
+  const highlightLanguage = finished && language ? language : null;
   const [html, setHtml] = useState(() =>
-    highlightable && highlighter ? highlighter.highlight(code, language!) : null,
+    highlightLanguage && highlighter ? highlighter.highlight(code, highlightLanguage) : null,
   );
   useEffect(() => () => clearTimeout(badgeTimer.current), []);
   // A finished block is keyed by its code, so a result can only ever belong to this code.
   useEffect(() => {
-    if (!highlightable || html !== null) return;
+    if (!highlightLanguage || html !== null) return;
     loadHighlighter().then(
-      (module) => setHtml(module.highlight(code, language!)),
+      (module) => setHtml(module.highlight(code, highlightLanguage)),
       () => {
         /* Plain code still reads fine. */
       },
     );
-  }, [highlightable, html, code, language]);
+  }, [highlightLanguage, html, code]);
 
   async function copy() {
     const text = code;
@@ -327,6 +326,7 @@ function CodeBlock({
       <div className={collapsed ? "markdown-code-body is-collapsed" : "markdown-code-body"}>
         <pre
           className={wrapped ? "is-wrapped" : undefined}
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
           tabIndex={0}
           role="region"
           aria-label={language ? `${language} code block` : "Code block"}
@@ -486,6 +486,7 @@ function MermaidBlock({ code }: { code: string }) {
       ) : (
         <pre
           className={result.status === "drawing" ? "markdown-figure-pending" : undefined}
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
           tabIndex={0}
           role="region"
           aria-label="Mermaid source"
@@ -536,7 +537,12 @@ function MathBlock({ source, finished }: { source: string; finished: boolean }) 
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre tabIndex={0} role="region" aria-label="TeX source">
+        <pre
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
+          tabIndex={0}
+          role="region"
+          aria-label="TeX source"
+        >
           <code>{source}</code>
         </pre>
       )}
@@ -568,7 +574,15 @@ function MathInline({
 }
 
 /** Inline thumbnail for a first-party `/api/files/...` Markdown image, opening an in-app lightbox. */
-function InlineMarkdownImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+function InlineMarkdownImage({
+  src,
+  alt,
+  title,
+}: {
+  src: string;
+  alt: string;
+  title?: string | undefined;
+}) {
   const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   if (failed) {
@@ -870,6 +884,7 @@ function CopyTableMenu({ onChoose }: { onChoose: (format: TableFormat) => void }
   }, [open]);
   const summary = () => menu.current?.querySelector("summary");
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape closes the copy-table menu from any control inside it
     <details
       className="markdown-table-copy"
       ref={menu}
@@ -1005,6 +1020,7 @@ function MarkdownTable({ block, options }: { block: TableNode; options: RenderOp
         <div
           className="markdown-table-scroll"
           ref={scroller}
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
           tabIndex={0}
           role="region"
           aria-label="Table"
@@ -1142,7 +1158,7 @@ export interface ReplyPiece {
   /** Unique within its block and stable while the block grows: its element's tag and place. */
   key: string;
   /** The element's tag, such as "p" or "table"; none for the space between elements. */
-  tag?: string;
+  tag?: string | undefined;
   kind: PieceKind;
   node: ReactNode;
 }
@@ -1291,15 +1307,17 @@ function ReplyPieces({ parsed, bubbles }: { parsed: Parsed[]; bubbles: boolean }
     <Fragment key={piece.key}>{piece.node}</Fragment>
   );
   if (!bubbles) return pieces.map(shown);
-  return bubbleRuns(pieces).map((run) =>
-    run.bubble ? (
-      <div className="reply-bubble" key={`bubble:${run.pieces[0].key}`}>
+  return bubbleRuns(pieces).map((run) => {
+    const first = run.pieces[0];
+    if (!first) return null;
+    return run.bubble ? (
+      <div className="reply-bubble" key={`bubble:${first.key}`}>
         {run.pieces.map(shown)}
       </div>
     ) : (
-      shown(run.pieces[0])
-    ),
-  );
+      shown(first)
+    );
+  });
 }
 
 // A backtick fence's info string cannot hold a backtick, so a line such as ```code``` is inline code.
@@ -1376,6 +1394,7 @@ export function streamingBlocks(text: string): string[] | null {
     lockTail = false;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    if (line === undefined) continue;
     if (open && !blank(line) && indent(line) < openIndent) return null;
     listed ||= anyListItem.test(line);
     if (!open && listed && indent(line) > 3 && anyFence.test(line)) return null;
@@ -1385,7 +1404,7 @@ export function streamingBlocks(text: string): string[] | null {
       continue;
     }
     const math = open ? null : mathFence.exec(line);
-    const mathKind = math && mathFenceOpening(math[1]);
+    const mathKind = math?.[1] !== undefined ? mathFenceOpening(math[1]) : null;
     if (mathKind) {
       if (mathKind === "open") [open, openIndent] = ["$$", indent(line)];
       continue;
@@ -1416,10 +1435,14 @@ export function streamingBlocks(text: string): string[] | null {
       listItem.test(next)
     )
       continue;
-    blocks.push(text.slice(starts[start], ends[index - 1]));
+    const blockStart = starts[start];
+    const blockEnd = ends[index - 1];
+    if (blockStart !== undefined && blockEnd !== undefined)
+      blocks.push(text.slice(blockStart, blockEnd));
     start = index + 1;
   }
-  blocks.push(text.slice(starts[start]));
+  const tailStart = starts[start];
+  if (tailStart !== undefined) blocks.push(text.slice(tailStart));
   return blocks;
 }
 

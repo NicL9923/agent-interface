@@ -505,7 +505,12 @@ it("pins xAI Grok Voice request format and upstream error mapping", async () => 
     secretTtlSeconds: 240,
     fetch: async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      requests.push({ url, method: init?.method, headers: init?.headers, body: init?.body });
+      requests.push({
+        url,
+        ...(init?.method !== undefined ? { method: init.method } : {}),
+        ...(init?.headers !== undefined ? { headers: init.headers } : {}),
+        ...(init?.body !== undefined ? { body: init.body } : {}),
+      });
       return handler(init?.signal);
     },
   });

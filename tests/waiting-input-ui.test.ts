@@ -136,8 +136,8 @@ describe("secure request card", () => {
       "Send a message instead. That cancels this request so Kitchen companion can read it and ask again.",
     );
     const [identifier, password] = container.querySelectorAll("input");
-    await typeInto(identifier, "ranch");
-    await typeInto(password, "secret-value");
+    await typeInto(identifier!, "ranch");
+    await typeInto(password!, "secret-value");
     await act(async () =>
       container
         .querySelector("form")!
@@ -232,7 +232,7 @@ describe("computer handoff card", () => {
       ])
         expect(container.textContent).toContain(text);
       await click("Take over");
-      expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ take: true });
+      expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ take: true });
     } finally {
       window.removeEventListener("wildbots:computer", opened);
     }
@@ -246,7 +246,7 @@ describe("computer handoff card", () => {
     expect(container.textContent).toContain("Jordan has control right now.");
     // The card only opens the computer; taking it from someone is chosen there.
     await click("Open computer");
-    expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ take: false });
+    expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ take: false });
     window.removeEventListener("wildbots:computer", opened);
     vi.mocked(api).mockResolvedValue(status({ kind: "human", name: "One", mine: true }));
     await render(createElement("div"));

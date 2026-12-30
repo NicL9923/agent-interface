@@ -26,6 +26,7 @@ export function ChannelCreateDialog({
 }) {
   const titleId = useId();
   const topicId = useId();
+  const descriptionId = useId();
   const [topic, setTopic] = useState("");
   const [description, setDescription] = useState("");
   const create = useAction();
@@ -63,7 +64,7 @@ export function ChannelCreateDialog({
     else onClose();
   };
 
-  function submit(event: React.FormEvent) {
+  function submit(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     const cleaned = cleanedTopic;
     const trimmedDescription = description.trim();
@@ -157,9 +158,10 @@ export function ChannelCreateDialog({
             }}
           />
         </label>
-        <label className="channel-field grid gap-1.5 text-sm">
+        <label htmlFor={descriptionId} className="channel-field grid gap-1.5 text-sm">
           <span>Focus (optional)</span>
           <Textarea
+            id={descriptionId}
             rows={3}
             maxLength={CHANNEL_DESCRIPTION_MAX}
             placeholder="What should stay organized in this channel?"

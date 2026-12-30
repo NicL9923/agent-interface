@@ -26,7 +26,7 @@ it("splits input at the server's byte limit without cutting a code point", () =>
     const parts = chunkInput(text);
     expect(parts.join("")).toBe(text);
     for (const part of parts) expect(bytes(part)).toBeLessThanOrEqual(inputLimit);
-    expect(bytes(parts[0])).toBeGreaterThan(inputLimit - 3);
+    expect(bytes(parts[0]!)).toBeGreaterThan(inputLimit - 3);
   }
 });
 
@@ -85,7 +85,7 @@ describe("desktop keys", () => {
     const swift = readFileSync("ios/AgentInterface/DesktopKeyboard.swift", "utf8");
     const cases = /enum Key: String, CaseIterable \{ case ([^}]+) \}/
       .exec(swift)?.[1]
-      .split(",")
+      ?.split(",")
       .map((name) => name.trim());
     expect(cases).toEqual(Object.keys(desktopKeys));
   });

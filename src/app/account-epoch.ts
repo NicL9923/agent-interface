@@ -20,8 +20,8 @@ import {
 export type AuthEpoch = {
   id: string;
   at: number;
-  signedOut?: true;
-  user?: string;
+  signedOut?: true | undefined;
+  user?: string | undefined;
 };
 
 function parseEpoch(text: string): AuthEpoch | null {

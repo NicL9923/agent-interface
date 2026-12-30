@@ -88,7 +88,7 @@ async function openRegular(path: string) {
 export interface WorkspaceFileStoreOptions {
   workspaceRoot: string;
   files: FileSigner;
-  grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
+  grantAcl?: ((path: string, user: string, permissions: string) => Promise<void>) | undefined;
   getBot: (id: string) => ManagedBotRecord | undefined;
   requireBot: (id: string) => ManagedBotRecord;
   effectiveOsUserFor: (
@@ -145,9 +145,10 @@ export function createWorkspaceFileStore({
       return attachmentName.test(base) && parent === bot.id && grandparent === "uploads"
         ? join(attachmentDirectory(bot), base)
         : undefined;
-    if (file.kind !== "artifact" || !artifactName.test(base)) return;
+    if (file.kind !== "artifact" || !artifactName.test(base)) return undefined;
     if (parent === bot.id && grandparent === "artifacts") return join(artifactDirectory(bot), base);
     if (parent === "artifacts") return join(artifacts, base);
+    return undefined;
   }
 
   function verifiedFile(id: string, bot?: ManagedBotRecord) {
@@ -266,7 +267,8 @@ export function createWorkspaceFileStore({
       let written = 0;
       for (const staged of data.paths) {
         const source = await openRegular(staged);
-        for await (const bytes of source.file.createReadStream()) {
+        for await (const chunk of source.file.createReadStream()) {
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
           written += bytes.length;
           if (written > data.length) throw new InvalidInput("Attachment size changed.");
           await file.writeFile(bytes);

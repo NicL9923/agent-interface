@@ -13,7 +13,7 @@ export function ContextMenuContent({ container, positionerProps, ...props }: Con
   const inherited = useOverlayContainer();
   return (
     <Menu.Portal className="relative z-30" container={container ?? inherited ?? undefined}>
-      <Menu.Positioner className="z-30" positionMethod="fixed" {...positionerProps}>
+      <Menu.Positioner className="z-30" {...positionerProps}>
         <Menu.Popup data-slot="menu-content" {...props} />
       </Menu.Positioner>
     </Menu.Portal>
@@ -22,6 +22,7 @@ export function ContextMenuContent({ container, positionerProps, ...props }: Con
 
 export function ContextMenuItem(props: ComponentProps<typeof Menu.Item>) {
   return (
+    // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Base UI populates button children from the parent Menu item
     <Menu.Item data-slot="menu-item" render={<button type="button" />} nativeButton {...props} />
   );
 }
@@ -33,6 +34,7 @@ export function ContextMenuSubmenuTrigger(props: ComponentProps<typeof Menu.Subm
   return (
     <Menu.SubmenuTrigger
       data-slot="menu-item"
+      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Base UI populates button children from the parent Menu item
       render={<button type="button" />}
       nativeButton
       {...props}
@@ -47,7 +49,6 @@ export function ContextMenuSubmenuContent({ container, positionerProps, ...props
     <Menu.Portal className="relative z-30" container={container ?? inherited ?? undefined}>
       <Menu.Positioner
         className="z-30"
-        positionMethod="fixed"
         side="inline-end"
         align="start"
         alignOffset={-6}
@@ -69,6 +70,7 @@ export function ContextMenuRadioItem({
     <Menu.RadioItem
       data-slot="menu-item"
       closeOnClick
+      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- Base UI populates button children from the parent Menu item
       render={<button type="button" />}
       nativeButton
       {...props}

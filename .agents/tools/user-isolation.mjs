@@ -30,7 +30,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
-import { accountRefusal, assistantAccount } from "./assistant-account.mjs";
+import { accountRefusal, assistantAccount } from "./assistant-account.ts";
 import * as floor from "./metadata-egress-floor.mjs";
 
 export const GROUP = floor.AGENTS_GROUP;

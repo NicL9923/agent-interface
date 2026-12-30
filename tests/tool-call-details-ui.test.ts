@@ -55,7 +55,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 // `bot: null` renders the calls with no assistant to ask, as a default would otherwise fill in.
-const render = (call: ToolCall, { advanced = true, bot = "ranch" as string | null } = {}) =>
+const render = (
+  call: ToolCall,
+  { advanced = true, bot = "ranch" }: { advanced?: boolean; bot?: string | null } = {},
+) =>
   act(async () =>
     root.render(
       createElement(ToolCalls, {
@@ -63,7 +66,7 @@ const render = (call: ToolCall, { advanced = true, bot = "ranch" as string | nul
         advanced,
         disconnected: false,
         recipient: "Ranch hand",
-        botId: bot ?? undefined,
+        ...(bot !== null ? { botId: bot } : {}),
       }),
     ),
   );

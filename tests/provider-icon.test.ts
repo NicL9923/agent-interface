@@ -31,7 +31,7 @@ describe("providerIconKey", () => {
   it("lists every mark in the Swift table", () => {
     const swift = readFileSync("ios/AgentInterface/ProviderIcon.swift", "utf8");
     const keys = /case ([a-z, ]+)\n  var assetName/
-      .exec(swift)![1]
+      .exec(swift)![1]!
       .split(",")
       .map((key) => key.trim());
     expect(keys.sort()).toEqual(Object.keys(providerIconPaths).sort());

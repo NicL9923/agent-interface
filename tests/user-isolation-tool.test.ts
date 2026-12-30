@@ -145,7 +145,9 @@ describe("user-isolation plan", () => {
     plan();
     expect(snapshot()).toEqual(before);
     // Lookups only; the one program run as the app's user opens the database read-only.
-    expect([...new Set(calls.map((argv) => argv[0]))].sort()).toEqual(["getent", "setpriv", "sh"]);
+    expect(
+      [...new Set(calls.map((argv) => argv[0]))].sort((a, b) => (a ?? "").localeCompare(b ?? "")),
+    ).toEqual(["getent", "setpriv", "sh"]);
     expect(calls.find((argv) => argv[0] === "setpriv")!.join(" ")).toContain("readOnly: true");
   });
 
@@ -279,7 +281,10 @@ describe("user-isolation plan", () => {
       tool.readSettings(sys, { ...options(), members: {} }),
     ) as string[];
     const removed = calls.filter((argv) => argv[0] === "gpasswd").map((argv) => argv[2]);
-    expect(removed.sort()).toEqual(["wb-gone", "wildbots-shared"]);
+    expect(removed.sort((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
+      "wb-gone",
+      "wildbots-shared",
+    ]);
     expect(done.at(-1)).toContain("wb-gone");
   });
 

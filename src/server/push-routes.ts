@@ -30,7 +30,6 @@ export function installPushRoutes(
     .regex(deviceIdPattern, "deviceId must be a UUID")
     .transform((value) => value.toLowerCase());
   const pushEndpoint = z
-    .string()
     .url()
     .max(MAX_PUSH_ENDPOINT_LENGTH)
     .superRefine((value, ctx) => {

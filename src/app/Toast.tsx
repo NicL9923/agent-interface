@@ -3,7 +3,7 @@ import { Icon } from "../components/Icon";
 import { formatCombo, shortcuts } from "./shortcuts";
 
 export const TOAST_MS = 5000;
-export type ToastValue = { id: number; message: string; undo?: () => void };
+export type ToastValue = { id: number; message: string; undo?: (() => void) | undefined };
 
 /**
  * One short-lived notice at a time, with an optional Undo, belonging to the signed-in person who

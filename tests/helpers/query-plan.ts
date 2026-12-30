@@ -13,10 +13,10 @@ export interface QueryPlan {
 export function explainPrepared(store: Pick<Store, "db">, run: () => void): QueryPlan[] {
   const seen = new Set<string>();
   const original = store.db.prepare.bind(store.db);
-  store.db.prepare = ((sql: string) => {
+  store.db.prepare = (sql: string) => {
     seen.add(sql);
     return original(sql);
-  }) as typeof store.db.prepare;
+  };
   try {
     run();
   } finally {
@@ -86,16 +86,16 @@ export function fullTableScans(plan: QueryPlan): string[] {
   for (const match of plan.sql.matchAll(
     /\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)(?:\s+(?:AS\s+)?([a-z_][a-z0-9_]*))?/gi,
   )) {
-    const table = match[1].toLowerCase();
+    const table = (match[1] ?? "").toLowerCase();
     const alias = match[2]?.toLowerCase();
-    if (alias && !sqlKeywords.has(alias)) aliases.set(alias, table);
+    if (table && alias && !sqlKeywords.has(alias)) aliases.set(alias, table);
   }
   const scanned: string[] = [];
   for (const step of plan.steps) {
     const match = /^SCAN\s+([a-z_][a-z0-9_]*)\b(?!\s+VIRTUAL TABLE|\s+CONSTANT|\s+SUBQUERY)/i.exec(
       step,
     );
-    if (!match) continue;
+    if (!match?.[1]) continue;
     const target = match[1].toLowerCase();
     scanned.push(aliases.get(target) ?? target);
   }

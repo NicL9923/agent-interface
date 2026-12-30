@@ -131,7 +131,7 @@ async function setup(metadata: Record<string, unknown> = {}) {
       payload: { profile: "ranch", name: "tools", url: `${provider}/mcp`, auth: "oauth", ...extra },
     });
     expect(response.statusCode).toBe(200);
-    const flow = response.json() as IntegrationFlow;
+    const flow = response.json<IntegrationFlow>();
     const state = new URL(flow.url!).searchParams.get("state")!;
     return {
       flow,
@@ -178,7 +178,7 @@ it("leaves a sign-in pending when another browser returns, so a signed-in person
   const { flow, returned } = await s.start(s.web);
   const another = await s.start(s.other, { name: "elsewhere" });
   for (const cookies of [undefined, { [another.cookie!.name]: another.cookie!.value }]) {
-    const page = await s.app.inject({ url: returned, cookies });
+    const page = await s.app.inject({ url: returned, ...(cookies ? { cookies } : {}) });
     expect(page.body).toContain("copy this page's address");
     expect(page.body).not.toContain("fixture-code");
   }
@@ -202,7 +202,7 @@ it.each([
     method: "POST",
     url,
     headers: payload ? { origin } : s.web,
-    payload,
+    ...(payload !== undefined ? { payload } : {}),
   });
   expect(response.statusCode).toBe(200);
   expect(response.cookies).toContainEqual(

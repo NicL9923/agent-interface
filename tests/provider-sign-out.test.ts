@@ -120,8 +120,14 @@ function setup({ isolated = false } = {}) {
       : {}),
   });
   cleanups.push(() => service.close());
-  const account = (id: string, fields: Partial<CredentialRecord> = {}) =>
-    store.managedBots.upsertCredential({
+  const account = (
+    id: string,
+    fields: Partial<Omit<CredentialRecord, "ownerId" | "source">> & {
+      ownerId?: CredentialRecord["ownerId"] | undefined;
+      source?: CredentialRecord["source"] | undefined;
+    } = {},
+  ) => {
+    const merged: Record<string, unknown> = {
       id,
       label: `${id} account`,
       vendor: "openai",
@@ -130,8 +136,15 @@ function setup({ isolated = false } = {}) {
       ownerId: "member",
       allowedHarnesses: ["codex"],
       lastState: "connected",
-      ...fields,
-    });
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
+    }
+    return store.managedBots.upsertCredential(
+      merged as Parameters<typeof store.managedBots.upsertCredential>[0],
+    );
+  };
   const state = (id: string) => store.managedBots.getCredential(id)?.lastState;
   return {
     store,
@@ -448,7 +461,7 @@ describe("in the live server", () => {
     const post = async (url: string, payload: object) => {
       const response = await app.inject({ method: "POST", url, headers, payload });
       expect(response.statusCode, response.body).toBe(200);
-      return response.json() as { id: string };
+      return response.json<{ id: string }>();
     };
     const bot = await post("/api/bots", {
       name: "Scout",

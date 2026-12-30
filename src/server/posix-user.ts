@@ -29,9 +29,9 @@ function readPasswdEntry(uid: number | undefined): Partial<PosixUserInfo> | unde
       const fields = line.split(":");
       if (fields.length < 7 || fields[2] !== target) continue;
       return {
-        username: fields[0] || undefined,
-        homedir: fields[5] || undefined,
-        shell: fields[6]?.trim() || undefined,
+        ...(fields[0] ? { username: fields[0] } : {}),
+        ...(fields[5] ? { homedir: fields[5] } : {}),
+        ...(fields[6]?.trim() ? { shell: fields[6].trim() } : {}),
       };
     }
   } catch {

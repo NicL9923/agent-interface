@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { takesLostFocus } from "../app/keep-focus";
 import { readReminderDraft, setReminderDraft, type ReminderDraft } from "../app/storage";
@@ -42,9 +42,9 @@ export function TodayReminders({
   focusReminderId,
   onReminderFocused,
 }: {
-  userId?: string;
-  focusReminderId?: string;
-  onReminderFocused?: () => void;
+  userId?: string | undefined;
+  focusReminderId?: string | undefined;
+  onReminderFocused?: (() => void) | undefined;
 }) {
   const list = useResource<ReminderList>(routeUrl("GET /reminders", {}), {
     load: (_, signal) => request("GET /reminders", { signal }),
@@ -356,7 +356,7 @@ function NewReminder({
   onCancel,
 }: {
   userId: string;
-  initial?: ReminderDraft;
+  initial?: ReminderDraft | undefined;
   list: ReminderList;
   busy: boolean;
   onAdd: (
@@ -365,6 +365,8 @@ function NewReminder({
   ) => void;
   onCancel: () => void;
 }) {
+  const textId = useId();
+  const whenId = useId();
   const [text, setText] = useState(() => initial?.text ?? "");
   const [when, setWhen] = useState(() => initial?.when ?? "");
   const [recipient, setRecipient] = useState(() =>
@@ -401,9 +403,10 @@ function NewReminder({
         }
       }}
     >
-      <label className={field}>
+      <label htmlFor={textId} className={field}>
         Remind about
         <Input
+          id={textId}
           required
           maxLength={REMINDER_LIMITS.textMax}
           value={text}
@@ -413,9 +416,10 @@ function NewReminder({
           }}
         />
       </label>
-      <label className={field}>
+      <label htmlFor={whenId} className={field}>
         Date and time (local)
         <Input
+          id={whenId}
           type="datetime-local"
           required
           value={when}

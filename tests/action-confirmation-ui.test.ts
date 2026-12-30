@@ -41,13 +41,10 @@ beforeEach(() => {
   vi.mocked(request).mockImplementation(
     (...args: unknown[]) => clientApi.defaultRequest!(...args) as never,
   );
-  vi.mocked(openManagedStream).mockImplementation(
-    () =>
-      ({
-        close: vi.fn(),
-        rebind: vi.fn(),
-      }) as never,
-  );
+  vi.mocked(openManagedStream).mockImplementation(() => ({
+    close: vi.fn(),
+    rebind: vi.fn(),
+  }));
   stubMatchMedia(false);
 });
 
@@ -161,7 +158,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     vi.mocked(request).mockImplementation((route) => {
       if (route === "POST /bots/:id/confirmations/:confirmationId") {
         return new Promise((resolve) => {
-          resolvePost = () => resolve({} as never);
+          resolvePost = () => resolve({});
         }) as never;
       }
       throw new Error(`Unexpected request: ${String(route)}`);
@@ -187,7 +184,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
       .mocked(request)
       .mock.calls.filter(([route]) => route === "POST /bots/:id/confirmations/:confirmationId");
     expect(posts).toHaveLength(1);
-    expect(posts[0][1]?.body).toEqual({ decision: "approved" });
+    expect(posts[0]![1]?.body).toEqual({ decision: "approved" });
 
     // Unmount before resolution: no post-unmount state updates or onDone
     await act(async () => {
@@ -202,7 +199,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
   it("retains a refusal and reports failure on the card until a successful retry", async () => {
     vi.mocked(request)
       .mockRejectedValueOnce(new Error("Connection lost"))
-      .mockResolvedValueOnce({} as never);
+      .mockResolvedValueOnce({});
     const ui = mountRoot();
     await ui.render(createElement(ActionConfirmationCard, { item: confirmation }));
     const note = ui.container.querySelector("textarea")!;
@@ -225,7 +222,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
   });
 
   it("accepts a decision on the next confirmation while the last one is still being sent", async () => {
-    vi.mocked(request).mockResolvedValue({} as never);
+    vi.mocked(request).mockResolvedValue({});
     let resolveFail!: (err: Error) => void;
     vi.mocked(request).mockImplementationOnce(
       () =>
@@ -328,7 +325,7 @@ describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled
       expect(write).not.toHaveBeenCalled();
     }
     expect(noteInput).toBeInstanceOf(HTMLTextAreaElement);
-    expect(noteInput.labels?.[0].textContent).toContain("Note");
+    expect(noteInput.labels?.[0]?.textContent).toContain("Note");
     const approve = [...card.querySelectorAll("button")].find(
       (button) => button.textContent === "Approve email",
     )!;

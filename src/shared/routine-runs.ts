@@ -52,16 +52,16 @@ export function routineRun(
     id: result.id,
     routineId: routine.id,
     routineName: routine.name,
-    startedAt: result.startedAt,
-    finishedAt: result.finishedAt,
     status: runStatus(result.status),
-    skipReason: result.skipReason,
-    nextRunAt: result.nextRunAt,
-    deliveryFailed: result.deliveryFailed || undefined,
-    error: result.error,
-    preview: result.preview,
     previewOnly: result.previewOnly,
-    failedRooms: result.failedRooms,
+    ...(result.startedAt !== undefined ? { startedAt: result.startedAt } : {}),
+    ...(result.finishedAt !== undefined ? { finishedAt: result.finishedAt } : {}),
+    ...(result.skipReason !== undefined ? { skipReason: result.skipReason } : {}),
+    ...(result.nextRunAt !== undefined ? { nextRunAt: result.nextRunAt } : {}),
+    ...(result.deliveryFailed ? { deliveryFailed: true } : {}),
+    ...(result.error !== undefined ? { error: result.error } : {}),
+    ...(result.preview !== undefined ? { preview: result.preview } : {}),
+    ...(result.failedRooms !== undefined ? { failedRooms: result.failedRooms } : {}),
   };
 }
 
@@ -162,7 +162,8 @@ const plainName = (name: string) =>
 /** The routine name a scheduled delivery names, or undefined for any other message. */
 export function deliveredRoutineName(message: Pick<Message, "text">) {
   const match = CRON_PROMPT_PREFIX.exec(message.text) ?? CRON_DELIVERY_PREFIX.exec(message.text);
-  return match ? plainName(match[1]) : undefined;
+  const name = match?.[1];
+  return name === undefined ? undefined : plainName(name);
 }
 /** A delivery lands after its run finishes, usually within seconds; a slow agent turn can take minutes. */
 export const DELIVERY_BEFORE_MS = 60_000;
@@ -274,7 +275,7 @@ export function placeRuns(turnTimes: (string | undefined)[], runs: RoutineRun[])
   for (const run of [...runs].sort((a, b) => runTime(a) - runTime(b))) {
     const at = runTime(run);
     const index = times.findIndex((time) => time > at);
-    slots[index === -1 ? turnTimes.length : index].push(run);
+    slots[index === -1 ? turnTimes.length : index]?.push(run);
   }
   return slots;
 }

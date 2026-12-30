@@ -13,7 +13,7 @@ afterEach(() => {
 
 function evaluatePageExpression(expression: string): string {
   // Simulates CDP Runtime.evaluate against the active jsdom window/document.
-  // oxlint-disable-next-line no-eval
+  // oxlint-disable-next-line no-eval -- executes generated CDP expressions against the active jsdom window/document
   return (0, eval)(expression) as string;
 }
 

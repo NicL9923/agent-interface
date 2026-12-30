@@ -236,8 +236,9 @@ describe("direct Mac MCP tools", () => {
     expect(
       await tools.callTool(one, "mac_write_file", { path: "notes.txt", content: "changed" }),
     ).toMatchObject(fail("not_allowed"));
+    const { scheduled: _s, ...withoutScheduled } = one;
     expect(
-      await tools.callTool({ ...one, scheduled: undefined }, "mac_read_file", {
+      await tools.callTool(withoutScheduled, "mac_read_file", {
         path: "notes.txt",
       }),
     ).toMatchObject(fail("unattended_not_allowed"));
@@ -265,7 +266,13 @@ describe("direct Mac MCP tools", () => {
     socket.respond("list_dir", { entries: [] });
 
     for (const mayAct of [false, undefined]) {
-      const refused = await tools.callTool({ ...one, scheduled: true, mayAct }, name, args);
+      const { mayAct: _mayAct, ...base } = one;
+      const ctx = {
+        ...base,
+        scheduled: true,
+        ...(mayAct !== undefined ? { mayAct } : {}),
+      };
+      const refused = await tools.callTool(ctx, name, args);
       expect(refused).toMatchObject(fail("changes_not_allowed"));
       expect(JSON.stringify(refused.structuredContent)).toContain(
         "Let this routine sign in and make changes",
@@ -421,8 +428,12 @@ describe("direct Mac MCP tools", () => {
   it("propagates in-flight AbortSignal to the Mac as a cancel frame", async () => {
     const { tools, own, broker } = macFixture();
     const sent: Record<string, unknown>[] = [];
-    const socket = Object.assign(new EventEmitter(), {
-      readyState: WebSocket.OPEN as number,
+    const socket: EventEmitter & {
+      readyState: number;
+      send(data: string): void;
+      close(): void;
+    } = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN,
       send(data: string) {
         sent.push(JSON.parse(data));
       },
@@ -633,6 +644,7 @@ describe("shared computer MCP tools", () => {
           data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
         };
       }
+      return undefined;
     });
     const computer = createNativeComputerService(desktop.config, {
       externalProcesses: desktop.external,
@@ -788,7 +800,7 @@ describe("shared computer MCP tools", () => {
     ).toMatchObject(fail("no_person"));
     expect(
       await tools.callTool(
-        { ...one, sessionKey: undefined },
+        (({ sessionKey: _sk, ...rest }) => rest)(one),
         "computer_request_handoff",
         handoffInput,
       ),

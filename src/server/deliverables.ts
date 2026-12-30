@@ -10,8 +10,6 @@ import { assistantNotFoundError, redactAgents, visibleBots, type Roster } from "
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
 
-export { inlineViewsFromText } from "../shared/inline-ui.js";
-
 /** Collects interactive views, reply cards, and generated files from a list of messages. */
 export function extractDeliverables(
   botId: string,
@@ -43,7 +41,7 @@ export function extractDeliverables(
   }
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role !== "assistant" && message.role !== "tool") continue;
+    if (!message || (message.role !== "assistant" && message.role !== "tool")) continue;
     if (message.role === "assistant" && !message.interim) {
       const views = inlineViewsFromText(message.text);
       views.forEach((doc, viewIndex) => {
@@ -132,7 +130,7 @@ export function installDeliverableRoutes(
         kind: query.kind ?? "all",
         // Keep a 2x cushion for assistant rows holding only form cards or nested fences; lift
         // the cap while filtering by text so older matches are still found.
-        limit: needle ? undefined : Math.max(limit * 2, 160),
+        ...(needle ? {} : { limit: Math.max(limit * 2, 160) }),
       },
     );
     const all: DeliverableItem[] = selected.flatMap((bot) => {

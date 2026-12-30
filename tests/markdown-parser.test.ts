@@ -71,21 +71,21 @@ describe("static island HTML never carries markup from the reply", () => {
 
 describe("GFM", () => {
   it("reads a table's alignment, escaped pipes, and pads or cuts rows to the header", () => {
-    const [table] = parseMarkdown(
+    const table = parseMarkdown(
       "| Left | Mid | Right |\n| :--- | :-: | --: |\n| a \\| b | `c` |\n| 1 | 2 | 3 | 4 |",
-    ) as Extract<Block, { type: "table" }>[];
+    )[0] as Extract<Block, { type: "table" }>;
     expect(table.align).toEqual(["left", "center", "right"]);
     expect(table.rows).toHaveLength(2);
-    expect(table.rows[0][0]).toEqual([{ type: "text", value: "a | b" }]);
-    expect(table.rows[0][2]).toEqual([]);
+    expect(table.rows[0]![0]).toEqual([{ type: "text", value: "a | b" }]);
+    expect(table.rows[0]![2]).toEqual([]);
     expect(table.rows[1]).toHaveLength(3);
   });
 
   it("takes a header row without pipes when the delimiter row has them, but not a setext underline", () => {
-    expect(parseMarkdown("Name\n| --- |\n| Ada |")[0].type).toBe("table");
+    expect(parseMarkdown("Name\n| --- |\n| Ada |")[0]!.type).toBe("table");
     expect(parseMarkdown("Name\n---")[0]).toMatchObject({ type: "heading", level: 2 });
     // A header whose cell count differs from the delimiter row is a paragraph.
-    expect(parseMarkdown("| a | b |\n| --- |")[0].type).toBe("paragraph");
+    expect(parseMarkdown("| a | b |\n| --- |")[0]!.type).toBe("paragraph");
   });
 
   it("keeps a paragraph above the header row", () => {
@@ -100,10 +100,10 @@ describe("GFM", () => {
   });
 
   it("marks task items and leaves a bare [ ] alone", () => {
-    const [list] = parseMarkdown("- [ ] Feed\n- [x] Water\n- [ ]\n- [X] Gate") as Extract<
+    const list = parseMarkdown("- [ ] Feed\n- [x] Water\n- [ ]\n- [X] Gate")[0] as Extract<
       Block,
       { type: "list" }
-    >[];
+    >;
     expect(list.items.map((item) => item.checked)).toEqual([false, true, null, true]);
     expect(html("- [x] Water")).toBe(
       '<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" disabled checked> Water</li></ul>',
@@ -145,7 +145,7 @@ describe("GFM", () => {
       '<p>Gate<sup class="markdown-footnote-ref">1</sup>.</p>\n<section class="markdown-footnotes"><ol><li><p>Gate note</p></li></ol></section>',
     );
     const footnotes = blocks[1] as Extract<Block, { type: "footnotes" }>;
-    expect(footnotes.items.map((item) => blockHtml(item[0], {}))).toEqual([
+    expect(footnotes.items.map((item) => blockHtml(item[0]!, {}))).toEqual([
       "<p>Gate note</p>",
       "<p>Barn note</p>",
     ]);
@@ -192,7 +192,7 @@ describe("math", () => {
     ]);
     expect(parseMarkdown("$$\nx = 1")).toEqual([{ type: "math", value: "x = 1", closed: false }]);
     // Text after the closing `$$` on the opening line makes it a paragraph of inline math.
-    expect(parseMarkdown("$$x$$ is the area")[0].type).toBe("paragraph");
+    expect(parseMarkdown("$$x$$ is the area")[0]!.type).toBe("paragraph");
   });
 
   it("leaves `$` literal when math is off", () => {
