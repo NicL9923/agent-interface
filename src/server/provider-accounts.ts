@@ -983,11 +983,12 @@ export function createProviderAccounts({
       const status = key && driver ? await vetKey(driver, key, credential.vendor) : undefined;
       credential = store.transaction(() => {
         const current = managedAccount(id, actor);
-        const keyHint = key ? keyHintOf(key) : undefined;
+        const { keyHint: _previousHint, ...currentWithoutHint } = current;
+        const nextHint = key ? keyHintOf(key) : current.keyHint;
         const saved = store.managedBots.upsertCredential({
-          ...current,
+          ...currentWithoutHint,
           ...(label ? { label } : {}),
-          ...(keyHint !== undefined ? { keyHint } : {}),
+          ...(nextHint !== undefined ? { keyHint: nextHint } : {}),
           updatedAt: now(),
         });
         if (key)

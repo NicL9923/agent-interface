@@ -909,6 +909,40 @@ describe("routines in Automation", () => {
     ).toBeUndefined();
   });
 
+  it("omits stale roomIds when editing a routine with rooms while group routine delivery is unavailable", async () => {
+    await h.open();
+    h.serve("/groups", { supported: false, canSend: false, routineDelivery: false, rooms: [] });
+    h.serve("/routines", [
+      {
+        id: "r1",
+        botId: bot.id,
+        name: "Morning",
+        prompt: "Check the gate",
+        schedule: "0 7 * * *",
+        enabled: false,
+        roomIds: ["team"],
+      },
+    ]);
+    await click("Automation");
+    const editor = h.container.querySelector(".routine-manager > form")!;
+    const card = h.container.querySelector(".routine-card")!;
+    await click("Edit", card);
+    expect(
+      Array.from(editor.querySelectorAll("fieldset")).find(
+        (set) =>
+          set.querySelector("legend")?.textContent === "Also post results in these group chats",
+      ),
+    ).toBeUndefined();
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor);
+    vi.mocked(write).mockResolvedValueOnce({});
+    await click("Save paused routine", editor);
+    const lastCall = vi.mocked(write).mock.calls.at(-1)!;
+    expect(lastCall[0]).toBe("/routines/r1");
+    expect(lastCall[2]).toBe("PUT");
+    expect(Object.hasOwn(lastCall[1] as object, "roomIds")).toBe(false);
+  });
+
   it("asks before discarding unsaved routine edits on section change and close, while clean forms and recipes never ask", async () => {
     await h.open();
     h.serve("/routines", [morning]);

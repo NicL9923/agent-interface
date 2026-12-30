@@ -75,7 +75,12 @@ export function ImageLightbox({ src, alt, fileName, open, onClose }: ImageLightb
       >
         <button
           type="button"
-          className="cursor-pointer border-0 bg-transparent p-0"
+          className={
+            zoomed
+              ? "block shrink-0 cursor-zoom-out border-0 bg-transparent p-0"
+              : "cursor-zoom-in border-0 bg-transparent p-0"
+          }
+          style={zoomed ? { width: "175%" } : undefined}
           aria-label={zoomed ? `Zoom out ${alt}` : `Zoom in ${alt}`}
           aria-pressed={zoomed}
           onClick={() => setZoomed((value) => !value)}
@@ -85,10 +90,9 @@ export function ImageLightbox({ src, alt, fileName, open, onClose }: ImageLightb
             alt={alt}
             className={
               zoomed
-                ? "block max-w-none cursor-zoom-out rounded-lg"
-                : "block max-h-[calc(100dvh-140px)] max-w-full cursor-zoom-in rounded-lg object-contain"
+                ? "block h-auto w-full max-w-none rounded-lg"
+                : "block max-h-[calc(100dvh-140px)] max-w-full rounded-lg object-contain"
             }
-            style={zoomed ? { width: "175%", height: "auto" } : undefined}
           />
         </button>
       </div>

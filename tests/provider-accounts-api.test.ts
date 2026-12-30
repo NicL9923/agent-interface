@@ -242,6 +242,24 @@ it("keeps API keys write-only: never in a response, an overview, a log line, or 
     payload: { apiKey: `${goodKey}-next` },
   });
   expect(replaced.json()).toMatchObject({ keyHint: "next" });
+  // Replacing with an 8-11 character key (too short for a hint) clears the prior keyHint.
+  const shortReplaced = await s.app.inject({
+    method: "PATCH",
+    url: `/api/provider-accounts/${id}`,
+    headers: s.member,
+    payload: { apiKey: "sk-short99" },
+  });
+  expect(shortReplaced.statusCode).toBe(200);
+  expect(shortReplaced.json<{ keyHint?: string }>().keyHint).toBeUndefined();
+  // Restore the long key so subsequent assertions in this test see the expected state.
+  const restored = await s.app.inject({
+    method: "PATCH",
+    url: `/api/provider-accounts/${id}`,
+    headers: s.member,
+    payload: { apiKey: `${goodKey}-next` },
+  });
+  expect(restored.statusCode).toBe(200);
+  expect(restored.json()).toMatchObject({ keyHint: "next" });
   // A malformed body carrying the key is refused without echoing it in the answer or the log.
   const malformed = await create(s, s.member, {
     harness: "codex",

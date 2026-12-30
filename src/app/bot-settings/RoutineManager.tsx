@@ -513,8 +513,9 @@ export function RoutineManager({
           }
           const submittedRev = formEdits.capture();
           void action(async () => {
+            const { roomIds: _omittedRoomIds, ...formRest } = form;
             const body = {
-              ...form,
+              ...formRest,
               recipientIds: [
                 ...new Set(
                   (form.recipientIds || []).filter((id) =>
