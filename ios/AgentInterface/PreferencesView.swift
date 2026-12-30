@@ -502,7 +502,7 @@ struct PreferencesView: View {
     @ScaledMetric(relativeTo: .caption2) private var specimenLabel: CGFloat = 9
     /// The color each object and creature is shown in, as on the web specimen. In the app a shape
     /// takes the color already chosen, and a seasonal one its own.
-    private static let showcase: [AvatarShape: String] = {
+    nonisolated private static let showcase: [AvatarShape: String] = {
       let shown: [AvatarShape: String] = [
         .cloud: "#00BCA6", .star: "#FF6700", .egg: "#F4F4F4", .shield: "#1084FE", .chat: "#9159FE",
         .lightbulb: "#FF9800", .mug: "#F4F4F4", .book: "#97683D", .camera: "#7A7A7A",
@@ -514,7 +514,7 @@ struct PreferencesView: View {
       ]
       return shown.merging(AvatarCatalog.seasonalColors) { $1 }
     }()
-    static func shown(_ shape: AvatarShape) -> AvatarConfig {
+    nonisolated static func shown(_ shape: AvatarShape) -> AvatarConfig {
       let index = AvatarConfig.shapes.firstIndex(of: shape) ?? 0
       return AvatarConfig(shape: shape, color: showcase[shape] ?? AvatarConfig.colors[index % AvatarConfig.colors.count])
     }

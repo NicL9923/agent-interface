@@ -68,13 +68,12 @@ beforeEach(() => {
   clearModelCache();
   vi.clearAllMocks();
   vi.mocked(write).mockReset();
-  vi.mocked(api).mockImplementation(
-    async <T>(path: string) =>
-      (path.endsWith("/inference")
-        ? { reasoning: "high", speed: "normal" }
-        : path === "/bots/ranch"
-          ? bot
-          : catalog) as T,
+  vi.mocked(api).mockImplementation(async (path: string) =>
+    path.endsWith("/inference")
+      ? { reasoning: "high", speed: "normal" }
+      : path === "/bots/ranch"
+        ? bot
+        : catalog,
   );
   ({ container, root } = mountRoot());
 });
@@ -224,7 +223,8 @@ it("keeps the picker open and restores choice focus after cancelling model confi
 });
 
 it("fetches detail before saving when roster instructions are omitted", async () => {
-  await render({ ...bot, instructions: undefined });
+  const { instructions: _omit, ...noInstructions } = bot;
+  await render(noInstructions);
   expect(trigger().disabled).toBe(false);
   await openPicker();
   await press("New model");
@@ -431,22 +431,21 @@ it("dismisses when another page control is pressed without saving", async () => 
 });
 
 it("filters reasoning options and hides speed when the server reports per-model inference options", async () => {
-  vi.mocked(api).mockImplementation(
-    async <T>(path: string) =>
-      (path.endsWith("/inference")
-        ? {
-            reasoning: "high",
-            speed: "normal",
-            options: {
-              reasoning: ["low", "medium", "high", "max"],
-              speed: ["normal"],
-              defaultReasoning: "medium",
-              defaultSpeed: "normal",
-            },
-          }
-        : path === "/bots/ranch"
-          ? bot
-          : catalog) as T,
+  vi.mocked(api).mockImplementation(async (path: string) =>
+    path.endsWith("/inference")
+      ? {
+          reasoning: "high",
+          speed: "normal",
+          options: {
+            reasoning: ["low", "medium", "high", "max"],
+            speed: ["normal"],
+            defaultReasoning: "medium",
+            defaultSpeed: "normal",
+          },
+        }
+      : path === "/bots/ranch"
+        ? bot
+        : catalog,
   );
   await render({ ...bot, modelName: "Claude Opus 5.5" });
   await openPicker();
@@ -492,13 +491,12 @@ it("asks for confirmation when switching to a model on another harness and sends
     provider: "google",
     model: "gemini-4-neon",
   };
-  vi.mocked(api).mockImplementation(
-    async <T>(path: string) =>
-      (path.endsWith("/inference")
-        ? { reasoning: "high", speed: "normal" }
-        : path === "/bots/ranch"
-          ? agyBot
-          : crossCatalog) as T,
+  vi.mocked(api).mockImplementation(async (path: string) =>
+    path.endsWith("/inference")
+      ? { reasoning: "high", speed: "normal" }
+      : path === "/bots/ranch"
+        ? agyBot
+        : crossCatalog,
   );
   vi.mocked(write).mockResolvedValue({});
   await render(agyBot);
@@ -561,9 +559,9 @@ it("prefetches models and inference on mount, opens instantly from cache, silent
       ...catalog,
       providers: [
         {
-          ...catalog.providers[0],
+          ...catalog.providers[0]!,
           models: [
-            ...catalog.providers[0].models,
+            ...catalog.providers[0]!.models,
             { id: "silent-model", name: "Silent refreshed model", available: true },
           ],
         },
@@ -574,9 +572,9 @@ it("prefetches models and inference on mount, opens instantly from cache, silent
 });
 
 it("resets settingsError and catalog when switching bot.id", async () => {
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
+  vi.mocked(api).mockImplementation(async (path: string) => {
     if (path === "/bots/ranch/inference") throw new Error("Ranch inference error");
-    if (path === "/bots/kitchen/inference") return { reasoning: "medium", speed: "fast" } as T;
+    if (path === "/bots/kitchen/inference") return { reasoning: "medium", speed: "fast" };
     if (path.includes("botId=kitchen")) {
       return {
         provider: "house",
@@ -589,9 +587,9 @@ it("resets settingsError and catalog when switching bot.id", async () => {
             models: [{ id: "kitchen-model", name: "Kitchen model", available: true }],
           },
         ],
-      } as T;
+      };
     }
-    return (path === "/bots/ranch" ? bot : catalog) as T;
+    return path === "/bots/ranch" ? bot : catalog;
   });
 
   await render();

@@ -29,7 +29,7 @@ function cronField(field: string, label: string, min: number, max: number, names
     const match = /^(\*|[A-Za-z\d]+)(?:-([A-Za-z\d]+))?(?:\/(\d+))?$/.exec(item);
     if (!match) throw invalid();
     const [, first, last, stepText] = match;
-    if ((first === "*" && last) || (stepText && first !== "*" && !last)) throw invalid();
+    if (!first || (first === "*" && last) || (stepText && first !== "*" && !last)) throw invalid();
     const start = first === "*" ? min : parseValue(first);
     const end = first === "*" ? max : last ? parseValue(last) : start;
     const step = stepText === undefined ? 1 : Number(stepText);
@@ -67,6 +67,8 @@ export function nextCronTime(expr: string, timezone: string, afterMs: number): n
   const fields = typeof expr === "string" ? expr.trim().split(/\s+/) : [];
   if (fields.length !== 5) throw new InvalidInput("Cron requires five fields.");
   const [minute, hour, day, month, weekday] = fields;
+  if (!minute || !hour || !day || !month || !weekday)
+    throw new InvalidInput("Cron requires five fields.");
   const minutes = cronField(minute, "minute", 0, 59);
   const hours = cronField(hour, "hour", 0, 23);
   const days = cronField(day, "day of month", 1, 31);

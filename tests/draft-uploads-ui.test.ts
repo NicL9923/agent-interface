@@ -70,7 +70,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
       sentRevision: 0,
     };
     vi.mocked(request).mockImplementation(async (route) => {
-      if (route === "GET /bots/:id/draft") return emptyDraft as never;
+      if (route === "GET /bots/:id/draft") return emptyDraft;
       throw new Error(`Unexpected request: ${String(route)}`);
     });
 
@@ -108,9 +108,9 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     });
     expect(uploadCalls).toBe(1);
     expect(draftApi.uploads).toHaveLength(1);
-    expect(draftApi.uploads[0].status).toBe("failed");
+    expect(draftApi.uploads[0]!.status).toBe("failed");
 
-    const uploadId = draftApi.uploads[0].id;
+    const uploadId = draftApi.uploads[0]!.id;
     await act(async () => {
       // Rapid double-click Retry before React commits state updates
       draftApi.retryUpload(uploadId);
@@ -149,7 +149,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
         if (id === "a") {
           return new Promise<SavedDraft>((resolve) => {
             resolveBotADraft = resolve;
-          }) as never;
+          });
         }
         return Promise.resolve(emptyDraft) as never;
       }
@@ -170,7 +170,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     vi.mocked(uploadFile).mockImplementation(async (url, file) => {
       uploadUrls.push(url);
       const id = url.includes("/bots/a/") ? "file-a" : "file-b";
-      return { id, name: file.name, mime: file.type, size: file.size } as never;
+      return { id, name: file.name, mime: file.type, size: file.size };
     });
 
     let draftApi!: ReturnType<typeof useDraft>;
@@ -224,7 +224,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     });
     expect(draftApi.draftReady).toBe(true);
 
-    const botAUploadId = draftApi.uploads[0].id;
+    const botAUploadId = draftApi.uploads[0]!.id;
     await act(async () => {
       draftApi.retryUpload(botAUploadId);
     });
@@ -251,11 +251,9 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     vi.mocked(request).mockImplementation((route, options) => {
       const id = (options?.params as { id?: string } | undefined)?.id;
       if (route === "GET /bots/:id/draft")
-        return (
-          id === "a"
-            ? new Promise<SavedDraft>((resolve) => (loaded = resolve))
-            : Promise.resolve(saved)
-        ) as never;
+        return id === "a"
+          ? new Promise<SavedDraft>((resolve) => (loaded = resolve))
+          : Promise.resolve(saved);
       if (route === "PUT /bots/:id/draft") {
         writes.push(id!);
         return Promise.resolve(saved) as never;
@@ -267,7 +265,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
       name: "a.txt",
       mime: "text/plain",
       size: 1,
-    } as never);
+    });
     const identityEpoch = { current: 0 };
     let draftApi!: ReturnType<typeof useDraft>;
     function Harness() {
@@ -298,7 +296,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
       sentRevision: 0,
     };
     vi.mocked(request).mockImplementation(async (route) => {
-      if (route === "GET /bots/:id/draft") return emptyDraft as never;
+      if (route === "GET /bots/:id/draft") return emptyDraft;
       throw new Error(`Unexpected request: ${String(route)}`);
     });
 
@@ -321,7 +319,7 @@ describe("useDraft per-bot upload queue and retry guards", () => {
           }
           heldLocks.add(name);
           try {
-            return await callback({ name, mode: "exclusive" } as Lock);
+            return await callback({ name, mode: "exclusive" });
           } finally {
             heldLocks.delete(name);
           }

@@ -305,7 +305,7 @@ export function searchTranscriptRows(
       // A continuation just above this window's best possible rank starts at its first hit.
       resume?.({
         upTo,
-        window: high < upTo ? high : undefined,
+        ...(high < upTo ? { window: high } : {}),
         rank: some ? 2 : 8,
         time: "",
         bot: "",

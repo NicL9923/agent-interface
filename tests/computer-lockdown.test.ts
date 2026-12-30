@@ -214,7 +214,11 @@ ${body}`,
   });
 
   it.each([
-    ["the server", (path: string, timeoutMs?: number) => probeChromeSandbox(path, { timeoutMs })],
+    [
+      "the server",
+      (path: string, timeoutMs?: number) =>
+        probeChromeSandbox(path, timeoutMs !== undefined ? { timeoutMs } : {}),
+    ],
     [
       "the install tool",
       (path: string, timeoutMs?: number) => tool.probe(path, tool.BLOCKED.source, timeoutMs),
@@ -414,7 +418,7 @@ describe("watching and taking control", () => {
         actorId: who.toLowerCase(),
         actorName: who,
         viewerId,
-        override,
+        ...(override !== undefined ? { override } : {}),
       })) as ComputerStatus;
     return { service, displays, request };
   }
@@ -601,7 +605,7 @@ describe("shared browser sandbox readiness", () => {
       // Only the sandbox check is read here; the worker check may fail.
       worker: {} as BackgroundWorker,
       config: loadConfig(values),
-      sandboxProbe,
+      ...(sandboxProbe !== undefined ? { sandboxProbe } : {}),
     });
     return async (now?: number) => (await health.evaluate(now)).checks.browserSandbox;
   }

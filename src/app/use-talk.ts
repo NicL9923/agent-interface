@@ -15,7 +15,7 @@ function downsampleToPcm16(input: Float32Array, inputRate: number): Uint8Array {
     const start = Math.floor(i * ratio);
     const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
     let sum = 0;
-    for (let j = start; j < end; j++) sum += input[j]!;
+    for (let j = start; j < end; j++) sum += input[j] ?? 0;
     const sample = Math.max(-1, Math.min(1, sum / (end - start)));
     view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
   }
@@ -24,7 +24,7 @@ function downsampleToPcm16(input: Float32Array, inputRate: number): Uint8Array {
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
   return btoa(binary);
 }
 
@@ -91,7 +91,8 @@ export function useTalk(botId: string, name: string): Talk {
     pc?: RTCPeerConnection;
     channel?: RTCDataChannel;
     socket?: WebSocket;
-    audioContext?: AudioContext;
+    audioContext?: AudioContext | undefined;
+    // oxlint-disable-next-line typescript/no-deprecated -- AudioWorklet migration requires a self-hosted module under public/ because CSP sets script-src 'self' and worker-src 'self'.
     processor?: ScriptProcessorNode;
     sourceNode?: MediaStreamAudioSourceNode;
     playingNodes?: Set<AudioBufferSourceNode>;
@@ -134,6 +135,7 @@ export function useTalk(botId: string, name: string): Talk {
       current.playingNodes.clear();
     }
     if (current.processor) {
+      // oxlint-disable-next-line typescript/no-deprecated -- AudioWorklet migration requires a self-hosted module under public/ because CSP sets script-src 'self' and worker-src 'self'.
       current.processor.onaudioprocess = null;
       current.processor.disconnect();
     }
@@ -281,9 +283,12 @@ export function useTalk(botId: string, name: string): Talk {
           const ctx = (current.audioContext ??= new AudioContext({ sampleRate: PCM_SAMPLE_RATE }));
           void ctx.resume().catch(() => {});
           const source = (current.sourceNode = ctx.createMediaStreamSource(current.stream!));
+          // oxlint-disable-next-line typescript/no-deprecated -- AudioWorklet migration requires a self-hosted module under public/ because CSP sets script-src 'self' and worker-src 'self'.
           const processor = (current.processor = ctx.createScriptProcessor(2048, 1, 1));
+          // oxlint-disable-next-line typescript/no-deprecated -- Paired with ScriptProcessorNode until a self-hosted AudioWorklet module is added.
           processor.onaudioprocess = (audioEvent) => {
             if (stale() || current.muted || socket.readyState !== WebSocket.OPEN) return;
+            // oxlint-disable-next-line typescript/no-deprecated -- Paired with ScriptProcessorNode until a self-hosted AudioWorklet module is added.
             const samples = audioEvent.inputBuffer.getChannelData(0);
             const pcm = downsampleToPcm16(samples, ctx.sampleRate);
             socket.send(
@@ -375,7 +380,10 @@ export function useTalk(botId: string, name: string): Talk {
       };
       channel.onmessage = (event) => {
         try {
-          loop.handle(JSON.parse(String(event.data)));
+          const parsed: unknown = JSON.parse(String(event.data));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            loop.handle(parsed as { [key: string]: unknown; type?: unknown });
+          }
         } catch {
           /* A malformed event changes nothing. */
         }
@@ -390,6 +398,10 @@ export function useTalk(botId: string, name: string): Talk {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       let response: Response;
+      if (!offer.sdp) {
+        fail("Could not prepare voice audio. Start Talk again.");
+        return;
+      }
       try {
         response = await fetch(CALLS_URL, {
           method: "POST",
@@ -445,8 +457,9 @@ export function useTalk(botId: string, name: string): Talk {
 
   const toggleMute = useCallback(() => {
     const tracks = parts.current.stream?.getAudioTracks() ?? [];
-    if (!tracks.length) return;
-    const next = tracks[0]!.enabled;
+    const first = tracks[0];
+    if (!first) return;
+    const next = first.enabled;
     for (const track of tracks) track.enabled = !next;
     parts.current.muted = next;
     setMuted(next);

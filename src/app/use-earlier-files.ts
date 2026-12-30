@@ -46,7 +46,10 @@ export function useEarlierFiles(
     cache.delete(key);
     cache.set(key, entry);
     while (cache.size > keep) cache.delete(cache.keys().next().value!);
-    request("GET /bots/:id/files", { params: { id: botId }, query: { before } })
+    request("GET /bots/:id/files", {
+      params: { id: botId },
+      query: before !== undefined ? { before } : {},
+    })
       .then(
         (value) => {
           entry.messages = value.messages;

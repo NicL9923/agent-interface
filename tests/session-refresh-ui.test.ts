@@ -72,14 +72,14 @@ describe("useSession change-triggered refreshes", () => {
     let roster = ["a"];
     let hold: ReturnType<typeof deferred<Bootstrap>> | null = null;
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path !== "/bootstrap?roster=lean") throw new Error(`Unexpected GET ${path}`);
       reads++;
       if (reads === 2) {
         hold = deferred<Bootstrap>();
-        return (await hold.promise) as T;
+        return await hold.promise;
       }
-      return bootstrapWith(roster) as T;
+      return bootstrapWith(roster);
     });
 
     await mountRoot().render(createElement(Harness));
@@ -107,11 +107,11 @@ describe("useSession change-triggered refreshes", () => {
     let roster = ["a"];
     const first = deferred<Bootstrap>();
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path !== "/bootstrap?roster=lean") throw new Error(`Unexpected GET ${path}`);
       reads++;
-      if (reads === 2) return (await first.promise) as T;
-      return bootstrapWith(roster) as T;
+      if (reads === 2) return await first.promise;
+      return bootstrapWith(roster);
     });
 
     await mountRoot().render(createElement(Harness));
@@ -138,12 +138,12 @@ describe("useSession change-triggered refreshes", () => {
   it("shares one follow-up promise across refreshAfterChange callers", async () => {
     const first = deferred<Bootstrap>();
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path !== "/bootstrap?roster=lean") throw new Error(`Unexpected GET ${path}`);
       reads++;
-      if (reads === 1) return bootstrapWith(["a"]) as T;
-      if (reads === 2) return (await first.promise) as T;
-      return bootstrapWith(["a", "c"]) as T;
+      if (reads === 1) return bootstrapWith(["a"]);
+      if (reads === 2) return await first.promise;
+      return bootstrapWith(["a", "c"]);
     });
 
     await mountRoot().render(createElement(Harness));
@@ -167,11 +167,11 @@ describe("useSession change-triggered refreshes", () => {
   it("runs the follow-up once after a failed first read, then leaves retries to backoff", async () => {
     const first = deferred<Bootstrap>();
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path !== "/bootstrap?roster=lean") throw new Error(`Unexpected GET ${path}`);
       reads++;
-      if (reads === 1) return bootstrapWith(["a"]) as T;
-      if (reads === 2) return (await first.promise) as T;
+      if (reads === 1) return bootstrapWith(["a"]);
+      if (reads === 2) return await first.promise;
       throw new ApiError("Server unavailable", 503);
     });
 
@@ -219,8 +219,8 @@ describe("useSession change-triggered refreshes", () => {
       vi.fn(async () => expired()),
     );
     let signedIn = true;
-    vi.mocked(api).mockImplementation(async <T>() => {
-      if (signedIn) return bootstrapWith(["a"]) as T;
+    vi.mocked(api).mockImplementation(async () => {
+      if (signedIn) return bootstrapWith(["a"]);
       throw new ApiError("Sign in required", 401, "session_expired");
     });
     await mountRoot().render(createElement(Harness));
@@ -238,10 +238,10 @@ describe("useSession change-triggered refreshes", () => {
   it("asks again when a bootstrap let in before the sign-in ended answers after it", async () => {
     const early = deferred<Bootstrap>();
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>() => {
+    vi.mocked(api).mockImplementation(async () => {
       reads++;
-      if (reads === 1) return bootstrapWith(["a"]) as T;
-      if (reads === 2) return (await early.promise) as T;
+      if (reads === 1) return bootstrapWith(["a"]);
+      if (reads === 2) return await early.promise;
       throw new ApiError("Sign in required", 401, "session_expired");
     });
     await mountRoot().render(createElement(Harness));
@@ -263,7 +263,7 @@ describe("useSession change-triggered refreshes", () => {
     );
     const { api: realApi } =
       await vi.importActual<typeof import("../src/client-api")>("../src/client-api");
-    vi.mocked(api).mockImplementation(async <T>() => bootstrapWith(["a"]) as T);
+    vi.mocked(api).mockImplementation(async () => bootstrapWith(["a"]));
     await mountRoot().render(createElement(Harness));
     await advance(0);
     await act(async () => {
@@ -277,11 +277,11 @@ describe("useSession change-triggered refreshes", () => {
   it("drops a pending follow-up on 401 refusal, account epoch change, and unmount", async () => {
     const first = deferred<Bootstrap>();
     let reads = 0;
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       if (path !== "/bootstrap?roster=lean") throw new Error(`Unexpected GET ${path}`);
       reads++;
-      if (reads === 1) return bootstrapWith(["a"]) as T;
-      return (await first.promise) as T;
+      if (reads === 1) return bootstrapWith(["a"]);
+      return await first.promise;
     });
 
     await mountRoot().render(createElement(Harness));
@@ -299,9 +299,9 @@ describe("useSession change-triggered refreshes", () => {
 
     // Account epoch change drops the follow-up.
     const second = deferred<Bootstrap>();
-    vi.mocked(api).mockImplementation(async <T>() => {
+    vi.mocked(api).mockImplementation(async () => {
       reads++;
-      return (await second.promise) as T;
+      return await second.promise;
     });
     await act(async () => {
       void session.refresh();
@@ -314,9 +314,9 @@ describe("useSession change-triggered refreshes", () => {
 
     // Unmount drops the follow-up immediately.
     const third = deferred<Bootstrap>();
-    vi.mocked(api).mockImplementation(async <T>() => {
+    vi.mocked(api).mockImplementation(async () => {
       reads++;
-      return (await third.promise) as T;
+      return await third.promise;
     });
     await act(async () => {
       void session.refresh();

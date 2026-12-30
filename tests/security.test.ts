@@ -33,10 +33,10 @@ const session = (response: {
   cookies: { name: string; value: string }[];
   json: () => { csrfToken: string };
 }) => ({
-  cookie: `session=${response.cookies[0].value}`,
+  cookie: `session=${response.cookies[0]!.value}`,
   "x-csrf-token": response.json().csrfToken,
   origin,
-  token: response.cookies[0].value,
+  token: response.cookies[0]!.value,
 });
 
 it("records the Google token time at sign-in and confirms only a fresh token for the same account", async () => {

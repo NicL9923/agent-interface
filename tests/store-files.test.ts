@@ -141,9 +141,9 @@ describe("upgrading stored file identifiers", () => {
       "current.png",
       "stale.png",
     ]);
-    expect(currentOnly.fileValue(draft.attachments[0].id)).toEqual(registered("photo.png"));
-    expect(draft.attachments[0].url).toBe(
-      `/api/files/${encodeURIComponent(draft.attachments[0].id)}`,
+    expect(currentOnly.fileValue(draft.attachments[0]!.id)).toEqual(registered("photo.png"));
+    expect(draft.attachments[0]!.url).toBe(
+      `/api/files/${encodeURIComponent(draft.attachments[0]!.id)}`,
     );
     expect(draft.attachments.slice(1)).toEqual([current, stale]);
     // A draft keeps its revision: devices holding the earlier copy are not told it changed.
@@ -374,8 +374,18 @@ describe("upgrading stored file identifiers", () => {
       senderName: "Ada",
       text: "Check these",
       files: [
-        { id: oldFile.id, name: "photo.png", mime: "image/png", url: oldFile.url },
-        { id: currentFile.id, name: "already-new.png", mime: "image/png", url: currentFile.url },
+        {
+          id: oldFile.id,
+          name: "photo.png",
+          mime: "image/png",
+          ...(oldFile.url !== undefined ? { url: oldFile.url } : {}),
+        },
+        {
+          id: currentFile.id,
+          name: "already-new.png",
+          mime: "image/png",
+          ...(currentFile.url !== undefined ? { url: currentFile.url } : {}),
+        },
       ],
     });
     store.db
@@ -402,7 +412,7 @@ describe("upgrading stored file identifiers", () => {
     const report = store.files.upgradeFileReferences(rotatedSigner);
     expect(report).toEqual({ upgraded: 1, unreadable: 1 });
 
-    const [queued] = store.queue.list("ranch");
+    const queued = store.queue.list("ranch")[0]!;
     expect(queued.files).toHaveLength(2);
     expect(rotatedSigner.isCurrent(queued.files[0]!.id)).toBe(true);
     expect(queued.files[0]!.url).toBe(`/api/files/${encodeURIComponent(queued.files[0]!.id)}`);

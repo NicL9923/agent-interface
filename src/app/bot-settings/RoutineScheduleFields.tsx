@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { NativeSelect } from "../../components/ui/native-select";
 import { ROUTINE_LIMITS } from "../../shared/limits";
@@ -11,8 +11,12 @@ export function clockSchedule(schedule: string) {
   const match = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|1-5|[0-7]|[a-z]{3})$/i.exec(
     schedule.trim(),
   );
-  if (!match || Number(match[1]) > 59 || Number(match[2]) > 23) return;
-  const field = match[3].toLowerCase();
+  const minuteText = match?.[1];
+  const hourText = match?.[2];
+  const fieldText = match?.[3];
+  if (!minuteText || !hourText || !fieldText || Number(minuteText) > 59 || Number(hourText) > 23)
+    return;
+  const field = fieldText.toLowerCase();
   const mode = field === "*" ? "Daily" : field === "1-5" ? "Weekdays" : "Weekly";
   const day =
     mode !== "Weekly"
@@ -21,8 +25,8 @@ export function clockSchedule(schedule: string) {
         ? Number(field) % 7
         : days.findIndex((name) => name.slice(0, 3).toLowerCase() === field);
   if (day < 0) return;
-  const time = `${match[2].padStart(2, "0")}:${match[1].padStart(2, "0")}`;
-  const hour = Number(match[2]);
+  const time = `${hourText.padStart(2, "0")}:${minuteText.padStart(2, "0")}`;
+  const hour = Number(hourText);
   const frequency = mode === "Weekly" ? `Every ${days[day]}` : mode;
   return {
     mode,
@@ -48,6 +52,7 @@ export function RoutineScheduleFields({
   onChange: (schedule: string) => void;
 }) {
   const clock = clockSchedule(schedule);
+  const id = useId();
   const [mode, setMode] = useState(
     clock?.mode ?? (Object.hasOwn(intervals, schedule) ? schedule : "Custom"),
   );
@@ -80,9 +85,10 @@ export function RoutineScheduleFields({
         </NativeSelect>
       </label>
       {mode === "Custom" ? (
-        <label>
+        <label htmlFor={`${id}-custom`}>
           Custom schedule
           <Input
+            id={`${id}-custom`}
             required
             maxLength={ROUTINE_LIMITS.schedule}
             value={schedule}
@@ -109,9 +115,10 @@ export function RoutineScheduleFields({
                 </NativeSelect>
               </label>
             )}
-            <label>
+            <label htmlFor={`${id}-time`}>
               Time
               <Input
+                id={`${id}-time`}
                 type="time"
                 required
                 value={time}

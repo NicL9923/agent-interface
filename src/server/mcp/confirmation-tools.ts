@@ -53,7 +53,7 @@ export async function confirmSharedHandoff(
       value,
     })),
     approveLabel: "Send it",
-    origin,
+    ...(origin !== undefined ? { origin } : {}),
   });
   const settled = await confirmations.waitForDecision(created.id, signal);
   if (settled.status === "approved") return undefined;
@@ -186,14 +186,15 @@ export function createConfirmationMcpTools(
       };
       const validated = actionConfirmSchema.safeParse(redactedInput);
       if (!validated.success) throw confirmationInputError(validated.error);
+      const origin = options.turnOrigin(ctx.botId, ctx.sessionKey);
       const created = confirmations.createPending({
         botId: ctx.botId,
         kind: validated.data.kind,
         title: validated.data.title,
         summary: validated.data.summary,
-        target: validated.data.target,
+        ...(validated.data.target !== undefined ? { target: validated.data.target } : {}),
         fields: validated.data.fields ?? [],
-        origin: options.turnOrigin(ctx.botId, ctx.sessionKey),
+        ...(origin !== undefined ? { origin } : {}),
       });
       const settled = await confirmations.waitForDecision(created.id, signal, options.timeoutMs);
       return jsonResult({

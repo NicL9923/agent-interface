@@ -24,7 +24,7 @@ afterEach(async () => {
 async function launched(
   driver: (dir: string, log: string) => HarnessDriver,
   model: string,
-): Promise<Record<string, any>[]> {
+): Promise<{ argv?: string[]; [key: string]: unknown }[]> {
   const dir = mkdtempSync(join(tmpdir(), "background-"));
   const log = join(dir, "wire.ndjson");
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -36,7 +36,7 @@ async function launched(
     systemPrompt: "Keep records.",
     fullPermissions: false,
     noTools: true,
-  } as HarnessSessionSpec;
+  };
   const session = await driver(dir, log).openSession(spec);
   cleanups.push(() => session.close());
   await session.startTurn({ turnId: "t1", text: "hello" }).catch(() => {});
@@ -46,7 +46,8 @@ async function launched(
     .map((line) => JSON.parse(line));
 }
 
-const argvOf = (frames: Record<string, any>[]): string[] => frames.find((f) => f.argv)!.argv;
+const argvOf = (frames: { argv?: string[]; [key: string]: unknown }[]): string[] =>
+  frames.find((f) => f.argv)?.argv ?? [];
 
 describe("a call that needs no tools", () => {
   it("gives Claude Code no built-in tools and no other MCP servers", async () => {

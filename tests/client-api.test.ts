@@ -194,7 +194,7 @@ describe("conditional reads", () => {
     return fetch;
   }
   const validator = (fetch: ReturnType<typeof server>, call: number) =>
-    new Headers(fetch.mock.calls[call][1].headers).get("If-None-Match");
+    new Headers(fetch.mock.calls[call]![1]?.headers).get("If-None-Match");
 
   it("revalidates only the exact path it holds and answers a 304 with the same object", async () => {
     const fetch = server(
@@ -289,7 +289,7 @@ describe("conditional reads", () => {
       await vi.advanceTimersByTimeAsync(0);
       let latest = -1;
       for (const index of order) {
-        finish[index](json({ read: index }));
+        finish[index]!(json({ read: index }));
         await expect(reads[index]).resolves.toBe(index);
         latest = Math.max(latest, index);
         expect(cachedResponse<{ read: number }>("/bots/ranch/conversation?turns=20")?.read).toBe(
@@ -320,12 +320,12 @@ describe("conditional reads", () => {
       );
       const first = api("/today");
       await vi.advanceTimersByTimeAsync(0);
-      finish[0](json({ day: "kept" }, 'W/"kept"'));
+      finish[0]!(json({ day: "kept" }, 'W/"kept"'));
       const kept = await first;
       const reads = [first, api("/today"), api("/today")];
       await vi.advanceTimersByTimeAsync(0);
       for (const index of order) {
-        finish[index](index === 2 ? confirm() : json({ day: "older" }, 'W/"older"'));
+        finish[index]!(index === 2 ? confirm() : json({ day: "older" }, 'W/"older"'));
         await reads[index];
       }
       await expect(reads[2]).resolves.toBe(kept);
@@ -370,14 +370,14 @@ describe("conditional reads", () => {
     await api("/bots/ranch/conversation");
     expect(validator(fetch, 1)).toBeNull();
     await api("/bots/ranch/conversation", { method: "POST", body: "{}" });
-    expect(new Headers(fetch.mock.calls[2][1].headers).get("X-CSRF-Token")).toBe("");
+    expect(new Headers(fetch.mock.calls[2]![1]?.headers).get("X-CSRF-Token")).toBe("");
   });
 });
 
 describe("attachment uploads", () => {
   class FakeRequest {
     static last: FakeRequest;
-    static answer?: (request: FakeRequest) => void;
+    static answer: ((request: FakeRequest) => void) | undefined;
     method = "";
     upload: {
       onprogress?: (event: { loaded: number; total: number; lengthComputable: boolean }) => void;
@@ -516,15 +516,15 @@ describe("typed route requests", () => {
     vi.stubGlobal("fetch", fetch);
     await request("GET /bots/:id/conversation", {
       params: { id: "a b/c" },
-      query: { turns: 20, start: undefined },
+      query: { turns: 20, start: undefined } as unknown as { turns: number; start?: string },
     });
-    expect(fetch.mock.calls[0][0]).toBe("/api/bots/a%20b%2Fc/conversation?turns=20");
-    expect(fetch.mock.calls[0][1].method).toBeUndefined();
+    expect(fetch.mock.calls[0]![0]).toBe("/api/bots/a%20b%2Fc/conversation?turns=20");
+    expect(fetch.mock.calls[0]![1]?.method).toBeUndefined();
     await request("POST /bots/:id/requests/:approvalId", {
       params: { id: "bot", approvalId: "req/1" },
       body: { answers: { q1: "yes" } },
     });
-    const [path, init] = fetch.mock.calls[1];
+    const [path, init] = fetch.mock.calls[1]!;
     expect(path).toBe("/api/bots/bot/requests/req%2F1");
     expect(init).toMatchObject({
       method: "POST",
@@ -532,13 +532,13 @@ describe("typed route requests", () => {
     });
     expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("current-session-csrf");
     await request("GET /bots");
-    expect(fetch.mock.calls[2][0]).toBe("/api/bots");
+    expect(fetch.mock.calls[2]![0]).toBe("/api/bots");
   });
   it("sends a route without a body as a bare POST with the CSRF token", async () => {
     const fetch = vi.fn().mockResolvedValue(ok({ ok: true }));
     vi.stubGlobal("fetch", fetch);
     await request("POST /connection/retry");
-    const [path, init] = fetch.mock.calls[0];
+    const [path, init] = fetch.mock.calls[0]!;
     expect(path).toBe("/api/connection/retry");
     expect(init.method).toBe("POST");
     expect(init.body).toBeUndefined();
@@ -557,7 +557,7 @@ describe("typed route requests", () => {
       "application/merge-patch+json",
       "application/json",
     ]);
-    expect(sent[0].get("X-CSRF-Token")).toBe("current-session-csrf");
+    expect(sent[0]!.get("X-CSRF-Token")).toBe("current-session-csrf");
   });
   it("shares the GET cache with api() for the same path", async () => {
     const fetch = vi

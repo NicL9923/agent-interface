@@ -36,17 +36,17 @@ beforeEach(() => {
   sent.length = 0;
   vi.mocked(write).mockReset();
   vi.mocked(api).mockReset();
-  vi.mocked(api).mockImplementation((async (path: string) => {
+  vi.mocked(api).mockImplementation(async (path: string) => {
     if (path === "/auth/config") return { googleClientId: "", localDevAuth: false };
     if (path === "/sessions") return { sessions: devices };
     throw new Error(`Unexpected read ${path}`);
-  }) as typeof api);
-  vi.mocked(write).mockImplementation((async (path: string, _body: unknown, method?: string) => {
+  });
+  vi.mocked(write).mockImplementation(async (path: string, _body: unknown, method?: string) => {
     sent.push(`${method ?? "POST"} ${path}`);
     if (refuse) throw refuse;
     devices = [laptop];
     return path.endsWith("sign-out-others") ? { signedOut: 1 } : { ok: true };
-  }) as typeof write);
+  });
 });
 
 async function render() {

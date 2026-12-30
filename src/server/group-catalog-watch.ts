@@ -25,8 +25,8 @@ export class GroupCatalogWatch {
   /** Each watching person's catalog as last seen. */
   private readonly seen = new Map<string, string>();
   /** Computes anyone's catalog from the last read, so a new viewer starts from it. */
-  private project?: (userId: string) => string;
-  private timer?: NodeJS.Timeout;
+  private project?: ((userId: string) => string) | undefined;
+  private timer?: NodeJS.Timeout | undefined;
   private due = 0;
   private reading = false;
   private again = false;
@@ -34,7 +34,7 @@ export class GroupCatalogWatch {
   /** Advances when the last viewer leaves, so a read that was running then changes nothing. */
   private generation = 0;
   /** The runtime read in flight, kept across generations so a reconnect never starts a second one. */
-  private inflight?: Promise<unknown>;
+  private inflight?: Promise<unknown> | undefined;
   constructor(
     private readonly read: CatalogRead,
     private readonly interval = GROUP_CATALOG_POLL_MS,

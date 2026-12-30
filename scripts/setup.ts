@@ -14,13 +14,7 @@ import {
 } from "../src/server/config.js";
 import type { NativeHarnessKind } from "../src/shared/harness.js";
 import type { RuntimeStatus } from "../src/shared/types.js";
-import {
-  bunVersion,
-  bunsOnPath,
-  findPinnedBun,
-  missingBunMessage,
-  readPin,
-} from "./pinned-bun.mjs";
+import { bunVersion, bunsOnPath, findPinnedBun, missingBunMessage, readPin } from "./pinned-bun.ts";
 
 export const HARNESS_BINARIES: Readonly<Record<NativeHarnessKind, string>> = {
   antigravity: "agy",
@@ -80,18 +74,28 @@ export function updateEnv(text: string, changes: EnvValues): string {
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line === undefined) continue;
     const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)/);
     let span = line;
-    if (match && ['"', "'", "`"].includes(match[2][0])) {
-      const quote = match[2][0];
-      let value = match[2].slice(1);
+    const key = match?.[1];
+    const rawValue = match?.[2];
+    const firstChar = rawValue?.[0];
+    if (
+      match &&
+      rawValue !== undefined &&
+      firstChar !== undefined &&
+      ['"', "'", "`"].includes(firstChar)
+    ) {
+      const quote = firstChar;
+      let value = rawValue.slice(1);
       while (!value.includes(quote) && i + 1 < lines.length) {
         const continuation = lines[++i];
+        if (continuation === undefined) break;
         span += continuation;
         value += continuation;
       }
     }
-    if (!match || !(match[1] in changes)) output.push(span);
+    if (!key || !(key in changes)) output.push(span);
   }
   let result = output.join("");
   if (result && !result.endsWith("\n")) result += newline;
@@ -423,7 +427,7 @@ export function checkBunPin(env: NodeJS.ProcessEnv = process.env): DoctorCheck {
   if (!pinned)
     return check(
       "warn",
-      `${missingBunMessage(undefined, env)} Run node scripts/pinned-bun.mjs to download it.`,
+      `${missingBunMessage(undefined, env)} Run node scripts/pinned-bun.ts to download it.`,
     );
   const [onPath] = bunsOnPath(env);
   const onPathVersion = onPath ? bunVersion(onPath, env) : null;

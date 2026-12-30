@@ -250,7 +250,7 @@ describe("HeadnetVaultClient adapter and config wiring", () => {
           stderr: "",
         })) as unknown as NonNullable<
           Parameters<typeof createHeadnetVaultClient>[1]
-        >["execFileImpl"],
+        >["execFileImpl"] & {},
       },
     );
     expect(await cliClient.getSecret("PEM_KEY", { kind: "household", id: "" })).toBe(

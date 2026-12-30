@@ -41,26 +41,28 @@ export class JsonRpcError extends Error {
 interface StdioOptions {
   command: string;
   args: readonly string[];
-  cwd?: SpawnOptionsWithoutStdio["cwd"];
+  cwd?: SpawnOptionsWithoutStdio["cwd"] | undefined;
   env: ChildEnv;
-  osUser?: string;
-  headlessFileStorage?: boolean;
-  requestTimeoutMs?: number;
-  exitGraceMs?: number;
-  closeProcessTimeoutMs?: number;
+  osUser?: string | undefined;
+  headlessFileStorage?: boolean | undefined;
+  requestTimeoutMs?: number | undefined;
+  exitGraceMs?: number | undefined;
+  closeProcessTimeoutMs?: number | undefined;
   /** Require `"jsonrpc": "2.0"` on every incoming frame (Codex app-server elides it). */
-  strictJsonRpc?: boolean;
+  strictJsonRpc?: boolean | undefined;
   /** Surface peer RPC error messages and bounded stderr tail (used by ACP drivers). */
-  exposeDiagnostics?: boolean;
+  exposeDiagnostics?: boolean | undefined;
   /** Shut down the transport when an outgoing request times out. */
-  stopOnTimeout?: boolean;
-  onNotification?(notification: JsonRpcNotification): void;
-  onRequest?(
-    request: JsonRpcRequest,
-    respond: JsonRpcRespond,
-    signal: AbortSignal,
-  ): void | Promise<void>;
-  onClose?(reason: Error, unexpected: boolean): void;
+  stopOnTimeout?: boolean | undefined;
+  onNotification?: ((notification: JsonRpcNotification) => void) | undefined;
+  onRequest?:
+    | ((
+        request: JsonRpcRequest,
+        respond: JsonRpcRespond,
+        signal: AbortSignal,
+      ) => void | Promise<void>)
+    | undefined;
+  onClose?: ((reason: Error, unexpected: boolean) => void) | undefined;
 }
 
 interface PendingRequest {
@@ -140,14 +142,16 @@ export function stderrExcerpt(
 
   let end = lines.length;
   let hasRustBacktraceNote = false;
-  while (end > 0 && /^note:\s*/i.test(lines[end - 1]!)) {
-    if (/RUST_BACKTRACE/i.test(lines[end - 1]!)) hasRustBacktraceNote = true;
+  while (end > 0) {
+    const line = lines[end - 1];
+    if (line === undefined || !/^note:\s*/i.test(line)) break;
+    if (/RUST_BACKTRACE/i.test(line)) hasRustBacktraceNote = true;
     end -= 1;
   }
   const activeLines = hasRustBacktraceNote && end > 0 ? lines.slice(0, end) : lines;
 
   let selected: string | undefined;
-  const last = activeLines[activeLines.length - 1]!;
+  const last = activeLines[activeLines.length - 1] ?? "";
   const prev = activeLines.length >= 2 ? activeLines[activeLines.length - 2] : undefined;
   if (prev && /\bpanicked at\b/i.test(prev)) {
     selected = `${prev} ${last}`;
@@ -155,8 +159,9 @@ export function stderrExcerpt(
     selected = last;
   } else {
     for (let i = activeLines.length - 1; i >= 0; i -= 1) {
-      if (ACTIONABLE_ERROR_LINE.test(activeLines[i]!)) {
-        selected = activeLines[i]!;
+      const candidate = activeLines[i];
+      if (candidate !== undefined && ACTIONABLE_ERROR_LINE.test(candidate)) {
+        selected = candidate;
         break;
       }
     }
@@ -610,15 +615,15 @@ export { JsonRpcError as AcpRpcError };
 interface AcpStdioOptions {
   command: string;
   args: readonly string[];
-  cwd?: string;
+  cwd?: string | undefined;
   env: ChildEnv;
-  osUser?: string;
-  headlessFileStorage?: boolean;
-  requestTimeoutMs?: number;
-  exitGraceMs?: number;
-  closeProcessTimeoutMs?: number;
-  onNotification?: (method: string, params: unknown) => unknown;
-  onRequest?: (method: string, params: unknown) => unknown;
+  osUser?: string | undefined;
+  headlessFileStorage?: boolean | undefined;
+  requestTimeoutMs?: number | undefined;
+  exitGraceMs?: number | undefined;
+  closeProcessTimeoutMs?: number | undefined;
+  onNotification?: ((method: string, params: unknown) => unknown) | undefined;
+  onRequest?: ((method: string, params: unknown) => unknown) | undefined;
 }
 
 /** ACP peer built on the shared NDJSON JSON-RPC stdio transport. */

@@ -36,7 +36,9 @@ async function setup() {
   );
   cleanups.push(() => app.close());
   const web = (user: "one" | "two", options: { confirmed?: boolean } = {}) => {
-    const headers = signIn(store, origin, user, { confirmed: options.confirmed });
+    const headers = signIn(store, origin, user, {
+      ...(options.confirmed !== undefined ? { confirmed: options.confirmed } : {}),
+    });
     return { ...headers, "user-agent": chrome };
   };
   const phone = (user: "one" | "two", device = "iPhone") => {
@@ -87,7 +89,7 @@ describe("signed-in devices", () => {
       expect.objectContaining({ name: "Chrome on Windows", kind: "web", current: true }),
       expect.objectContaining({ name: "WildBots on iPhone", kind: "ios", current: false }),
     ]);
-    expect(sessions[0].lastUsedAt).toBeDefined();
+    expect(sessions[0]!.lastUsedAt).toBeDefined();
     const text = JSON.stringify(sessions);
     expect(text).not.toContain(iphone.hash);
     expect(text).not.toContain(s.webHash(laptop));
@@ -142,8 +144,8 @@ describe("signed-in devices", () => {
     const [own] = await s.list(mine);
     const end = (headers: typeof mine, id: string) =>
       s.app.inject({ method: "DELETE", url: `/api/sessions/${id}`, headers });
-    expect((await end(theirs, own.id)).statusCode).toBe(404);
-    expect((await end(mine, own.id)).statusCode).toBe(409);
+    expect((await end(theirs, own!.id)).statusCode).toBe(404);
+    expect((await end(mine, own!.id)).statusCode).toBe(409);
     expect((await end(mine, "0".repeat(32))).statusCode).toBe(404);
     expect((await end(mine, "not-an-id")).statusCode).toBe(400);
     expect(await s.list(mine)).toHaveLength(1);

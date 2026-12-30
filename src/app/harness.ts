@@ -10,7 +10,7 @@ import type {
 } from "../shared/types";
 
 /** The bot settings form, carrying harness and optional model account beside BotInput. */
-export type BotForm = BotInput & { harness?: string };
+export type BotForm = BotInput & { harness?: string | undefined };
 
 const labels: Record<HarnessId, string> = {
   antigravity: "Antigravity",
@@ -25,7 +25,12 @@ export const harnessLabel = (id: string) => labels[id as HarnessId] ?? id;
 /** The harness a bot runs on, defaulting to Antigravity when omitted. */
 export const harnessOf = (bot: Pick<Bot, "harness">) => bot.harness || "antigravity";
 
-export type HarnessChoice = { id: string; label: string; available: boolean; reason?: string };
+export type HarnessChoice = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason?: string | undefined;
+};
 
 /**
  * The picker's options: the native harnesses, with any the server cannot run turned off, then any

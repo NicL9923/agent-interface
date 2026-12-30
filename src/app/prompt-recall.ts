@@ -10,8 +10,8 @@ export function ownPrompts(
   const seen = new Set<string>();
   const prompts: string[] = [];
   for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
-    const message = messages![index]!;
-    if (message.role !== "user" || message.id.endsWith("-inflight")) continue;
+    const message = messages?.[index];
+    if (!message || message.role !== "user" || message.id.endsWith("-inflight")) continue;
     const origin = messageOrigin(message);
     const human = !origin || origin.kind === "human";
     const mine =
@@ -49,15 +49,20 @@ export function recallStep(
   caretAtEnd: boolean,
 ): RecallMove {
   if (!recall) {
-    if (key !== "ArrowUp" || text !== "" || !caretAtStart || !prompts.length) return null;
-    return { recall: { index: 0, draft: text }, text: prompts[0]! };
+    const first = prompts[0];
+    if (key !== "ArrowUp" || text !== "" || !caretAtStart || first === undefined) return null;
+    return { recall: { index: 0, draft: text }, text: first };
   }
   // Browsing a long recalled message moves the caret through it first.
   if (key === "ArrowUp" ? !caretAtStart : !caretAtEnd) return null;
   if (key === "ArrowUp") {
     const index = Math.min(recall.index + 1, prompts.length - 1);
-    return { recall: { ...recall, index }, text: prompts[index]! };
+    const next = prompts[index];
+    return next === undefined ? null : { recall: { ...recall, index }, text: next };
   }
   if (recall.index === 0) return { recall: null, text: recall.draft };
-  return { recall: { ...recall, index: recall.index - 1 }, text: prompts[recall.index - 1]! };
+  const previous = prompts[recall.index - 1];
+  return previous === undefined
+    ? null
+    : { recall: { ...recall, index: recall.index - 1 }, text: previous };
 }

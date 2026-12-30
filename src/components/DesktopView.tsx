@@ -59,9 +59,10 @@ export function DesktopView({
   onStatus: (status: ComputerStatus) => void;
   viewerIdRef: RefObject<string | undefined>;
   /** A take over request from the transcript, carried out once, as soon as the desktop connects. */
-  take?: number;
+  take?: number | undefined;
 }) {
   const screen = useRef<HTMLDivElement>(null);
+  const textField = useRef<HTMLTextAreaElement>(null);
   const rfb = useRef<RFB | null>(null);
   const [controlling, setControlling] = useState(false);
   const [viewerId, setViewerId] = useState<string>();
@@ -71,6 +72,9 @@ export function DesktopView({
   const [aspect, setAspect] = useState(1.6);
   const [submitting, setSubmitting] = useState(false);
   const [textOpen, setTextOpen] = useState(false);
+  useEffect(() => {
+    if (textOpen) textField.current?.focus();
+  }, [textOpen]);
   const [typedText, setTypedText] = useState("");
   const [note, setNote] = useState("");
   const [trackpad, setTrackpad] = useState(storedTrackpad);
@@ -99,7 +103,7 @@ export function DesktopView({
       const [{ default: RemoteFrameBuffer }, ticket] = await Promise.all([
         import("@novnc/novnc"),
         request("POST /computer/desktop", {
-          body: { viewerId: viewerIdRef.current },
+          body: viewerIdRef.current !== undefined ? { viewerId: viewerIdRef.current } : {},
           signal,
         }),
       ]);
@@ -484,8 +488,8 @@ export function DesktopView({
         >
           <label htmlFor="desktop-text-input">Type into the selected desktop field</label>
           <Textarea
+            ref={textField}
             id="desktop-text-input"
-            autoFocus
             autoCapitalize="none"
             autoComplete="off"
             autoCorrect="off"

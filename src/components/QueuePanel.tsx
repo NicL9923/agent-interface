@@ -1,4 +1,4 @@
-import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, queueApi } from "../client-api";
 import { MAX_MESSAGE_TEXT, routeUrl } from "../shared/api";
 import type { BotQueue, QueuePauseReason, QueuedMessage } from "../shared/queue";
@@ -54,16 +54,18 @@ type QueueDraft = {
   id: string;
   text: string;
   original: string;
-  baseRevision?: number;
-  conflict?: {
-    latestText: string;
-    latestRevision?: number;
-  };
+  baseRevision?: number | undefined;
+  conflict?:
+    | {
+        latestText: string;
+        latestRevision?: number | undefined;
+      }
+    | undefined;
 };
 
 type ClearTarget = {
   id: string;
-  editRevision?: number;
+  editRevision?: number | undefined;
   text: string;
 };
 
@@ -81,12 +83,15 @@ function snapshotClearTargets(items: QueuedMessage[]): ClearTarget[] {
 function sameClearTargets(a: ClearTarget[], b: ClearTarget[]): boolean {
   return (
     a.length === b.length &&
-    a.every(
-      (entry, index) =>
-        entry.id === b[index]!.id &&
-        entry.editRevision === b[index]!.editRevision &&
-        entry.text === b[index]!.text,
-    )
+    a.every((entry, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        entry.id === other.id &&
+        entry.editRevision === other.editRevision &&
+        entry.text === other.text
+      );
+    })
   );
 }
 
@@ -139,8 +144,8 @@ function LiveQueue({
   bot: Bot;
   active: boolean;
   disabled: boolean;
-  moveProblem?: (item: QueuedMessage) => string;
-  onMoveToDraft?: (item: QueuedMessage, botId: string) => void;
+  moveProblem?: ((item: QueuedMessage) => string) | undefined;
+  onMoveToDraft?: ((item: QueuedMessage, botId: string) => void) | undefined;
   canMoveToDraft: boolean;
 }) {
   const [waiting, setWaiting] = useState(false);
@@ -150,7 +155,7 @@ function LiveQueue({
     // A turn that ends starts the next queued message, so the queue is read again then. So it is when
     // the stream connects, since a notice sent before that never arrives.
     deps: [active, live],
-    pollMs: active || waiting ? (live ? LIVE_POLL_MS : QUEUE_POLL_MS) : undefined,
+    ...(active || waiting ? { pollMs: live ? LIVE_POLL_MS : QUEUE_POLL_MS } : {}),
     wake: true,
     onData: (value) => setWaiting(value.items.length > 0),
   });
@@ -171,6 +176,10 @@ function LiveQueue({
   const [confirmClearTargets, setConfirmClearTargets] = useState<ClearTarget[] | null>(null);
   const keepClearAllRef = useRef<HTMLButtonElement>(null);
   const clearAllTriggerRef = useRef<HTMLButtonElement>(null);
+  const editFieldRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (activeEditId) editFieldRef.current?.focus();
+  }, [activeEditId]);
   const [announcement, setAnnouncement] = useState("");
   const [prevBotId, setPrevBotId] = useState(bot.id);
   if (bot.id !== prevBotId) {
@@ -206,9 +215,9 @@ function LiveQueue({
     if (activeEditId && removed.has(activeEditId)) setActiveEditId(null);
   }
   const activeDraft =
-    activeEditId && drafts[activeEditId] && (!queue.data || itemIds.has(activeEditId))
-      ? drafts[activeEditId]!
-      : null;
+    (activeEditId && (!queue.data || itemIds.has(activeEditId))
+      ? drafts[activeEditId]
+      : undefined) ?? null;
   const unsavedEdits = queue.data
     ? Object.values(drafts).filter(
         (draft) => !itemIds.has(draft.id) && draft.text !== draft.original,
@@ -335,17 +344,14 @@ function LiveQueue({
       () => queueApi.sendNow(bot.id, item.id),
       active ? "Moved to the front of the queue." : "Sending the message now.",
     );
-  const move = (item: QueuedMessage, index: number, direction: "up" | "down") =>
-    change(
-      () =>
-        queueApi.reorder(
-          bot.id,
-          item.id,
-          direction === "up" ? items[index - 1]!.id : (items[index + 2]?.id ?? null),
-        ),
+  const move = (item: QueuedMessage, index: number, direction: "up" | "down") => {
+    const beforeId = direction === "up" ? items[index - 1]?.id : items[index + 2]?.id;
+    return change(
+      () => queueApi.reorder(bot.id, item.id, beforeId ?? null),
       direction === "up" ? "Moved up." : "Moved down.",
       { focus: { id: item.id, control: direction } },
     );
+  };
   const saveDraft = (item: QueuedMessage, expectedRevisionOverride?: number) => {
     const draft = drafts[item.id];
     if (!draft) return;
@@ -417,7 +423,7 @@ function LiveQueue({
       },
     );
   };
-  const save = (event: FormEvent) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!activeDraft || activeDraft.conflict) return;
     const item = items.find((entry) => entry.id === activeDraft.id);
@@ -550,7 +556,7 @@ function LiveQueue({
                           disabled={disabled || action.busy}
                           onClick={clearAll}
                         >
-                          Confirm clear ({confirmClearTargets!.length})
+                          Confirm clear ({confirmClearTargets?.length ?? 0})
                         </button>
                         <button
                           ref={keepClearAllRef}
@@ -601,7 +607,10 @@ function LiveQueue({
                       type="button"
                       className="queue-resume min-h-11 rounded-full px-3 py-1.5"
                       disabled={disabled || action.busy}
-                      onClick={() => sendNow(changeable[0]!)}
+                      onClick={() => {
+                        const first = changeable[0];
+                        if (first) sendNow(first);
+                      }}
                     >
                       Resume queue
                     </button>
@@ -611,12 +620,12 @@ function LiveQueue({
               <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
                 {items.map((item, index) => {
                   const rowDraft = drafts[item.id];
-                  const isEditingThis = activeDraft?.id === item.id;
-                  const original = isEditingThis ? activeDraft!.original : item.text;
-                  const draft = isEditingThis ? activeDraft!.text : null;
+                  const editingDraft = activeDraft?.id === item.id ? activeDraft : null;
+                  const original = editingDraft ? editingDraft.original : item.text;
+                  const draft = editingDraft ? editingDraft.text : null;
                   const hasHiddenDirtyDraft =
-                    !isEditingThis && rowDraft !== undefined && rowDraft.text !== rowDraft.original;
-                  const conflict = isEditingThis ? activeDraft!.conflict : undefined;
+                    !editingDraft && rowDraft !== undefined && rowDraft.text !== rowDraft.original;
+                  const conflict = editingDraft ? editingDraft.conflict : undefined;
                   const attachments = [
                     ...new Map(item.attachments?.map((file) => [file.id, file])).values(),
                   ];
@@ -638,10 +647,10 @@ function LiveQueue({
                             Edit queued message {index + 1}
                           </label>
                           <textarea
+                            ref={editFieldRef}
                             id={`queue-edit-${item.id}`}
                             className="w-full resize-y [font:inherit] text-sm"
                             rows={2}
-                            autoFocus
                             maxLength={MAX_MESSAGE_TEXT}
                             value={draft}
                             disabled={disabled || action.busy}

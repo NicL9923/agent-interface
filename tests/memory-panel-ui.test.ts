@@ -84,16 +84,16 @@ it("preserves another document's draft and original revision when saving profile
     .mockRejectedValueOnce(new ApiError("Memory changed. Reload before saving.", 409));
   await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   const fields = container.querySelectorAll<HTMLTextAreaElement>("textarea");
-  await typeInto(fields[0], "Changed first");
-  await typeInto(fields[1], "My unsaved second edit");
+  await typeInto(fields[0]!, "Changed first");
+  await typeInto(fields[1]!, "My unsaved second edit");
   await act(async () =>
-    container.querySelectorAll<HTMLButtonElement>(".memory-document .primary")[0].click(),
+    container.querySelectorAll<HTMLButtonElement>(".memory-document .primary")[0]!.click(),
   );
-  expect(container.querySelectorAll<HTMLTextAreaElement>("textarea")[1].value).toBe(
+  expect(container.querySelectorAll<HTMLTextAreaElement>("textarea")[1]!.value).toBe(
     "My unsaved second edit",
   );
   await act(async () =>
-    container.querySelectorAll<HTMLButtonElement>(".memory-document .primary")[1].click(),
+    container.querySelectorAll<HTMLButtonElement>(".memory-document .primary")[1]!.click(),
   );
   expect(write).toHaveBeenLastCalledWith(
     "/bots/ranch/memory/user",
@@ -101,7 +101,7 @@ it("preserves another document's draft and original revision when saving profile
     "PATCH",
   );
   expect(container.textContent).toContain("Your edits are kept");
-  expect(container.querySelectorAll<HTMLTextAreaElement>("textarea")[1].value).toBe(
+  expect(container.querySelectorAll<HTMLTextAreaElement>("textarea")[1]!.value).toBe(
     "My unsaved second edit",
   );
 });
@@ -142,8 +142,9 @@ function memoryForEditing(): ProfileMemory {
   };
 }
 it("counts Unicode scalars and known separator overhead without guessing unknown overhead", () => {
+  const firstDoc = memoryForEditing().documents[0]!;
   const document = {
-    ...memoryForEditing().documents[0],
+    ...firstDoc,
     charCount: 11,
     entries: [
       { id: "1", text: "🧑‍🌾" },
@@ -156,7 +157,7 @@ it("counts Unicode scalars and known separator overhead without guessing unknown
       { id: "2", text: "🍏" },
     ]),
   ).toBe(7);
-  expect(memoryDraftSize(memoryForEditing().documents[0], document.entries)).toBeUndefined();
+  expect(memoryDraftSize(firstDoc, document.entries)).toBeUndefined();
   expect(memoryDraftSize({ ...document, charCount: 1 }, document.entries)).toBeUndefined();
   expect(memoryDraftSize(document, [])).toBe(0);
 });
@@ -259,11 +260,11 @@ it("blocks reload during a document write and restores it when the write settles
       ...memory,
       documents: [
         {
-          ...memory.documents[0],
+          ...memory.documents[0]!,
           revision: "c".repeat(64),
           entries: [{ id: "3", text: "Edited" }],
         },
-        memory.documents[1],
+        memory.documents[1]!,
       ],
     }),
   );
@@ -296,7 +297,7 @@ it.each(["saved", "failed"] as const)(
     await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
     await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Edited first");
     await click("Save memories", container.querySelector(".memory-document")!);
-    const other = container.querySelectorAll<HTMLTextAreaElement>("textarea")[1];
+    const other = container.querySelectorAll<HTMLTextAreaElement>("textarea")[1]!;
     await act(async () => other.focus());
     await typeInto(other, "Continue typing in the second document");
     await act(async () => {
@@ -306,11 +307,11 @@ it.each(["saved", "failed"] as const)(
           ...memory,
           documents: [
             {
-              ...memory.documents[0],
+              ...memory.documents[0]!,
               revision: "c".repeat(64),
               entries: [{ id: "3", text: "Edited first" }],
             },
-            memory.documents[1],
+            memory.documents[1]!,
           ],
         });
     });

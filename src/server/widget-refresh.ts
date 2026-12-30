@@ -91,7 +91,7 @@ export class WidgetRefresh {
   private signature(userId: string, roster: Bot[]) {
     const preferences = this.store.personalState.preferences(userId);
     const visibleRoster = roster
-      .map((bot) => ({ ...bot, ...this.store.presentations.presentation(bot.id) }) as Bot)
+      .map((bot): Bot => ({ ...bot, ...this.store.presentations.presentation(bot.id) }))
       .filter((bot) => visible(bot, userId));
     const pinnedOrder = new Map(
       pinnedBots(preferences, visibleRoster).map((bot, index) => [bot.id, index]),

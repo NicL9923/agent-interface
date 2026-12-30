@@ -10,7 +10,7 @@ export type UndoableEdit = {
   message: string;
   fields: readonly PreferenceField[];
   /** Shown instead of `message` when `apply` finds nothing to change. */
-  unchanged?: string;
+  unchanged?: string | undefined;
 };
 
 /** Pins or unpins; undo returns the assistant to its old place among the pins. */

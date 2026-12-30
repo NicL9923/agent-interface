@@ -9,7 +9,7 @@ export type ReplyKeyRecord = {
   /** The IDs of the rows the turn last showed. */
   shown: string[];
   /** The live row as it last showed: the key it rendered under and its text. */
-  live?: { key: string; text: string };
+  live?: { key: string; text: string } | undefined;
   /**
    * Saved replies that took over a live row's node, and the key each took. An entry is dropped once
    * its reply leaves the turn, so the record never holds more than the turn shows.
@@ -56,6 +56,7 @@ export function replyKeys(
     const [only] = added;
     if (
       added.length === 1 &&
+      only &&
       only.role === "assistant" &&
       !isLiveRow(only) &&
       !only.interim &&

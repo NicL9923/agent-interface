@@ -60,7 +60,7 @@ export type Turn = {
   tools: Map<string, Message>;
   reasoning: string[];
   order: string[];
-  replyAt?: string;
+  replyAt?: string | undefined;
 };
 type ToolRow = { index: number; id: string };
 /** Several rows can share a call ID. A continuation copies only the entries its live rows change. */
@@ -98,9 +98,11 @@ export type SettledTurns = {
   read: Turn[];
   shown: Turn[];
   tools: ToolIndex;
-  prompt?: MessageOrigin;
+  prompt?: MessageOrigin | undefined;
   advanced: boolean;
-  reply?: { calls: ToolCall[]; id: string; interim?: boolean; turns: Turn[] };
+  reply?:
+    | { calls: ToolCall[]; id: string; interim?: boolean | undefined; turns: Turn[] }
+    | undefined;
 };
 const noCalls: ToolCall[] = [];
 const blankTurn = (): Turn => ({ messages: [], tools: new Map(), reasoning: [], order: [] });
@@ -171,7 +173,11 @@ export function settleTurns(settled: Message[], advanced: boolean): SettledTurns
     messages,
     advanced,
     tools,
-    (index) => read[index],
+    (index) => {
+      const turn = read[index];
+      if (!turn) throw new Error(`Missing turn at index ${index}`);
+      return turn;
+    },
     () => {},
   );
   // Live calls update receipts, but only saved row order establishes where the reply starts.
@@ -198,12 +204,19 @@ export function continueTurns(
   const [row] = messages;
   const reply =
     messages.length === 1 &&
+    row !== undefined &&
     row.role === "assistant" &&
     !row.toolCall &&
     !isActivityMessage(row) &&
     visibleMessage(row);
   const cached = settled.reply;
-  if (reply && cached?.calls === calls && cached.id === row.id && cached.interim === row.interim) {
+  if (
+    reply &&
+    row &&
+    cached?.calls === calls &&
+    cached.id === row.id &&
+    cached.interim === row.interim
+  ) {
     const last = cached.turns.at(-1)!;
     const reasoning = settled.read.at(-1)?.reasoning ?? [];
     const part = settled.advanced && row.reasoning?.trim();
@@ -219,32 +232,38 @@ export function continueTurns(
     owned.add(turn);
   };
   const writable: Writable = (index) => {
-    if (!owned.has(turns[index])) {
-      const turn = turns[index];
-      turns[index] = {
-        messages: [...turn.messages],
-        tools: new Map(turn.tools),
-        reasoning: [...turn.reasoning],
-        order: [...turn.order],
-        replyAt: turn.replyAt,
+    const existing = turns[index];
+    if (!existing) throw new RangeError(`Missing turn at index ${index}`);
+    if (!owned.has(existing)) {
+      const copy: Turn = {
+        messages: [...existing.messages],
+        tools: new Map(existing.tools),
+        reasoning: [...existing.reasoning],
+        order: [...existing.order],
+        replyAt: existing.replyAt,
       };
-      owned.add(turns[index]);
+      turns[index] = copy;
+      owned.add(copy);
+      return copy;
     }
-    return turns[index];
+    return existing;
   };
   const tools = new ToolIndex(settled.tools);
   readTurns(turns, messages, settled.advanced, tools, writable, own);
   for (const call of calls) {
     // Native history can reuse a tool ID. Only a unique row is safe to reconcile.
     const matches = tools.matches(call.id);
-    if (matches.length === 1) {
-      const { index, id } = matches[0];
+    const unique = matches.length === 1 ? matches[0] : undefined;
+    if (unique) {
+      const { index, id } = unique;
       const turn = writable(index);
-      turn.tools.set(id, { ...turn.tools.get(id)!, toolCall: call });
+      const current = turn.tools.get(id);
+      if (current) turn.tools.set(id, { ...current, toolCall: call });
     } else {
       if (!turns.length) {
-        turns.push(blankTurn());
-        own(turns[0]);
+        const blank = blankTurn();
+        turns.push(blank);
+        own(blank);
       }
       const index = turns.length - 1,
         turn = writable(index),
@@ -254,11 +273,11 @@ export function continueTurns(
     }
   }
   const shown = turns.map((turn, index) => {
-    if (!owned.has(turn)) return settled.shown[index];
+    if (!owned.has(turn)) return settled.shown[index] ?? turn;
     if (running(turn)) turn.replyAt = undefined;
     return turn;
   });
-  if (reply) settled.reply = { calls, id: row.id, interim: row.interim, turns: shown };
+  if (reply && row) settled.reply = { calls, id: row.id, interim: row.interim, turns: shown };
   return shown;
 }
 

@@ -160,15 +160,15 @@ export function createTaskMcpTools(
           throw new InvalidInput(
             "New tasks must start as working, needs_input, or ready_for_review.",
           );
+        const followUpAt = followUpInput(args);
+        const sourceId = ctx.sessionKey ? sourceMessageId?.(ctx.botId, ctx.sessionKey) : undefined;
         const task = tasks.create({
           botId: ctx.botId,
           title,
-          notes,
+          ...(notes !== undefined ? { notes } : {}),
           status,
-          followUpAt: followUpInput(args),
-          sourceMessageId: ctx.sessionKey
-            ? sourceMessageId?.(ctx.botId, ctx.sessionKey)
-            : undefined,
+          ...(followUpAt !== undefined ? { followUpAt } : {}),
+          ...(sourceId !== undefined ? { sourceMessageId: sourceId } : {}),
           createdBy: `bot:${ctx.botId}`,
         });
         return jsonResult({ task });
@@ -185,15 +185,19 @@ export function createTaskMcpTools(
           args.revision < 1
         )
           throw new InvalidInput("Provide the current revision from task_list.");
+        const title = optionalText(args, "title", 200);
+        const notes = optionalText(args, "notes", 10_000);
+        const followUpAt = followUpInput(args);
+        const summary = optionalText(args, "summary", 4_000);
         const task = tasks.update(
           taskId,
           {
             revision: args.revision,
-            title: optionalText(args, "title", 200),
-            notes: optionalText(args, "notes", 10_000),
-            status,
-            followUpAt: followUpInput(args),
-            summary: optionalText(args, "summary", 4_000),
+            ...(title !== undefined ? { title } : {}),
+            ...(notes !== undefined ? { notes } : {}),
+            ...(status !== undefined ? { status } : {}),
+            ...(followUpAt !== undefined ? { followUpAt } : {}),
+            ...(summary !== undefined ? { summary } : {}),
           },
           { id: `bot:${ctx.botId}`, allowComplete: false, expectedBotId: ctx.botId },
         );

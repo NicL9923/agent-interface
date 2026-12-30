@@ -127,6 +127,14 @@ function IntegrationListInner({
   const setupTriggerRef = useRef<HTMLButtonElement | null>(null);
   const returnToDisconnect = useRef<string | null>(null);
   const disconnectPromptId = useId();
+  const callbackId = useId();
+  const mcpNameId = useId();
+  const mcpUrlId = useId();
+  const mcpAuthId = useId();
+  const mcpTokenId = useId();
+  const mcpOauthScopesId = useId();
+  const mcpClientIdFieldId = useId();
+  const mcpClientSecretId = useId();
   const [flowService, setFlowService] = useState("");
   const [editing, setEditing] = useState<IntegrationConnection>();
   const [editingScope, setEditingScope] = useState<IntegrationScope>("bot");
@@ -157,7 +165,7 @@ function IntegrationListInner({
     {
       load: (_, signal) => request("GET /integrations", { query: { profile }, signal }),
       wake: true,
-      pollMs: only ? 15000 : undefined,
+      ...(only ? { pollMs: 15000 } : {}),
     },
   );
   const { data: everything, loading, reload: refresh, setData } = connections;
@@ -405,9 +413,10 @@ function IntegrationListInner({
                 void finishFlow();
               }}
             >
-              <label>
+              <label htmlFor={callbackId}>
                 Returned address
                 <Input
+                  id={callbackId}
                   type="url"
                   required
                   value={callback}
@@ -746,11 +755,14 @@ function IntegrationListInner({
                         name: mcp.name,
                         url: mcp.url,
                         auth: mcp.auth,
-                        token: mcp.auth === "bearer" ? mcp.token : undefined,
+                        ...(mcp.auth === "bearer" ? { token: mcp.token } : {}),
                         ...(mcp.scope !== "bot" ? { scope: mcp.scope } : {}),
                         ...(mcp.auth === "oauth" && oauthScopes ? { oauthScopes } : {}),
                         ...(mcp.auth === "oauth" && mcp.clientId.trim()
-                          ? { clientId: mcp.clientId, clientSecret: mcp.clientSecret || undefined }
+                          ? {
+                              clientId: mcp.clientId,
+                              ...(mcp.clientSecret ? { clientSecret: mcp.clientSecret } : {}),
+                            }
                           : {}),
                       },
                     });
@@ -764,9 +776,10 @@ function IntegrationListInner({
                 );
               }}
             >
-              <label>
+              <label htmlFor={mcpNameId}>
                 Connection name
                 <Input
+                  id={mcpNameId}
                   required
                   pattern="[A-Za-z0-9_-]{1,80}"
                   title="Use letters, numbers, underscores, or hyphens, up to 80 characters"
@@ -774,9 +787,10 @@ function IntegrationListInner({
                   onChange={(e) => setMcp({ ...mcp, name: e.target.value })}
                 />
               </label>
-              <label>
+              <label htmlFor={mcpUrlId}>
                 Server address
                 <Input
+                  id={mcpUrlId}
                   required
                   type="url"
                   placeholder="https://"
@@ -784,9 +798,10 @@ function IntegrationListInner({
                   onChange={(e) => setMcp({ ...mcp, url: e.target.value })}
                 />
               </label>
-              <label>
+              <label htmlFor={mcpAuthId}>
                 Sign-in method
                 <NativeSelect
+                  id={mcpAuthId}
                   value={mcp.auth}
                   onChange={(e) =>
                     setMcp({
@@ -816,9 +831,10 @@ function IntegrationListInner({
                 </NativeSelect>
               </label>
               {mcp.auth === "bearer" && (
-                <label>
+                <label htmlFor={mcpTokenId}>
                   Access token
                   <Input
+                    id={mcpTokenId}
                     required
                     type="password"
                     autoComplete="off"
@@ -828,9 +844,10 @@ function IntegrationListInner({
                 </label>
               )}
               {mcp.auth === "oauth" && (
-                <label>
+                <label htmlFor={mcpOauthScopesId}>
                   OAuth scopes (optional)
                   <Input
+                    id={mcpOauthScopesId}
                     type="text"
                     autoComplete="off"
                     placeholder="Auto-discovered if left blank"
@@ -848,18 +865,20 @@ function IntegrationListInner({
                       {window.location.origin}/integrations/mcp/callback
                     </code>
                   </p>
-                  <label>
+                  <label htmlFor={mcpClientIdFieldId}>
                     Client ID
                     <Input
+                      id={mcpClientIdFieldId}
                       autoComplete="off"
                       spellCheck={false}
                       value={mcp.clientId}
                       onChange={(e) => setMcp({ ...mcp, clientId: e.target.value })}
                     />
                   </label>
-                  <label>
+                  <label htmlFor={mcpClientSecretId}>
                     Client secret
                     <Input
+                      id={mcpClientSecretId}
                       type="password"
                       autoComplete="off"
                       value={mcp.clientSecret}

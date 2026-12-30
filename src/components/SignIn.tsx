@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ApiError } from "../client-api";
 import { signInWith } from "../app/account-change";
 import { useAction } from "../app/use-action";
@@ -40,6 +40,7 @@ export function AvatarTrio() {
 /** A sign-in that succeeds starts the app again for the account, in this tab and every other (see account-change.ts). */
 export function SignIn() {
   const [member, setMember] = useState("one");
+  const memberSelectId = useId();
   const [attempt, setAttempt] = useState(0);
   const google = useRef<HTMLDivElement>(null);
   // Checked again while the page is shown, so finishing setup elsewhere shows up here.
@@ -146,9 +147,13 @@ export function SignIn() {
                 void signIn("/auth/local", { member });
               }}
             >
-              <label className="m-0 text-[0.8125rem] font-semibold text-muted-text">
+              <label
+                htmlFor={memberSelectId}
+                className="m-0 text-[0.8125rem] font-semibold text-muted-text"
+              >
                 Sign in as
                 <NativeSelect
+                  id={memberSelectId}
                   className="min-h-12 appearance-none rounded-xl border border-line bg-surface bg-[length:14px] bg-[position:right_14px_center] bg-no-repeat pr-10 pl-3.5 [font-size:max(16px,1rem)] font-medium text-ink"
                   style={{
                     backgroundImage:

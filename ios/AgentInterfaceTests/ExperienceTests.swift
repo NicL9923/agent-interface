@@ -214,10 +214,10 @@ final class ExperienceTests: XCTestCase {
       struct Event: Decodable { var kind: String; var title: String; var body: String?; var routineId: String?; var missed: Bool? }
       var name: String; var event: Event; var headline: String
     }
-    struct Vectors: Decodable { var outcomes: [Case]; var legacy: [Case]; var other: [Case] }
+    struct Vectors: Decodable { var outcomes: [Case]; var other: [Case] }
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/event-copy.json")
     let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
-    let cases = vectors.outcomes + vectors.legacy + vectors.other
+    let cases = vectors.outcomes + vectors.other
     XCTAssertGreaterThan(vectors.outcomes.count, 0)
     for item in cases {
       let event = TodayEvent(id: "e", botId: "b", kind: item.event.kind, title: item.event.title, body: item.event.body, occurredAt: "2026-10-01", routineId: item.event.routineId, missed: item.event.missed)

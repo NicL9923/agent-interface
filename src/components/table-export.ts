@@ -8,12 +8,13 @@ export function tableRows(table: HTMLTableElement): string[][] {
 }
 /** Rows as a GitHub-flavored Markdown table. The first row is the header. */
 export function tableToMarkdown(rows: string[][]) {
-  if (!rows.length) return "";
+  const header = rows[0];
+  if (!header) return "";
   const width = Math.max(...rows.map((row) => row.length));
   const line = (row: string[]) =>
     `| ${Array.from({ length: width }, (_, index) => (row[index] ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|")).join(" | ")} |`;
   return [
-    line(rows[0]),
+    line(header),
     `| ${Array(width).fill("---").join(" | ")} |`,
     ...rows.slice(1).map(line),
   ].join("\n");
@@ -50,7 +51,8 @@ export function tableAlignments(table: HTMLTableElement): CellAlign[] {
  * Inline styles, because a paste target keeps no style sheet. The first row is the header.
  */
 export function tableToHtml(rows: string[][], align: CellAlign[] = []) {
-  if (!rows.length) return "";
+  const header = rows[0];
+  if (!header) return "";
   const width = Math.max(...rows.map((row) => row.length));
   const border = "border:1px solid #d0d7de;padding:6px 10px;vertical-align:top";
   const cells = (row: string[], tag: "th" | "td") =>
@@ -59,7 +61,7 @@ export function tableToHtml(rows: string[][], align: CellAlign[] = []) {
       return `<${tag} style="${style}">${escapeHtml(row[index] ?? "")}</${tag}>`;
     }).join("");
   const body = rows.slice(1).map((row) => `<tr>${cells(row, "td")}</tr>`);
-  return `<table style="border-collapse:collapse"><thead><tr>${cells(rows[0], "th")}</tr></thead>${
+  return `<table style="border-collapse:collapse"><thead><tr>${cells(header, "th")}</tr></thead>${
     body.length ? `<tbody>${body.join("")}</tbody>` : ""
   }</table>`;
 }
@@ -169,7 +171,7 @@ export async function tableToPng(rows: string[][], align: CellAlign[] = []): Pro
   context.textBaseline = "middle";
   let y = 0.5;
   layout.lines.forEach((cells, rowIndex) => {
-    const height = layout.rowHeights[rowIndex];
+    const height = layout.rowHeights[rowIndex] ?? 0;
     let x = 0.5;
     if (rowIndex === 0) {
       context.fillStyle = "#f3f4f6";
@@ -178,7 +180,7 @@ export async function tableToPng(rows: string[][], align: CellAlign[] = []): Pro
     context.font = rowIndex === 0 ? TABLE_IMAGE.headerFont : TABLE_IMAGE.font;
     context.fillStyle = "#1f2328";
     cells.forEach((lines, column) => {
-      const width = layout.columns[column];
+      const width = layout.columns[column] ?? 0;
       const side = align[column] ?? "left";
       context.textAlign = side;
       const textX =

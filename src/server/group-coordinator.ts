@@ -44,7 +44,9 @@ export function parseMentions(text: string, members: Pick<ManagedBotRecord, "id"
   }
   const found: string[] = [];
   for (const match of text.matchAll(/(?<![\p{L}\p{N}_.@-])@([\p{L}\p{N}_-]{1,64})/gu)) {
-    const id = byToken.get(mentionToken(match[1]!));
+    const raw = match[1];
+    if (!raw) continue;
+    const id = byToken.get(mentionToken(raw));
     if (id && !found.includes(id)) found.push(id);
   }
   return found;

@@ -124,15 +124,16 @@ describe("T3 Code thread launches", () => {
   });
 
   it("shows a launch in flight from its arguments alone, with no link yet", () => {
-    const starting = t3ThreadLaunch(call({ status: "running", result: undefined }));
+    const starting = t3ThreadLaunch(call({ status: "running" }));
     expect(starting).toMatchObject({ state: "starting", title: "Fix the gate sensor" });
     expect(starting).not.toHaveProperty("url");
   });
 
   it("reports why a launch failed, from the call or from T3 Code's answer", () => {
-    expect(
-      t3ThreadLaunch(call({ status: "failed", error: "Project not found", result: undefined })),
-    ).toMatchObject({ state: "failed", error: "Project not found" });
+    expect(t3ThreadLaunch(call({ status: "failed", error: "Project not found" }))).toMatchObject({
+      state: "failed",
+      error: "Project not found",
+    });
     // A harness's MCP wrapper may report a tool error as {"error": "..."}.
     expect(
       t3ThreadLaunch(

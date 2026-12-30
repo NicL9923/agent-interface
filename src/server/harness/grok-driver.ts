@@ -263,12 +263,12 @@ function xaiAnswer(questions: HarnessQuestion[], answers: Record<string, string>
 class GrokSession implements HarnessSession {
   private readonly listeners = new Set<(event: HarnessEvent) => void>();
   private readonly questions = new Map<string, ReplyToQuestion>();
-  private turn?: ActiveTurn;
-  private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }>;
+  private turn?: ActiveTurn | undefined;
+  private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }> | undefined;
   private closing = false;
   private nextQuestion = 0;
   private nextPrompt = 0;
-  private systemPrompt?: string;
+  private systemPrompt?: string | undefined;
 
   constructor(
     private readonly client: AcpStdio,
@@ -682,7 +682,13 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         if (models.length === 0)
           models.push({ id: DEFAULT_MODEL, name: "Grok Build", available: !warning });
         const providers: ModelProvider[] = [
-          { id: "grok", name: "Grok", authenticated, models, warning },
+          {
+            id: "grok",
+            name: "Grok",
+            authenticated,
+            models,
+            ...(warning !== undefined ? { warning } : {}),
+          },
         ];
         return { value: providers, cacheable: authenticated && !warning };
       });

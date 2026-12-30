@@ -30,9 +30,11 @@ export async function localLogin(app: FastifyInstance, origin: string, member = 
     payload: { member },
   });
   expect(result.statusCode).toBe(200);
+  const sessionCookie = result.cookies[0];
+  expect(sessionCookie).toBeDefined();
   return {
     origin,
-    cookie: `session=${result.cookies[0].value}`,
+    cookie: `session=${sessionCookie!.value}`,
     "x-csrf-token": result.json().csrfToken as string,
   };
 }

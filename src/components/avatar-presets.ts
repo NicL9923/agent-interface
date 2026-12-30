@@ -186,7 +186,9 @@ const visibleFlairs = avatarFlairs.filter((item) => item !== "none");
 
 function pick<T>(items: readonly T[], rand: () => number): T {
   const index = Math.min(items.length - 1, Math.floor(clamp01(rand()) * items.length));
-  return items[index];
+  const item = items[index];
+  if (item === undefined) throw new RangeError("Cannot pick from an empty list");
+  return item;
 }
 
 /** Deterministic-when-seeded generator for the "Surprise me" picker button. */

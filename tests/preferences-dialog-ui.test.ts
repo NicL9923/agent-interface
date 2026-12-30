@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.mocked(api)
     .mockReset()
     .mockImplementation(async (path) => {
-      if (path === "/mac/devices") return { available: false, devices: [] } as never;
+      if (path === "/mac/devices") return { available: false, devices: [] };
       throw new Error("Unexpected request " + path);
     });
   ({ container, root } = mountRoot());
@@ -205,7 +205,7 @@ describe("home sections", () => {
       await typeInto(name, "Family");
       await leave();
       expect(title()).toBe("Settings");
-      expect(saved.at(-1)!.sections[1].name).toBe("Family");
+      expect(saved.at(-1)!.sections[1]!.name).toBe("Family");
       expect(props.onClose).not.toHaveBeenCalled();
     },
   );
@@ -274,7 +274,7 @@ describe("home sections", () => {
     const name = container.querySelector<HTMLInputElement>('[aria-label="Section name"]')!;
     await typeInto(name, "Barn");
     await act(async () => button("Rename").click());
-    expect(saved.at(-1)!.sections[1].name).toBe("Barn");
+    expect(saved.at(-1)!.sections[1]!.name).toBe("Barn");
     // The session takes the refused rename back off the screen.
     await shownWith("Kids");
     expect(name.value).toBe("Kids");
@@ -300,7 +300,7 @@ describe("home sections", () => {
         dialog.dispatchEvent(new Event("close"));
       });
       expect(props.onClose).toHaveBeenCalledTimes(1);
-      if (value === "Family") expect(saved.at(-1)!.sections[1].name).toBe("Family");
+      if (value === "Family") expect(saved.at(-1)!.sections[1]!.name).toBe("Family");
       else expect(saved).toHaveLength(0);
     },
   );
@@ -511,7 +511,7 @@ it.each(["quietStart", "quietEnd"] as const)(
     const input =
       container.querySelectorAll<HTMLInputElement>('input[type="time"]')[
         field === "quietStart" ? 0 : 1
-      ];
+      ]!;
     input.focus();
     const equalValue = field === "quietStart" ? "07:00" : "22:00";
     await typeInto(input, equalValue);
@@ -541,7 +541,7 @@ it("keeps both quiet-hours fields mounted when From is cleared and saves on blur
     quietEnd: "07:00",
   };
   await render();
-  const [from] = container.querySelectorAll<HTMLInputElement>('input[type="time"]');
+  const from = container.querySelectorAll<HTMLInputElement>('input[type="time"]')[0]!;
   from.focus();
   await typeInto(from, "");
   expect(saved).toHaveLength(0);
@@ -561,7 +561,9 @@ it("saves a refused quiet-hours time once the other time makes it valid", async 
     quietEnd: "07:00",
   };
   await render();
-  const [from, until] = container.querySelectorAll<HTMLInputElement>('input[type="time"]');
+  const timeInputs = container.querySelectorAll<HTMLInputElement>('input[type="time"]');
+  const from = timeInputs[0]!;
+  const until = timeInputs[1]!;
   until.focus();
   await typeInto(until, "22:00");
   await act(async () => until.blur());
@@ -570,9 +572,14 @@ it("saves a refused quiet-hours time once the other time makes it valid", async 
   from.focus();
   await typeInto(from, "21:00");
   await act(async () => from.blur());
+  const savedNotifications = saved.at(-1)!.notifications;
+  const { notifications: _prevNotifications, ...restPreferences } = props.boot.preferences;
   props.boot = {
     ...props.boot,
-    preferences: { ...props.boot.preferences, notifications: saved.at(-1)!.notifications },
+    preferences: {
+      ...restPreferences,
+      ...(savedNotifications !== undefined ? { notifications: savedNotifications } : {}),
+    },
   };
   await render();
   expect(saved.at(-1)?.notifications).toMatchObject({ quietStart: "21:00", quietEnd: "22:00" });

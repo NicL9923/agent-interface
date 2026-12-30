@@ -43,7 +43,7 @@ import { eventStreamConnection, type EventStream } from "./event-stream.js";
 import { httpError } from "./http-error.js";
 import { isToolSnapshot } from "./live-tools.js";
 import { routePattern } from "./route-path.js";
-import { fileRef, id } from "./schemas.js";
+import { fileRef, id, stripUndefined } from "./schemas.js";
 import type { Store } from "./store.js";
 import { withAdmission } from "./store-submissions.js";
 import { nameRequesters } from "./vault.js";
@@ -134,7 +134,7 @@ export function installConversationRoutes(
         livePreviews: z.literal("1").optional(),
       })
       .refine((value) => value.start === undefined || value.before === undefined, {
-        message: "Ask for a window from a start or before a message, not both.",
+        error: "Ask for a window from a start or before a message, not both.",
       })
       // An earlier page without a size is a page, not an empty window.
       .transform((value) =>
@@ -148,11 +148,13 @@ export function installConversationRoutes(
       window.start !== undefined || window.turns !== undefined || window.before !== undefined;
     const { window: cut, ...result } = await runtime.conversation(
       req.params.id,
-      windowed ? { window } : undefined,
+      windowed ? { window: stripUndefined(window) } : undefined,
     );
     const redact = await redactAgents(store, roster, signedIn(req).id);
     if (result.toolCalls) result.toolCalls = result.toolCalls.map(redact.call);
-    result.attention = redact.attention(result.attention);
+    const redactedAttention = redact.attention(result.attention);
+    if (redactedAttention !== undefined) result.attention = redactedAttention;
+    else delete result.attention;
     // A runtime that already cut the window adds only the earlier messages still needed for files, or
     // says where the window starts in the saved history, so their files are counted without them.
     const indexed =
@@ -164,10 +166,12 @@ export function installConversationRoutes(
       ...rows.flatMap((message) => message.files ?? []).map((file) => file.id),
     ]);
     const shown = shownMessages(store, req.params.id, redact, rows);
-    result.attention = nameRequesters(
+    const namedAttention = nameRequesters(
       result.attention,
       (userId) => store.accounts.getUser(userId)?.name,
     );
+    if (namedAttention !== undefined) result.attention = namedAttention;
+    else delete result.attention;
     const visibleFileIds = new Set([
       ...(indexed?.visible ?? []),
       ...shown.flatMap((message) => message.files ?? []).map((file) => file.id),
@@ -184,9 +188,10 @@ export function installConversationRoutes(
     result.messages = shown.slice(context.length);
     if (cut) earlier = cut.earlier;
     else if (windowed) {
+      const start = window.before ?? window.start;
       ({ messages: result.messages, earlier } = historyWindow(shown, {
-        start: window.before ?? window.start,
-        turns: window.turns,
+        ...(start !== undefined ? { start } : {}),
+        ...(window.turns !== undefined ? { turns: window.turns } : {}),
       }));
       from = earlier;
     }
@@ -697,7 +702,7 @@ export function installConversationRoutes(
   });
   const message = z
     .object({
-      requestId: z.string().uuid(),
+      requestId: z.uuid(),
       text: z.string().max(MAX_MESSAGE_TEXT),
       attachments: z.array(fileRef).max(MAX_ATTACHMENTS).default([]),
       reviewedInterruption: z.boolean().default(false),
@@ -706,11 +711,11 @@ export function installConversationRoutes(
       retryOf: z.string().min(1).max(512).optional(),
     })
     .refine((v) => !!v.text.trim() || !!v.attachments.length, {
-      message: "Message cannot be empty",
+      error: "Message cannot be empty",
     })
     // A retry resends an earlier message and must never be matched to, or clear, a draft.
     .refine((v) => v.retryOf === undefined || v.draftBaseRevision === undefined, {
-      message: "A retry is not written on a draft",
+      error: "A retry is not written on a draft",
     });
   // Shared with live Talk, whose spoken requests are ordinary messages from the person speaking.
   const submit = async (
@@ -724,7 +729,7 @@ export function installConversationRoutes(
       throw httpError(400, "Retry a message by sending it, not by steering");
     const { requesterId } = target;
     let input: Submission = {
-      ...message,
+      ...stripUndefined(message),
       botId: target.botId,
       senderId: requesterId,
     };
@@ -882,7 +887,7 @@ export function installConversationRoutes(
     submit(sender(req), body, true),
   );
   apiRoute(app, "GET /submissions/:id", {}, async (req) => {
-    const requestId = z.string().uuid().parse(req.params.id);
+    const requestId = z.uuid().parse(req.params.id);
     const recorded = store.submissions.submission(requestId);
     // Only its sender, while they can still see the assistant, learns anything about a recorded
     // submission. An unrecorded ID is a client's own unguessable pending ID, kept checkable,
@@ -988,7 +993,12 @@ export function installConversationRoutes(
     "PUT /bots/:id/draft",
     { body: draft },
     async (req, { baseRevision, ...value }, reply) => {
-      const result = store.drafts.saveDraft(signedIn(req).id, req.params.id, value, baseRevision);
+      const result = store.drafts.saveDraft(
+        signedIn(req).id,
+        req.params.id,
+        stripUndefined(value),
+        baseRevision,
+      );
       if (!result.saved)
         return reply.code(409).send({
           error: "This draft changed on another device.",
@@ -1005,7 +1015,8 @@ export function installConversationRoutes(
     messageId: z.string().min(1).max(200).optional(),
     scrollTop: z.number().min(0).optional(),
   });
-  apiRoute(app, "PUT /bots/:id/read-position", { body: readPosition }, async (req, value) => {
+  apiRoute(app, "PUT /bots/:id/read-position", { body: readPosition }, async (req, rawValue) => {
+    const value = stripUndefined(rawValue);
     store.personalState.savePersonal("read_positions", signedIn(req).id, req.params.id, value);
     return value;
   });

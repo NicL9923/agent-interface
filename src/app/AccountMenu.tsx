@@ -46,6 +46,7 @@ export function AccountMenu({
     ? (usageSummary(usage.data.accounts) ?? "No limits reported")
     : "Plans, limits and credits";
   return (
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- Delegates Escape/Tab/Arrow/Home/End keys from the nested menu trigger and menu items.
     <span className="home-new account-menu relative inline-flex" ref={wrap} onKeyDown={keys}>
       <Button
         ref={trigger}

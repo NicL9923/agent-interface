@@ -75,9 +75,11 @@ function stripContainers(raw: string): {
       i = pos + 2;
       continue;
     }
-    if (ch >= "0" && ch <= "9") {
+    if (ch !== undefined && ch >= "0" && ch <= "9") {
       let digits = pos;
-      while (digits < raw.length && digits - pos < 9 && raw[digits] >= "0" && raw[digits] <= "9") {
+      while (digits < raw.length && digits - pos < 9) {
+        const digit = raw[digits];
+        if (digit === undefined || digit < "0" || digit > "9") break;
         digits++;
       }
       if (
@@ -158,6 +160,7 @@ function parseBlocks(source: string): Block[] {
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
+    if (raw === undefined) continue;
 
     // Multi-line HTML comment
     if (inHtmlComment) {
@@ -185,7 +188,8 @@ function parseBlocks(source: string): Block[] {
         body = body.slice(strip);
       }
       const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(body);
-      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+      const closeFence = closeMatch?.[1];
+      if (closeFence && closeFence[0] === fenceChar && closeFence.length >= fenceLen) {
         blocks.push({ kind: "code", lines: fenceLines });
         fenceLines = null;
         fenceChar = "";
@@ -244,11 +248,19 @@ function parseBlocks(source: string): Block[] {
 
     // Fenced code start
     const fenceMatch = /^([ \t]{0,3})(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fenceMatch && (fenceMatch[2][0] === "~" || !fenceMatch[3].includes("`"))) {
+    const openIndent = fenceMatch?.[1];
+    const openFence = fenceMatch?.[2];
+    const openInfo = fenceMatch?.[3];
+    if (
+      openFence &&
+      openIndent !== undefined &&
+      openInfo !== undefined &&
+      (openFence[0] === "~" || !openInfo.includes("`"))
+    ) {
       flushProse();
-      fenceChar = fenceMatch[2][0];
-      fenceLen = fenceMatch[2].length;
-      fenceIndent = prefixLen + fenceMatch[1].length;
+      fenceChar = openFence[0] ?? "";
+      fenceLen = openFence.length;
+      fenceIndent = prefixLen + openIndent.length;
       fenceLines = [];
       afterDefinition = false;
       continue;
@@ -279,14 +291,17 @@ function parseBlocks(source: string): Block[] {
 
     // GFM table
     if (text.includes("|") && i + 1 < lines.length) {
-      const nextStripped = stripContainers(lines[i + 1]).text.trim();
+      const nextLine = lines[i + 1];
+      const nextStripped = nextLine === undefined ? "" : stripContainers(nextLine).text.trim();
       if (TABLE_SEP.test(nextStripped)) {
         flushProse();
         afterDefinition = false;
         const rows: string[][] = [splitTableRow(text)];
         i++; // skip separator line
         while (i + 1 < lines.length) {
-          const candidate = stripContainers(lines[i + 1]).text;
+          const following = lines[i + 1];
+          if (following === undefined) break;
+          const candidate = stripContainers(following).text;
           if (!candidate.trim() || !candidate.includes("|")) break;
           rows.push(splitTableRow(candidate));
           i++;
@@ -348,10 +363,12 @@ function stripInline(input: string): string {
     let i = from;
     while (i < to) {
       const ch = text[i];
+      if (ch === undefined) break;
 
       // Backslash escape
-      if (ch === "\\" && i + 1 < to && ASCII_PUNCT.test(text[i + 1])) {
-        pushLiteral(text[i + 1]);
+      const escaped = text[i + 1];
+      if (ch === "\\" && i + 1 < to && escaped !== undefined && ASCII_PUNCT.test(escaped)) {
+        pushLiteral(escaped);
         i += 2;
         continue;
       }
@@ -478,9 +495,11 @@ function stripInline(input: string): string {
   const stacks: Record<string, DelimRun[]> = { "*": [], _: [], "~": [] };
   for (const run of runs) {
     const stack = stacks[run.char];
+    if (!stack) continue;
     if (run.canClose) {
       while (run.count > 0 && stack.length > 0) {
         const opener = stack[stack.length - 1];
+        if (!opener) break;
         if (run.char === "~" && opener.count !== run.count) break;
         const used = Math.min(opener.count, run.count, 2);
         for (let k = 0; k < used; k++) {
@@ -628,9 +647,11 @@ function cardWords(snippet: string): string {
     )
   )
     return snippet;
-  const words = [...snippet.matchAll(CARD_WORDS)].map((match) => match[1]!.trim()).filter(Boolean);
+  const words = [...snippet.matchAll(CARD_WORDS)]
+    .map((match) => (match[1] ?? "").trim())
+    .filter(Boolean);
   // Without words it may be other JSON, unless it is cut out of something longer and has only a card's fields.
-  if (!words.length && !(cut && keys.every((key) => CARD_SHAPE.test(key[1]!)))) return snippet;
+  if (!words.length && !(cut && keys.every((key) => CARD_SHAPE.test(key[1] ?? "")))) return snippet;
   const before = opening
     .replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "")
     // Cut inside a key, the rest of it and any value that is not words.
@@ -639,8 +660,10 @@ function cardWords(snippet: string): string {
     .replace(/^…(?:true|false|null|[\d.]+(?=\s*[}\],]))?[\s}\],{[]*$/, "");
   // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.
   const value = /^(.*)"[\s}\],{[]*$/s.exec(before);
-  const lead = value ? (/\p{L}{2}/u.test(value[1]!) ? value[1]! : "") : before;
-  const after = /[}\]]\s*```(.*)$/s.exec(snippet.slice(keys.at(-1)!.index))?.[1] ?? "";
+  const valueText = value?.[1];
+  const lead = valueText !== undefined ? (/\p{L}{2}/u.test(valueText) ? valueText : "") : before;
+  const last = keys.at(-1);
+  const after = last ? (/[}\]]\s*```(.*)$/s.exec(snippet.slice(last.index))?.[1] ?? "") : "";
   return [lead.trim(), words.join(" · "), after.trim()].filter(Boolean).join(" ") || "…";
 }
 

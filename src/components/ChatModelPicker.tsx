@@ -251,7 +251,7 @@ function ChatModelPickerInner({ bot, bootstrap, disabled, onSaved }: ChatModelPi
         description: detail.description || "",
         instructions: detail.instructions || "",
         model: choice.model,
-        provider: choice.provider || undefined,
+        ...(choice.provider ? { provider: choice.provider } : {}),
         ...(switchingHarness ? { harness: choice.harness } : {}),
         ...(switchingHarness && matchedProvider?.connection?.accountId
           ? { credentialId: matchedProvider.connection.accountId }

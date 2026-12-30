@@ -36,7 +36,7 @@ class FakeSession implements HarnessSession {
   events(listener: (event: HarnessEvent) => void) {
     this.listener = listener;
     return () => {
-      this.listener = undefined;
+      delete this.listener;
     };
   }
 

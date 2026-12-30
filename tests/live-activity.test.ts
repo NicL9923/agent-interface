@@ -51,7 +51,7 @@ let bots: Bot[],
 let duringSend: (() => void) | undefined;
 const bot = (id: string, activity: ActivityState = "idle", extra: Partial<Bot> = {}): Bot => ({
   id,
-  name: id[0].toUpperCase() + id.slice(1),
+  name: id[0]!.toUpperCase() + id.slice(1),
   shared: true,
   model: "test",
   activity,
@@ -171,7 +171,7 @@ describe("aggregate Live Activity", () => {
     expect(last().payload.aps.event).toBe("update");
     expect(rows()).toEqual(["kitchen:working"]);
     // The held row says it cannot be checked, and no heartbeat refreshes it, so its stale date lapses.
-    expect(last().payload.aps["content-state"].rows[0].detail).toBe(
+    expect(last().payload.aps["content-state"].rows[0]!.detail).toBe(
       "Can't check on this right now",
     );
     const sent = pushes.length;
@@ -461,9 +461,9 @@ describe("aggregate Live Activity", () => {
   it("preserves device grace and observed work across foreground re-registration", async () => {
     register("one", ["kitchen"]);
     await tick();
-    const initial = store.devices.liveActivities("sandbox", clock)[0];
+    const initial = store.devices.liveActivities("sandbox", clock)[0]!;
     await tick(15_000);
-    const remembered = store.devices.liveActivities("sandbox", clock)[0];
+    const remembered = store.devices.liveActivities("sandbox", clock)[0]!;
     register("one");
     const context = store.devices.liveActivityContext("one", "one", "one-device")!;
     expect(context).toMatchObject({
@@ -482,7 +482,7 @@ describe("aggregate Live Activity", () => {
     store.submissions.participate("run", "one");
     set("kitchen", "working", { runId: "run" });
     await tick(15_000);
-    const working = store.devices.liveActivities("sandbox", clock)[0];
+    const working = store.devices.liveActivities("sandbox", clock)[0]!;
     register("one");
     expect(store.devices.liveActivities("sandbox", clock)[0]).toMatchObject({
       lastState: working.lastState,
@@ -516,7 +516,7 @@ describe("aggregate Live Activity", () => {
     expect(last().payload.aps["content-state"].activeCount).toBe(4);
     expect(last().payload.aps["content-state"].rows.length).toBeGreaterThan(0);
     failure = new ApnsError("PayloadTooLarge", 413);
-    set(bots[0].id, "waiting");
+    set(bots[0]!.id, "waiting");
     await tick(1000);
     expect(store.devices.liveActivities("sandbox", clock + 3_600_000)).toHaveLength(0);
   });
@@ -588,7 +588,7 @@ describe("push-to-start", () => {
   const starts = () => pushes.filter((push) => push.payload.aps.event === "start");
   const covered = () =>
     store.devices
-      .liveActivityStarts("sandbox", clock)[0]
+      .liveActivityStarts("sandbox", clock)[0]!
       .started.map((run) => run.botId)
       .sort();
   beforeEach(() =>
@@ -678,7 +678,7 @@ describe("push-to-start", () => {
     await tick(5_000);
     expect(starts()).toEqual([]);
     expect(covered()).toEqual(["kitchen"]);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].dismissed).toBe(false);
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.dismissed).toBe(false);
     // Work that begins afterwards still starts the activity.
     set("garden", "working");
     await tick(5_000);
@@ -728,7 +728,7 @@ describe("push-to-start", () => {
     register("one", [], token);
     store.devices.dismissLiveActivity("one", "one-device", token);
     await tick();
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual(
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual(
       expect.arrayContaining([{ botId: "kitchen", runId: "run-1" }]),
     );
     set("kitchen", "working", { runId: "run-2" });
@@ -749,7 +749,7 @@ describe("push-to-start", () => {
       return read(botId, options);
     };
     await tick(5_000);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
     live["runtime"].conversation = read;
@@ -773,7 +773,7 @@ describe("push-to-start", () => {
       return read(botId, options);
     };
     await tick(5_000);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
     live["runtime"].conversation = read;
@@ -824,7 +824,7 @@ describe("push-to-start", () => {
     live["runtime"].conversation = read;
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual(
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual(
       expect.arrayContaining([
         { botId: "kitchen", runId: "run-k" },
         { botId: "garden", runId: "run-g" },
@@ -849,7 +849,7 @@ describe("push-to-start", () => {
     live["runtime"].conversation = read;
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
   });
@@ -864,7 +864,7 @@ describe("push-to-start", () => {
     set("kitchen", "working", { runId: "run-1" });
     await tick(5_000);
     expect(starts()).toEqual([]);
-    expect(store.devices.liveActivityStarts("sandbox", clock)[0].started).toEqual([
+    expect(store.devices.liveActivityStarts("sandbox", clock)[0]!.started).toEqual([
       { botId: "kitchen", runId: "run-1" },
     ]);
   });
@@ -1000,13 +1000,13 @@ it("sends Live Activity pushes with their own topic, push type and priority", as
   try {
     const target = { token: "ab".repeat(32), environment: "sandbox" as const };
     await sender.liveActivity(target, { aps: { event: "update" } }, 5);
-    expect(seen[0].headers).toMatchObject({
+    expect(seen[0]!.headers).toMatchObject({
       ":path": `/3/device/${target.token}`,
       "apns-topic": "test.agentinterface.push-type.liveactivity",
       "apns-push-type": "liveactivity",
       "apns-priority": "5",
     });
-    expect(JSON.parse(seen[0].body)).toEqual({ aps: { event: "update" } });
+    expect(JSON.parse(seen[0]!.body)).toEqual({ aps: { event: "update" } });
     await expect(
       sender.liveActivity({ ...target, environment: "production" }, {}, 10),
     ).rejects.toThrow("environment");

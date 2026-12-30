@@ -4,13 +4,7 @@ import { latestMessageAt, type ReadThrough } from "../shared/unread";
 import { useSavedMessages } from "./use-saved-messages";
 
 // The unread rule is shared with the server, which counts the app badge with it.
-export {
-  badgeCount,
-  decisionStates,
-  isUnread,
-  latestMessageAt,
-  type ReadThrough,
-} from "../shared/unread";
+export { isUnread, type ReadThrough } from "../shared/unread";
 
 const time = (value: string | undefined) => {
   const parsed = Date.parse(value ?? "");

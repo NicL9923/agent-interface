@@ -69,7 +69,6 @@ export interface ParseOptions {
 
 const ESCAPABLE = "[!\"#$%&'()*+,./:;<=>?@[\\\\\\]^_`{|}~-]";
 const reEscapable = new RegExp("^" + ESCAPABLE);
-const reEntity = /&(?:#x[a-f0-9]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,31});/gi;
 const reEntityHere = /^&(?:#x[a-f0-9]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,31});/i;
 const reBackslashOrAmp = /[\\&]/;
 const reEntityOrEscapedChar = new RegExp(
@@ -195,7 +194,7 @@ function decodeEntity(entity: string): string {
 function unescapeString(value: string): string {
   if (!reBackslashOrAmp.test(value)) return value;
   return value.replace(reEntityOrEscapedChar, (match) =>
-    match[0] === "\\" ? match[1] : decodeEntity(match),
+    match[0] === "\\" ? (match[1] ?? match) : decodeEntity(match),
   );
 }
 
@@ -263,9 +262,9 @@ type BlockType =
 interface ListData {
   type: "bullet" | "ordered";
   tight: boolean;
-  bulletChar?: string;
+  bulletChar?: string | undefined;
   start: number;
-  delimiter?: string;
+  delimiter?: string | undefined;
   padding: number;
   markerOffset: number;
 }
@@ -285,7 +284,7 @@ interface BNode {
   level?: number;
   listData?: ListData;
   fenced?: boolean;
-  fenceChar?: string;
+  fenceChar?: string | undefined;
   fenceLength?: number;
   fenceOffset?: number;
   info?: string;
@@ -307,7 +306,7 @@ const node = (type: BlockType, startLine: number): BNode => ({
   content: "",
   depth: 0,
 });
-const lastChild = (block: BNode) => block.children[block.children.length - 1] as BNode | undefined;
+const lastChild = (block: BNode): BNode | undefined => block.children[block.children.length - 1];
 const isContainer = (type: BlockType) =>
   type === "document" ||
   type === "blockquote" ||
@@ -394,7 +393,10 @@ class BlockParser {
     const lines = input.split(reLineEnding);
     let length = lines.length;
     if (/[\r\n]$/.test(input)) length -= 1;
-    for (let index = 0; index < length; index++) this.incorporateLine(lines[index]);
+    for (let index = 0; index < length; index++) {
+      const line = lines[index];
+      if (line !== undefined) this.incorporateLine(line);
+    }
     for (let block: BNode | null = this.tip; block; block = block.parent)
       this.finalize(block, length);
     return this.doc;
@@ -615,7 +617,7 @@ class BlockParser {
       if (c === "<") {
         for (let type = 1; type <= 7; type++) {
           if (
-            reHtmlBlockOpen[type].test(rest) &&
+            reHtmlBlockOpen[type]?.test(rest) &&
             (type < 7 ||
               (container.type !== "paragraph" &&
                 !(!this.allClosed && !this.blank && this.tip.type === "paragraph")))
@@ -733,7 +735,7 @@ class BlockParser {
       data = {
         type: "ordered",
         tight: true,
-        start: parseInt(match[1], 10),
+        start: parseInt(match[1] ?? "1", 10),
         delimiter: match[2],
         padding: 0,
         markerOffset: this.indent,
@@ -820,7 +822,7 @@ class BlockParser {
           type === "html" &&
           container.htmlType! >= 1 &&
           container.htmlType! <= 5 &&
-          reHtmlBlockClose[container.htmlType!].test(line.slice(this.offset))
+          reHtmlBlockClose[container.htmlType!]?.test(line.slice(this.offset))
         ) {
           this.finalize(container, this.lineNumber);
         }
@@ -854,7 +856,7 @@ class BlockParser {
       case "code":
         if (!block.fenced) {
           const lines = block.content.split("\n");
-          while (lines.length && /^[ \t]*$/.test(lines[lines.length - 1])) lines.pop();
+          while (lines.length && /^[ \t]*$/.test(lines[lines.length - 1] ?? "")) lines.pop();
           block.content = lines.join("\n") + "\n";
           block.endLine = block.startLine + lines.length - 1;
         } else {
@@ -863,27 +865,39 @@ class BlockParser {
           block.content = block.content.slice(newline + 1);
         }
         break;
-      case "item":
-        block.endLine = block.children.length
-          ? block.children[block.children.length - 1].endLine
-          : block.startLine;
+      case "item": {
+        const last = block.children[block.children.length - 1];
+        block.endLine = last ? last.endLine : block.startLine;
         break;
+      }
       case "list": {
         const data = block.listData!;
         for (let index = 0; index < block.children.length && data.tight; index++) {
           const item = block.children[index];
+          if (!item) continue;
           const next = block.children[index + 1];
           if (next && item.endLine !== next.startLine - 1) data.tight = false;
           for (let sub = 0; sub < item.children.length - 1; sub++) {
-            if (item.children[sub].endLine !== item.children[sub + 1].startLine - 1) {
+            const currSub = item.children[sub];
+            const nextSub = item.children[sub + 1];
+            if (currSub && nextSub && currSub.endLine !== nextSub.startLine - 1) {
               data.tight = false;
               break;
             }
           }
         }
-        block.endLine = block.children[block.children.length - 1].endLine;
+        const lastItem = block.children[block.children.length - 1];
+        if (lastItem) block.endLine = lastItem.endLine;
         break;
       }
+      case "blockquote":
+      case "document":
+      case "heading":
+      case "html":
+      case "math":
+      case "table":
+      case "thematicBreak":
+        break;
       case "footnote": {
         const label = normalizeLabel(block.label!);
         if (!this.footnotes.has(label)) this.footnotes.set(label, block);
@@ -1125,7 +1139,8 @@ class InlineParser {
     reUrlStart.lastIndex = 1;
     let start: RegExpExecArray | null;
     while ((start = reUrlStart.exec(found))) {
-      if (urlBoundary.test(found[start.index - 1])) {
+      const prev = found[start.index - 1];
+      if (prev !== undefined && urlBoundary.test(prev)) {
         this.pos -= found.length - start.index;
         found = found.slice(0, start.index);
         break;
@@ -1240,7 +1255,7 @@ class InlineParser {
         continue;
       }
       if (c !== "$") continue;
-      const before = subject[index - 1];
+      const before = subject[index - 1] ?? "";
       const next = subject.charAt(index + 1);
       if (/\s/.test(before) || /[0-9]/.test(next) || next === "$") continue;
       const math = inode("math", subject.slice(start + 1, index));
@@ -1313,7 +1328,7 @@ class InlineParser {
   }
 
   processEmphasis(stackBottom: Delimiter | null) {
-    const openersBottom: (Delimiter | null)[] = Array(16).fill(stackBottom);
+    const openersBottom = Array.from({ length: 16 }, (): Delimiter | null => stackBottom);
     let closer = this.delimiters;
     while (closer !== null && closer.previous !== stackBottom) closer = closer.previous;
     while (closer !== null) {
@@ -1737,8 +1752,9 @@ function autolinkEmails(value: string): Inline[] | null {
   let found: RegExpExecArray | null;
   while ((found = reEmailLiteral.exec(value))) {
     const text = found[2];
-    if (/[-_.]$/.test(text)) continue;
-    const start = found.index + found[1].length;
+    const prefix = found[1];
+    if (text === undefined || prefix === undefined || /[-_.]$/.test(text)) continue;
+    const start = found.index + prefix.length;
     if (start > last) parts.push({ type: "text", value: value.slice(last, start) });
     parts.push({
       type: "link",
@@ -1799,7 +1815,8 @@ function literalSource(parent: INode): string {
         stack.push(`](${item.href ?? ""})`);
         pushChildren(item);
         break;
-      default:
+      case "footnoteRef":
+      case "root":
         break;
     }
   }
@@ -1844,6 +1861,8 @@ class Converter {
         case "strong":
         case "delete":
           result.push({ type: child.type, children: this.children(child, inLink, depth + 1) });
+          break;
+        case "root":
           break;
         case "link":
           if (inLink && child.literal) {
@@ -1944,7 +1963,9 @@ class Converter {
           rows,
         };
       }
-      default:
+      case "document":
+      case "footnote":
+      case "item":
         return null;
     }
   }
@@ -1966,7 +1987,10 @@ class Converter {
     if (!this.footnoteOrder.length) return null;
     const items: Block[][] = [];
     for (let index = 0; index < this.footnoteOrder.length; index++) {
-      items.push(this.blocks(this.parser.footnotes.get(this.footnoteOrder[index])!));
+      const label = this.footnoteOrder[index];
+      if (label === undefined) continue;
+      const footnote = this.parser.footnotes.get(label);
+      if (footnote) items.push(this.blocks(footnote));
     }
     return { type: "footnotes", items };
   }
@@ -1994,8 +2018,12 @@ export function plainText(children: Inline[]): string {
       case "footnoteRef":
         text += String(child.index);
         break;
-      default:
+      case "emphasis":
+      case "strong":
+      case "delete":
+      case "link":
         text += plainText(child.children);
+        break;
     }
   }
   return text;
@@ -2011,6 +2039,3 @@ export function parseMarkdown(text: string, options: ParseOptions = {}): Block[]
   if (footnotes) blocks.push(footnotes);
   return blocks;
 }
-
-/** Exposed for tests of entity decoding and URL normalization. */
-export const internals = { decodeEntity, unescapeString, reEntity };

@@ -87,7 +87,7 @@ it("signs with the database's key and upgrades stored identifiers before the app
       version: 1,
     }).id,
   ).toMatch(new RegExp(`^v2\\.${key.id}\\.`));
-  expect(started.store!.drafts.draft("one", "ranch")!.attachments[0].id).toMatch(
+  expect(started.store!.drafts.draft("one", "ranch")!.attachments[0]!.id).toMatch(
     new RegExp(`^v2\\.${key.id}\\.`),
   );
   expect(started.log.info).toHaveBeenCalledWith(

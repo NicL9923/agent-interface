@@ -168,7 +168,7 @@ describe("ProviderConnectDialog", () => {
       accountId: "acc-new",
     };
     vi.mocked(api).mockImplementation(async (path: string) =>
-      path.startsWith("/provider-accounts/flows/") ? (pendingFlow as never) : (overview as never),
+      path.startsWith("/provider-accounts/flows/") ? pendingFlow : overview,
     );
     vi.mocked(write).mockResolvedValueOnce({
       account: { ...overview.accounts[0], id: "acc-new", state: "signed_out", useHostHome: false },
@@ -282,12 +282,12 @@ describe("ProviderConnectDialog", () => {
     };
     vi.mocked(api).mockImplementation(async (path: string) =>
       path.startsWith("/provider-accounts/flows/")
-        ? (pendingFlow as never)
-        : ({
+        ? pendingFlow
+        : {
             ...overview,
             signInAccounts: { mine: true, shared: true },
             methods: overview.methods.map((method) => ({ ...method, accountSignIn: true })),
-          } as never),
+          },
     );
     vi.mocked(write)
       .mockResolvedValueOnce({
@@ -414,7 +414,7 @@ describe("ProviderConnectDialog", () => {
     // User 1 sees its persisted flow, and checkPending approval clears sessionStorage
     const onConnected = vi.fn();
     vi.mocked(api).mockImplementation(async (path: string) =>
-      path.startsWith("/provider-accounts/flows/") ? (pendingFlow as never) : (overview as never),
+      path.startsWith("/provider-accounts/flows/") ? pendingFlow : overview,
     );
     vi.mocked(write).mockResolvedValueOnce({
       ...overview.accounts[0],
@@ -492,7 +492,7 @@ describe("ProviderConnectDialog", () => {
       JSON.stringify(claudeFlow),
     );
     vi.mocked(api).mockImplementation(async (path: string) =>
-      path.startsWith("/provider-accounts/flows/") ? (claudeFlow as never) : (overview as never),
+      path.startsWith("/provider-accounts/flows/") ? claudeFlow : overview,
     );
     await act(async () =>
       root.render(
@@ -517,7 +517,7 @@ describe("ProviderConnectDialog", () => {
   it("stops polling, clears storage, and holds auto sign-in when a pending flow returns 404", async () => {
     vi.useFakeTimers();
     const existingAccount = {
-      ...overview.accounts[0],
+      ...overview.accounts[0]!,
       id: "acc-expired",
       state: "signed_out" as const,
       useHostHome: false,
@@ -538,7 +538,7 @@ describe("ProviderConnectDialog", () => {
       if (path === "/provider-accounts/flows/flow-expired-404") {
         throw new ApiError("Flow not found", 404);
       }
-      return overview as never;
+      return overview;
     });
 
     await act(async () =>
@@ -580,9 +580,7 @@ describe("ProviderConnectDialog", () => {
       userCode: "NEW-9999",
     };
     vi.mocked(api).mockImplementation(async (path: string) =>
-      path === "/provider-accounts/flows/flow-fresh-200"
-        ? (freshFlow as never)
-        : (overview as never),
+      path === "/provider-accounts/flows/flow-fresh-200" ? freshFlow : overview,
     );
     vi.mocked(write).mockResolvedValueOnce(freshFlow);
     await click("Start again", container);
@@ -610,9 +608,9 @@ describe("ProviderConnectDialog", () => {
       if (path === "/provider-accounts/flows/flow-transient-502") {
         polls++;
         if (polls === 1) throw new ApiError("Bad gateway", 502);
-        return { ...pendingFlow, status: "approved" as const } as never;
+        return { ...pendingFlow, status: "approved" as const };
       }
-      return overview as never;
+      return overview;
     });
 
     await act(async () =>

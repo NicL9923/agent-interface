@@ -165,7 +165,7 @@ it("authenticates profile memory reads, protects edits and validates native prof
     target: "memory",
     ...payload,
   });
-  s.runtime.experienceRequest = undefined;
+  delete s.runtime.experienceRequest;
   expect((await s.app.inject({ url: "/api/bots/ranch/memory", headers: s.first })).statusCode).toBe(
     409,
   );
@@ -248,9 +248,9 @@ it("builds a recap from a recent window and its earlier file context, reading ev
       ],
     },
   };
+  const { window: _omit, ...withoutWindow } = windowed;
   const full: Conversation = {
-    ...windowed,
-    window: undefined,
+    ...withoutWindow,
     messages: [
       { id: "first", role: "assistant", text: "Hello.", createdAt: at },
       { id: "later", role: "user", text: "Thanks", createdAt: at },
@@ -258,11 +258,7 @@ it("builds a recap from a recent window and its earlier file context, reading ev
   };
   s.conversation.mockImplementation(
     async (id: string, options?: { history?: false; window?: { turns?: number } }) =>
-      (id === "offline"
-        ? Promise.reject(new Error("offline"))
-        : options?.window
-          ? windowed
-          : full) as never,
+      id === "offline" ? Promise.reject(new Error("offline")) : options?.window ? windowed : full,
   );
   const ranch = async (headers: typeof s.first) =>
     (await s.app.inject({ url: "/api/today", headers }))

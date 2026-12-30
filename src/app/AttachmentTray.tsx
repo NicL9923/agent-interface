@@ -10,7 +10,7 @@ import { cn } from "../lib/utils";
 const isUploadRetryableFailure = (item: LocalUpload) =>
   item.status === "failed" || (item.status === "uploaded" && item.attachState === "attach_failed");
 
-type Preview = { name: string; url: string; size?: number };
+type Preview = { name: string; url: string; size?: number | undefined };
 const kindLabel = (name: string, mime: string) =>
   mime === "application/pdf"
     ? "PDF"
@@ -156,11 +156,11 @@ function AttachmentChip({
 }: {
   name: string;
   mime: string;
-  url?: string;
+  url?: string | undefined;
   meta: string;
-  upload?: LocalUpload;
-  onOpen?: () => void;
-  onRetry?: () => void;
+  upload?: LocalUpload | undefined;
+  onOpen?: (() => void) | undefined;
+  onRetry?: (() => void) | undefined;
   onRemove: () => void;
   removeLabel: string;
 }) {

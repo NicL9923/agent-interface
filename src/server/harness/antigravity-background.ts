@@ -187,9 +187,11 @@ export async function readAntigravityBackgroundWork({
     return readEach(files, async (name) => {
       const message = await readRecord(join(directory.path, name));
       const at = Date.parse(acpString(message.timestamp) ?? "");
+      const sender = acpString(message.sender);
+      const about = acpString(acpRecord(message.sourceMetadata)?.conversationId);
       return {
-        sender: acpString(message.sender),
-        about: acpString(acpRecord(message.sourceMetadata)?.conversationId),
+        ...(sender !== undefined ? { sender } : {}),
+        ...(about !== undefined ? { about } : {}),
         high: message.priority === "MESSAGE_PRIORITY_HIGH",
         unread: receipts[name.slice(0, -5)] !== true,
         content: acpString(message.content) ?? "",

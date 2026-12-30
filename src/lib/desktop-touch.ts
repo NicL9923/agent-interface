@@ -82,6 +82,7 @@ export class TouchGestures {
     } else if (state.kind === "one") {
       this.clearTimer();
       const [a, b] = [...this.touches.entries()];
+      if (!a || !b) return;
       const start = middle(a[1], b[1]),
         spread = distance(a[1], b[1]);
       this.state = {

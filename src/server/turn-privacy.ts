@@ -33,12 +33,13 @@ const isNames = (value: unknown) =>
 function parsed(json: string): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(json);
-    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const fields = value as Record<string, unknown>;
     if (isNames(fields.via) && isNames(fields.privateTo)) return fields;
   } catch {
-    return;
+    return undefined;
   }
+  return undefined;
 }
 
 /**

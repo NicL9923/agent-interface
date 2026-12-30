@@ -164,7 +164,7 @@ it.each([
       "This browser push subscription belongs to another household member.",
     ]);
     expect(owned(s)).toEqual({ one: [endpoint], two: [] });
-    expect(s.store.notifications.subscriptions("one")[0].keys).toEqual(keys);
+    expect(s.store.notifications.subscriptions("one")[0]!.keys).toEqual(keys);
     expect(s.store.notifications.subscriptionDevices("one")).toEqual(new Map([[endpoint, laptop]]));
     expect(s.store.notifications.subscriptionDevices("two")).toEqual(new Map());
   },
@@ -194,7 +194,7 @@ it("keeps the stored keys when a member refreshes their own subscription and whe
     (await subscribe(s, s.one, { endpoint, keys: { p256dh: "rotated", auth: "rotated-auth" } }))
       .statusCode,
   ).toBe(200);
-  expect(s.store.notifications.subscriptions("one")[0].keys).toEqual({
+  expect(s.store.notifications.subscriptions("one")[0]!.keys).toEqual({
     p256dh: "rotated",
     auth: "rotated-auth",
   });

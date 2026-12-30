@@ -45,7 +45,7 @@ import type { CatalogRead } from "./group-catalog-watch.js";
 
 /** How long one read of an assistant's runs serves every viewer. */
 export const RUNS_CACHE_MS = 5_000;
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 
 export type Presentation = { shared?: boolean; ownerId?: string };
 
@@ -59,7 +59,11 @@ export async function presentations(runtime: Pick<Runtime, "listBots">, store: S
   return (botId: string): Presentation | undefined => {
     const bot = bots.get(botId);
     if (!bot) return undefined;
-    return { shared: bot.shared, ownerId: bot.ownerId, ...store.presentations.presentation(botId) };
+    return {
+      shared: bot.shared,
+      ...(bot.ownerId !== undefined ? { ownerId: bot.ownerId } : {}),
+      ...store.presentations.presentation(botId),
+    };
   };
 }
 
@@ -266,7 +270,9 @@ async function assertRosterUpdateAllowed(
 const roomToken = /room:([A-Za-z0-9][A-Za-z0-9._:-]*)(@[A-Za-z0-9_-]+)?/gi;
 export const hiddenRoomError = "Couldn't post in a group chat you can't open.";
 export function redactRooms(text: string, open: ReadonlySet<string> | undefined): string {
-  const hidden = [...text.matchAll(roomToken)].some(([, id]) => !open?.has(id.replace(/:+$/, "")));
+  const hidden = [...text.matchAll(roomToken)].some(
+    ([, id]) => id === undefined || !open?.has(id.replace(/:+$/, "")),
+  );
   return hidden ? hiddenRoomError : text;
 }
 export const mentionsRoom = (text: unknown) => typeof text === "string" && /room:/i.test(text);
@@ -588,7 +594,7 @@ export async function installCollaborationRoutes(
   apiRoute(app, "GET /bots/:botId/routine-runs", {}, async (req) => {
     const { botId } = z.object({ botId: id }).parse(req.params);
     const { since } = z
-      .object({ since: z.string().datetime({ offset: true }).optional() })
+      .object({ since: z.iso.datetime({ offset: true }).optional() })
       .strict()
       .parse(req.query);
     await profile(signedIn(req).id, botId);
@@ -613,11 +619,14 @@ export async function installCollaborationRoutes(
         signedIn(req).id,
         (await failedRoomsFor(signedIn(req).id, page.runs))
           .filter((run) => runTime(run) >= from && !checkIn(run))
-          .map((run) => ({
-            ...run,
-            preview: run.preview === undefined ? undefined : redact.text(run.preview),
-            error: run.error === undefined ? undefined : redact.text(run.error),
-          })),
+          .map((run) => {
+            const { preview, error, ...rest } = run;
+            return {
+              ...rest,
+              ...(preview !== undefined ? { preview: redact.text(preview) } : {}),
+              ...(error !== undefined ? { error: redact.text(error) } : {}),
+            };
+          }),
       ),
     };
   });

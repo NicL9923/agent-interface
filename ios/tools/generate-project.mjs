@@ -221,6 +221,10 @@ export function renderProject(iosRoot = ROOT) {
           : { IPHONEOS_DEPLOYMENT_TARGET: "17.0", TARGETED_DEVICE_FAMILY: "1,2" }),
         SWIFT_VERSION: "6.0",
         SWIFT_STRICT_CONCURRENCY: "complete",
+        // Keep SDK deprecation warnings non-fatal (iOS 17 fallback branches call deprecated APIs).
+        // Xcode emits SWIFT_TREAT_WARNINGS_AS_ERRORS after OTHER_SWIFT_FLAGS, which overrides
+        // SE-0443 group flags, so pass both flags here in left-to-right order.
+        OTHER_SWIFT_FLAGS: "$(inherited) -warnings-as-errors -Wwarning DeprecatedDeclaration",
         CODE_SIGN_STYLE: "Automatic",
         ENABLE_USER_SCRIPT_SANDBOXING: "YES",
         SWIFT_EMIT_LOC_STRINGS: "YES",

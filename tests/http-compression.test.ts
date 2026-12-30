@@ -35,7 +35,7 @@ async function installation(overrides: Partial<Runtime> = {}, clientRoot?: strin
   const { app } = await createApp(
     loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
     runtime,
-    { background: false, clientRoot },
+    { background: false, ...(clientRoot !== undefined ? { clientRoot } : {}) },
   );
   apps.push(app);
   return { app, headers: await localLogin(app, origin) };

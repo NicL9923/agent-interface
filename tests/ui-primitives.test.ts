@@ -42,7 +42,9 @@ it("requires an explicit submit type for a shared button inside a form", async (
       ),
     ),
   );
-  const [action, save] = container.querySelectorAll("button");
+  const buttons = container.querySelectorAll("button");
+  const action = buttons[0]!;
+  const save = buttons[1]!;
   await act(async () => action.click());
   expect(submit).not.toHaveBeenCalled();
   await act(async () => save.click());

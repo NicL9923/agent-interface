@@ -55,6 +55,7 @@ export function NotificationSettings({
           <input
             type="checkbox"
             role="switch"
+            aria-checked={notifications.enabled}
             aria-label="Notifications on this device"
             aria-describedby={descriptionId}
             className={cn(

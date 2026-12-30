@@ -156,7 +156,10 @@ export const RoutineRunCard = memo(function RoutineRunCard({
               <div>
                 <dt>Finished</dt>
                 <dd>
-                  <When value={run.finishedAt} from={run.startedAt} />
+                  <When
+                    value={run.finishedAt}
+                    {...(run.startedAt !== undefined ? { from: run.startedAt } : {})}
+                  />
                 </dd>
               </div>
             )}

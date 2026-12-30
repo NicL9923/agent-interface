@@ -8,36 +8,38 @@ import type { ReplySpeech, SpeechControls as PlaybackControls } from "./use-repl
 /** What reply actions need from the conversation around them. Kept in context so the memoized transcript never re-renders for it. */
 export type TranscriptTools = {
   botId: string;
-  sessionId?: string;
+  sessionId?: string | undefined;
   unavailable: boolean;
   /** Adds a Markdown quote to the draft, or explains that it cannot while a send is on its way. */
   quote(text: string): void;
   /** Appends plain text to the draft (never auto-sends), or explains why it cannot while sending. */
-  draftUpdate?: (text: string, announcement?: string) => void;
+  draftUpdate?: ((text: string, announcement?: string) => void) | undefined;
   /** Puts a user's earlier message (and attachments) into the composer draft and focuses it. */
-  reusePrompt?: (message: Message) => void;
+  reusePrompt?: ((message: Message) => void) | undefined;
   /** Speaks a short result through the conversation's live region. */
   announce(text: string): void;
   /** Reading replies aloud. One reply plays at a time across the transcript. */
   speech: ReplySpeech;
   /** Saved items for the open conversation: messageId -> savedItemId. */
-  savedItems?: ReadonlyMap<string, string>;
+  savedItems?: ReadonlyMap<string, string> | undefined;
   /** Message IDs currently saving or unsaving. */
-  savingIds?: ReadonlySet<string>;
+  savingIds?: ReadonlySet<string> | undefined;
   /** Saves or removes an assistant reply from saved items. */
-  toggleSave?: (message: Message) => void;
+  toggleSave?: ((message: Message) => void) | undefined;
   /** ID of the latest settled assistant reply that can be regenerated right now. */
-  regenerateReplyId?: string;
+  regenerateReplyId?: string | undefined;
   /** True while a regenerate request is in flight. */
-  regenerating?: boolean;
+  regenerating?: boolean | undefined;
   /** Resends the preceding human message cleanly without touching the composer draft. */
-  regenerate?: (replyId: string) => void;
+  regenerate?: ((replyId: string) => void) | undefined;
   /** The person ticked "I've reviewed the task's last actions", so a message may start after an interruption. */
-  reviewedInterruption?: boolean;
+  reviewedInterruption?: boolean | undefined;
   /** This person's form key from bootstrap, for form request IDs. */
-  formKey?: string;
-  startFormSend?: (botId: string, senderId: string, text: string) => (requestId: string) => void;
-  settleFormSend?: (receipt: SubmissionReceipt, own: boolean) => void;
+  formKey?: string | undefined;
+  startFormSend?:
+    | ((botId: string, senderId: string, text: string) => (requestId: string) => void)
+    | undefined;
+  settleFormSend?: ((receipt: SubmissionReceipt, own: boolean) => void) | undefined;
 };
 export const TranscriptTools = createContext<TranscriptTools | null>(null);
 

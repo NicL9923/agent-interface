@@ -402,8 +402,8 @@ it("signs in through a device code that only its starter can watch, one pending 
   expect(flow.flowId).toMatch(/^[A-Za-z0-9_-]{43}$/);
   // The login runs in this account's private Codex home, outside every workspace.
   const home = join(s.workspaceRoot, "auth", account.id, "codex");
-  expect(s.codex.logins[0].ctx.env).toEqual({ CODEX_HOME: home });
-  expect(s.codex.logins[0].ctx.unsetEnv).toEqual([
+  expect(s.codex.logins[0]!.ctx.env).toEqual({ CODEX_HOME: home });
+  expect(s.codex.logins[0]!.ctx.unsetEnv).toEqual([
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
     "OPENAI_BASE_URL",
@@ -422,7 +422,7 @@ it("signs in through a device code that only its starter can watch, one pending 
   expect((await s.app.inject({ url, headers: s.admin })).statusCode).toBe(404);
   expect((await s.app.inject({ method: "DELETE", url, headers: s.admin })).statusCode).toBe(404);
 
-  s.codex.logins[0].settle({ state: "connected", accountLabel: "sam@example.invalid" });
+  s.codex.logins[0]!.settle({ state: "connected", accountLabel: "sam@example.invalid" });
   await vi.waitFor(async () =>
     expect((await s.app.inject({ url, headers: s.member })).json()).toMatchObject({
       status: "approved",
@@ -456,7 +456,7 @@ it("starts one vendor login when two sign-in requests race for the same account"
   const { account, flow } = created.json();
   // The host CLI is signed out, so connecting it starts a sign-in against the host login.
   expect(account).toMatchObject({ useHostHome: true, state: "signed_out" });
-  expect(s.codex.logins[0].ctx.env).toBeUndefined();
+  expect(s.codex.logins[0]!.ctx.env).toBeUndefined();
   await s.app.inject({
     method: "DELETE",
     url: `/api/provider-accounts/flows/${flow.flowId}`,
@@ -973,7 +973,7 @@ it("shares VENDOR_KEY_PROBES across pi-driver validateKey, checkVendorKey, and n
     store,
     requireBot: () => bot,
     env: { OPENROUTER_API_KEY: "sk-or-integration-key" },
-    fetchImpl: fetchStub as unknown as typeof fetch,
+    fetchImpl: fetchStub,
   });
   const catalog = (await integrations.handle({
     operation: "list",

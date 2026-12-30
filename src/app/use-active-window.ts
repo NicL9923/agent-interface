@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 
 const INPUT_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
 
@@ -10,28 +10,33 @@ export type ActiveWindowState = {
   sample: () => { active: boolean; idleMs: number };
 };
 
+export type ActiveWindowSession = {
+  onUpdate: (state: ActiveWindowState) => void;
+  onLeave: () => void;
+};
+
 /**
  * Shared window-activity heartbeat hook. Tracks focus, visibility, and user input within
- * `idleMs`, invoking `onUpdate` on every transition or heartbeat while active, and `onLeave`
- * if unmounted while active.
+ * `idleMs`, starting a fresh session whenever `resetKey` changes. `session` runs when the
+ * effect starts so `onLeave` keeps the subject captured for that session during cleanup.
  */
 export function useActiveWindow({
   enabled,
   heartbeatMs,
   idleMs,
-  onUpdate,
-  onLeave,
-  deps,
+  resetKey,
+  session,
 }: {
   enabled: boolean;
   heartbeatMs: number;
   idleMs: number;
-  onUpdate: (state: ActiveWindowState) => void;
-  onLeave: () => void;
-  deps: readonly unknown[];
+  resetKey: string | undefined;
+  session: () => ActiveWindowSession;
 }) {
+  const startSession = useEffectEvent(session);
   useEffect(() => {
     if (!enabled) return;
+    const { onUpdate, onLeave } = startSession();
     const controller = new AbortController();
     let engaged = false;
     let lastInput = Date.now();
@@ -66,6 +71,5 @@ export function useActiveWindow({
       controller.abort();
       if (engaged) onLeave();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, heartbeatMs, idleMs, ...deps]);
+  }, [enabled, heartbeatMs, idleMs, resetKey]);
 }

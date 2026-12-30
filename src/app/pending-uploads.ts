@@ -276,7 +276,11 @@ export function clearTransfers(user: string) {
 
 export async function interruptedTransfers(user: string): Promise<LocalUpload[]> {
   if (typeof indexedDB === "undefined") return [];
-  const entries: Transfer[] = await transferRequest(user, (store) => store.getAll(), "readonly");
+  const entries = await transferRequest(
+    user,
+    (store) => store.getAll() as IDBRequest<Transfer[]>,
+    "readonly",
+  );
   const candidates = entries
     .flatMap((entry) => {
       if (entry.userId !== user) return [];

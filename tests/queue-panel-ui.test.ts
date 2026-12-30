@@ -56,8 +56,8 @@ const render = (
       boot: props.boot ?? boot(true),
       bot: props.bot ?? codex,
       active: props.active ?? false,
-      onMoveToDraft: props.onMoveToDraft,
-      canMoveToDraft: props.canMoveToDraft,
+      ...(props.onMoveToDraft !== undefined ? { onMoveToDraft: props.onMoveToDraft } : {}),
+      ...(props.canMoveToDraft !== undefined ? { canMoveToDraft: props.canMoveToDraft } : {}),
     }),
   );
 const texts = () =>
@@ -695,7 +695,7 @@ describe("durable Move to draft handoff in Composer", () => {
     uploading = false;
     await renderComposer(codex);
     await press("Move queued message 1 to draft");
-    draftsByBot.ranch = { ...draftsByBot.ranch, attachments: [...files, file("late")] };
+    draftsByBot.ranch = { ...draftsByBot.ranch!, attachments: [...files, file("late")] };
     await renderComposer(codex);
     await act(async () => cancel.resolve({ body: { items: [] } }));
     expect(draftsByBot.ranch.text).toBe("Note");

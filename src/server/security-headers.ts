@@ -32,7 +32,12 @@ const field = (value: unknown) =>
 /** Reads report-uri (application/csp-report) and Reporting API (application/reports+json) bodies. */
 export function cspViolations(body: unknown) {
   const reports: unknown[] = Array.isArray(body)
-    ? body.filter((item) => item?.type === "csp-violation").map((item) => item.body)
+    ? (body as unknown[])
+        .filter(
+          (item): item is { type?: unknown; body?: unknown } =>
+            !!item && typeof item === "object" && "type" in item && item.type === "csp-violation",
+        )
+        .map((item) => item.body)
     : [(body as { "csp-report"?: unknown } | null)?.["csp-report"]];
   return reports
     .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")

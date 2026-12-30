@@ -243,8 +243,8 @@ describe("UsageRepository", () => {
         botId: `bot-${index}`,
         inputTokens: tc.inputTokens,
         outputTokens: tc.outputTokens,
-        contextTokens: tc.contextTokens,
-        contextWindow: tc.contextWindow,
+        ...(tc.contextTokens !== undefined ? { contextTokens: tc.contextTokens } : {}),
+        ...(tc.contextWindow !== undefined ? { contextWindow: tc.contextWindow } : {}),
         recordedAt: FIXED_NOW,
       });
       const row = store.db
@@ -742,7 +742,7 @@ describe("account usage turn counting and multi-step delta metering", () => {
     const headers = signIn(store, origin, "one", { email: "one@example.test" });
     const res = await app.inject({ url: "/api/usage/accounts", headers });
     expect(res.statusCode).toBe(200);
-    const body = res.json() as { accounts: Array<{ provider: string; details: string[] }> };
+    const body = res.json<{ accounts: Array<{ provider: string; details: string[] }> }>();
     expect(body.accounts[0]?.provider).toBe("openai");
     expect(body.accounts[0]?.details).toContain("1 turn in 7 days · 2 in 30 days");
   });

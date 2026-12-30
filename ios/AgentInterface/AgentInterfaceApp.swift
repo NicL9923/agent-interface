@@ -26,7 +26,8 @@ import UserNotifications
           LiveActivityController.shared.store = store
           DeviceActivity.shared.store = store
           WatchBridge.shared.store = store
-          CrashReporter.shared.api = { [weak store] in store?.api }
+          let appStore = store
+          CrashReporter.shared.api = { [weak appStore] in appStore?.api }
           CrashDiagnosticsSubscriber.shared.start()
           #if DEBUG
             if await DebugFixtures.configure(store) { return }

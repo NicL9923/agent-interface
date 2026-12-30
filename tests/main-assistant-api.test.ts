@@ -131,7 +131,7 @@ describe("main assistant API", () => {
       if (bot.ownerId || bot.shared === false) {
         created.store.presentations.savePresentation(bot.id, {
           shared: bot.shared,
-          ownerId: bot.ownerId,
+          ...(bot.ownerId !== undefined ? { ownerId: bot.ownerId } : {}),
         });
       }
     }
@@ -556,7 +556,7 @@ describe("main assistant API", () => {
       botFixture({
         id: input.name.toLowerCase().replace(/[^a-z0-9]+/g, ""),
         name: input.name,
-        description: input.description,
+        ...(input.description !== undefined ? { description: input.description } : {}),
         shared: input.shared,
       });
     expect((await main("mom-main")).statusCode).toBe(200);

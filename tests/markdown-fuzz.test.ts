@@ -163,7 +163,7 @@ function generator(seed: number) {
     return out;
   };
   const u = () => pick(URLS);
-  const t = () => pick(TEX) + (r() < 0.3 ? pick(HOSTILE) : "");
+  const t = () => pick(TEX)! + (r() < 0.3 ? pick(HOSTILE)! : "");
   const deep = (open: string, close = "") => {
     const n = 1 + Math.floor(r() * 150);
     return open.repeat(n) + h() + close.repeat(n);
@@ -226,7 +226,7 @@ function generator(seed: number) {
   return () => {
     let text = "";
     for (let i = 0, n = 1 + Math.floor(r() * 5); i < n; i++)
-      text += (i ? pick(["\n\n", "\n", " ", ""]) : "") + pick(pieces)();
+      text += (i ? pick(["\n\n", "\n", " ", ""]) : "") + pick(pieces)!();
     const cut = r() < 0.5 ? Math.floor(r() * text.length) : text.length; // a streaming prefix
     return { text, prefix: text.slice(0, cut) };
   };

@@ -8,25 +8,28 @@
     "dev:bun": "bun run --no-env-file --no-install --watch src/server/index.ts",
     "dev:client": "vite --host 127.0.0.1",
     "build": "pnpm run typecheck && pnpm run build:client",
-    "build:client": "vite build && node scripts/build-worker.mjs",
+    "build:client": "vite build && node scripts/build-worker.ts",
     "build:server:bun": "node scripts/build-server.mjs",
     "start": "tsx src/server/index.ts",
     "start:bun": "bun run --no-env-file --no-install src/server/index.ts",
-    "smoke:bun": "node scripts/pinned-bun.mjs exec run --no-env-file --no-install scripts/bun-smoke.ts",
-    "test:bun": "node scripts/pinned-bun.mjs exec --bun node_modules/vitest/vitest.mjs run -c vitest.bun.config.ts",
+    "smoke:bun": "node scripts/pinned-bun.ts exec run --no-env-file --no-install scripts/bun-smoke.ts",
+    "test:bun": "node scripts/pinned-bun.ts exec --bun node_modules/vitest/vitest.mjs run -c vitest.bun.config.ts",
     "typecheck": "tsrs --noEmit",
     "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools ios/tools",
+    "lint:shell": "shellcheck -x .agents/tools/validate-ios.sh mac/tools/embed-policies.sh scripts/bun-launch.sh",
+    "lint:workflows": "actionlint -config-file .github/actionlint.yaml .github/workflows/*.yml",
     "test": "vitest run",
     "test:changed": "node scripts/test-changed.mjs",
     "test:e2e": "playwright test",
     "deploy": "node scripts/deploy.ts",
     "setup": "tsx scripts/setup.ts",
     "doctor": "tsx scripts/setup.ts --check",
-    "check:docs": "node scripts/check-doc-budget.mjs",
+    "check:docs": "node scripts/check-doc-budget.ts",
+    "knip": "knip",
     "prepare": "node scripts/install-hooks.mjs",
-    "verify:ci": "node scripts/check-parallel.mjs",
-    "format": "oxfmt --write --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,css,json,md,yml,yaml}\"",
-    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,css,json,md,yml,yaml}\""
+    "verify:ci": "node scripts/check-parallel.ts",
+    "format": "oxfmt --write --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,mts,css,json,md,yml,yaml}\"",
+    "format:check": "oxfmt --check --no-error-on-unmatched-pattern \"**/*.{ts,tsx,js,jsx,mjs,mts,css,json,md,yml,yaml}\""
   },
   "dependencies": {
     "@base-ui/react": "1.10.0",
@@ -63,6 +66,7 @@
     "@vitejs/plugin-react": "6.4.0",
     "husky": "9.1.7",
     "jsdom": "31.0.1",
+    "knip": "6.59.0",
     "lint-staged": "17.7.1",
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0",
@@ -74,7 +78,7 @@
     "vitest": "5.1.2"
   },
   "lint-staged": {
-    "*.{ts,tsx,js,jsx,mjs}": [
+    "*.{ts,tsx,js,jsx,mjs,mts}": [
       "oxlint --deny-warnings --no-error-on-unmatched-pattern",
       "oxfmt --write --no-error-on-unmatched-pattern"
     ],

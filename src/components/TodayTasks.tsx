@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { request } from "../client-api";
 import { takesLostFocus } from "../app/keep-focus";
 import { useAction } from "../app/use-action";
@@ -80,6 +80,7 @@ export function TaskCard({
   onOpen: (botId: string, messageId?: string) => void;
 }) {
   const { busy, error, run, setError } = useAction();
+  const followUpId = useId();
   const [form, setForm] = useState<"edit" | "reply" | "followUp" | null>(null);
   const [more, setMore] = useState(false);
   const [deleting, setDeleting] = useState<NativeTask | null>(null);
@@ -255,9 +256,10 @@ export function TaskCard({
                 if (validTime) update({ followUpAt: localDate.toISOString() });
               }}
             >
-              <label className="grid min-w-0 gap-1 text-sm">
+              <label htmlFor={followUpId} className="grid min-w-0 gap-1 text-sm">
                 Follow-up date and time (local)
                 <Input
+                  id={followUpId}
                   ref={takesLostFocus}
                   type="datetime-local"
                   required

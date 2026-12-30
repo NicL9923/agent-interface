@@ -103,7 +103,7 @@ export function startLocalDictation(recognition: Recognition, track: MediaStream
     // Each event includes earlier final results. Rebuild instead of appending duplicates.
     text = Array.from(event.results)
       .filter((item) => item.isFinal)
-      .map((item) => item[0].transcript.trim())
+      .map((item) => item[0]?.transcript.trim() ?? "")
       .join(" ")
       .trim();
   };

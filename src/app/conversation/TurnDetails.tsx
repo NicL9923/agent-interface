@@ -158,7 +158,7 @@ export function TurnWork({
   recipient: string;
   live: boolean;
   /** The assistant whose previewed tool calls open whole. */
-  botId?: string;
+  botId?: string | undefined;
 }) {
   const summary = foldSummary(work, live ? undefined : turnDuration({ messages, work }), live);
   return (
@@ -174,7 +174,7 @@ export function TurnWork({
             advanced={advanced}
             disconnected={disconnected}
             recipient={recipient}
-            botId={botId}
+            {...(botId !== undefined ? { botId } : {})}
           />
         )}
       </div>
@@ -256,11 +256,15 @@ export function ToolCalls({
                 <ToolCallDetail
                   call={message.toolCall}
                   disconnected={disconnected}
-                  botId={botId}
+                  {...(botId !== undefined ? { botId } : {})}
                   messageId={message.id}
                 />
               ) : (
-                <ActionReceipt call={message.toolCall} botId={botId} messageId={message.id} />
+                <ActionReceipt
+                  call={message.toolCall}
+                  {...(botId !== undefined ? { botId } : {})}
+                  messageId={message.id}
+                />
               )
             ) : (
               <details className="message-detail text-xs text-muted-text [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:py-2">
@@ -275,6 +279,7 @@ export function ToolCalls({
                     </>
                   )}
                 </summary>
+                {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps this scrollable output region keyboard-scrollable (WCAG 2.1.1). */}
                 <pre role="region" tabIndex={0} aria-label="Activity output">
                   {message.text || "No result was returned."}
                 </pre>
@@ -356,6 +361,7 @@ export function ToolCallDetail({
       {call.arguments !== undefined && (
         <>
           <h3>Arguments</h3>
+          {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps this scrollable arguments region keyboard-scrollable (WCAG 2.1.1). */}
           <pre role="region" tabIndex={0} aria-label={`Arguments for ${toolTitle(call.name)}`}>
             {call.arguments}
           </pre>
@@ -364,6 +370,7 @@ export function ToolCallDetail({
       {call.result !== undefined && (
         <>
           <h3>Result</h3>
+          {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps this scrollable result region keyboard-scrollable (WCAG 2.1.1). */}
           <pre role="region" tabIndex={0} aria-label={`Result from ${toolTitle(call.name)}`}>
             {call.result}
           </pre>
@@ -375,6 +382,7 @@ export function ToolCallDetail({
           <pre
             className="danger"
             role="region"
+            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keeps this scrollable error region keyboard-scrollable (WCAG 2.1.1).
             tabIndex={0}
             aria-label={`Error from ${toolTitle(call.name)}`}
           >

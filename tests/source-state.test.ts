@@ -47,7 +47,7 @@ describe("source-state.mjs", () => {
     }).trim();
     const match = /^(sha256:[0-9a-f]{64}) \((\d+) source files\)$/.exec(out);
     expect(match).not.toBeNull();
-    return [match![1], match![2]];
+    return [match![1]!, match![2]!];
   }
 
   it("changes when tracked or untracked files change and supports prefix filtering", () => {

@@ -68,7 +68,7 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
       payload: { name },
     });
     expect(response.statusCode).toBe(201);
-    return response.json() as { deviceId: string; credential: string };
+    return response.json<{ deviceId: string; credential: string }>();
   };
   // A real listener and client: a refused link closes during its handshake, which injected sockets never report.
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -91,7 +91,7 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
       vi.waitFor(() => {
         const index = inbox.findIndex((message) => message.type === type);
         if (index < 0) throw new Error(`no ${type} yet`);
-        return inbox.splice(index, 1)[0];
+        return inbox.splice(index, 1)[0]!;
       });
     if (state) {
       socket.send(JSON.stringify({ type: "hello", protocol: 1, appVersion: "1.0", state }));
@@ -123,8 +123,19 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
       action: "list",
       args: {},
       ...(body as Record<string, unknown>),
-    } as Parameters<MacBroker["invoke"]>[0]);
-    return { statusCode: 200, json: () => result as any };
+    });
+    return {
+      statusCode: 200,
+      json: () =>
+        result as {
+          ok: boolean;
+          value: {
+            macs: { id: string; name: string; paused: boolean; [key: string]: unknown }[];
+            [key: string]: unknown;
+          };
+          error: { code: string; message: string; [key: string]: unknown };
+        },
+    };
   };
   return { app, store, macs: created.macs, native, enroll, connect, closed, invoke };
 }
@@ -151,7 +162,7 @@ describe("linking a Mac", () => {
     });
     const web = {
       origin,
-      cookie: `session=${login.cookies[0].value}`,
+      cookie: `session=${login.cookies[0]!.value}`,
       "x-csrf-token": login.json().csrfToken,
     };
     const attempt = (headers: Record<string, string>, payload: object = { name: "Studio" }) =>
@@ -612,7 +623,7 @@ describe("assistant requests through MacBroker", () => {
       expect({ body, code: (await s.invoke(body)).json().error.code }).toEqual({ body, code });
     link.send({ type: "state", state: { ...ready, paused: true } });
     await vi.waitFor(async () =>
-      expect((await s.invoke({})).json().value.macs[0].paused).toBe(true),
+      expect((await s.invoke({})).json().value.macs[0]!.paused).toBe(true),
     );
     expect((await s.invoke({ action: "read_file", args: { path: "a" } })).json().error.code).toBe(
       "paused",
@@ -911,7 +922,7 @@ describe("what a Mac offers to add", () => {
       ownerOsUser: "one",
       shared: presentation.shared ?? true,
       credentialId: presentation.ownerId ? "cred-codex" : null,
-      archivedAt: presentation.ownerId ? undefined : 1,
+      ...(presentation.ownerId ? {} : { archivedAt: 1 }),
       enabledTools: [],
       enabledSkills: [],
       enabledMcpServers: [],
@@ -925,7 +936,7 @@ describe("what a Mac offers to add", () => {
       ["patch", "Patch"],
       ["diary", "Diary"],
       ["ranch", "Ranch"],
-    ])
+    ] as const)
       assistant(s, id, name);
     const mac = await s.enroll();
     const link = await s.connect(mac, null);
@@ -991,7 +1002,7 @@ describe("what a Mac offers to add", () => {
         state: { ...ready, grants: [{ assistantId: "patch", abilities, unattended: false }] },
       });
       await vi.waitFor(async () =>
-        expect((await s.invoke({})).json().value.macs[0].allowed).toEqual(abilities),
+        expect((await s.invoke({})).json().value.macs[0]!.allowed).toEqual(abilities),
       );
     };
     await allowed(["files_write"]);
@@ -1016,7 +1027,7 @@ describe("what a Mac offers to add", () => {
     );
     link.send({ type: "state", state: { ...ready, paused: true } });
     await vi.waitFor(async () =>
-      expect((await s.invoke({})).json().value.macs[0].paused).toBe(true),
+      expect((await s.invoke({})).json().value.macs[0]!.paused).toBe(true),
     );
     expect((await s.invoke({ action: "screenshot" })).json().error.code).toBe("paused");
     await link.settled();

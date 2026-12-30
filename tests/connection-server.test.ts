@@ -68,7 +68,7 @@ async function identity(
   });
   expect(response.statusCode).toBe(200);
   return {
-    cookie: `${response.cookies[0].name}=${response.cookies[0].value}`,
+    cookie: `${response.cookies[0]!.name}=${response.cookies[0]!.value}`,
     origin,
     "x-csrf-token": response.json().csrfToken,
   };
@@ -149,7 +149,7 @@ describe("connection recovery API", () => {
       method: "POST" | "PATCH" | "DELETE",
       url: string,
       payload?: object,
-    ) => app.inject({ method, url, headers, payload });
+    ) => app.inject({ method, url, headers, ...(payload !== undefined ? { payload } : {}) });
     const ids = (response: { json: () => { bots: { id: string }[] } }) =>
       response.json().bots.map((bot) => bot.id);
     it("serves the next bootstraps from one read until it expires", async () => {
@@ -189,7 +189,7 @@ describe("connection recovery API", () => {
       ["a connection retry", "POST", "/api/connection/retry", {}],
     ] as const)("re-reads after %s", async (_name, method, url, payload) => {
       const { app, runtime } = await installation({
-        saveBot: vi.fn(async (input: any, id = "shared") => ({
+        saveBot: vi.fn(async (input, id = "shared") => ({
           ...input,
           id,
           activity: "idle" as const,

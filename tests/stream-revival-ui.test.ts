@@ -40,8 +40,8 @@ beforeEach(() => {
   unexpected = [];
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/bots/shared/conversation?")) return conversation as T;
+    .mockImplementation(async (path: string) => {
+      if (path.startsWith("/bots/shared/conversation?")) return conversation;
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);
     });

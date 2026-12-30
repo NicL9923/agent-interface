@@ -316,7 +316,7 @@ describe("the dictation store behind the voice controls", () => {
       await dictation.start("ranch");
       const recorder = FakeRecorder.made[0]!;
       const finish = recorder.onstop!;
-      recorder.onstop = undefined;
+      delete recorder.onstop;
       offline = true;
       dictation.stop();
       offline = false;

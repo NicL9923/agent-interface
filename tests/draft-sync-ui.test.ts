@@ -77,8 +77,8 @@ beforeEach(() => {
     connection: { connected: true },
     csrfToken: "csrf-one",
   };
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
-    if (path === "/bootstrap?roster=lean") return boot as T;
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === "/bootstrap?roster=lean") return boot;
     const bot = /^\/bots\/(\w+)\/(draft|conversation)/.exec(path);
     // A conversation read carries the reader's draft, as the server's does.
     if (bot?.[2] === "conversation")
@@ -88,12 +88,12 @@ beforeEach(() => {
         approvals: [],
         files: [],
         activity: { state: "idle" },
-        draft: drafts.get(bot[1]) ?? null,
-      } as T;
-    if (bot?.[2] === "draft") return (drafts.get(bot[1]) ?? null) as T;
-    return null as T;
+        draft: drafts.get(bot[1]!) ?? null,
+      };
+    if (bot?.[2] === "draft") return drafts.get(bot[1]!) ?? null;
+    return null;
   });
-  vi.mocked(write).mockImplementation(async <T>(path: string, value: unknown, method?: string) => {
+  vi.mocked(write).mockImplementation(async (path: string, value: unknown, method?: string) => {
     const bot = /^\/bots\/(\w+)\/(draft|messages)$/.exec(path)?.[1];
     const body = value as {
       text: string;
@@ -103,7 +103,7 @@ beforeEach(() => {
     };
     if (bot && method === "PUT") {
       const current = draft(bot);
-      if (current.text === body.text) return current as T;
+      if (current.text === body.text) return current;
       if (body.baseRevision !== undefined && body.baseRevision !== current.revision)
         throw new ApiError(
           "This draft changed on another device.",
@@ -113,13 +113,13 @@ beforeEach(() => {
           { draft: current },
         );
       advanceDraft(bot, body.text, "edit");
-      return draft(bot) as T;
+      return draft(bot);
     }
     if (bot) {
       phone.send(bot, body.text, body.draftBaseRevision);
-      return { requestId: body.requestId, status: "accepted" } as T;
+      return { requestId: body.requestId, status: "accepted" };
     }
-    return {} as T;
+    return {};
   });
   ({ container, root } = mountRoot());
 });
@@ -613,12 +613,12 @@ describe("draft sync across devices", () => {
       });
       const serve = vi.mocked(api).getMockImplementation()!;
       let taken = false;
-      vi.mocked(api).mockImplementation(async <T>(path: string, init?: RequestInit) => {
-        if (taken || path !== "/bots/shared/draft") return serve(path, init) as Promise<T>;
+      vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+        if (taken || path !== "/bots/shared/draft") return serve(path, init);
         taken = true;
         const answer = structuredClone(draft("shared"));
         await held;
-        return answer as T;
+        return answer;
       });
       phone.edit("shared", "Fix the gate");
       await act(async () => stream.emit("draft", String(draft("shared").revision)));
@@ -651,7 +651,7 @@ describe("draft sync across devices", () => {
     await open("Other");
     await type(long("gate "));
     await open("Shared");
-    expect(draftPuts("shared")[0][3]).toEqual({ keepalive: true });
+    expect(draftPuts("shared")[0]![3]).toEqual({ keepalive: true });
     expect(draftPuts("other")).toHaveLength(1);
     expect(draftPuts("other")[0]).toHaveLength(3);
     await act(async () => release());
@@ -766,7 +766,7 @@ describe("draft sync across devices", () => {
       if (path === "/bots/shared/draft" && method === "PUT") {
         throw new ApiError("Assistant not found", 404, "assistant_not_found");
       }
-      return {} as never;
+      return {};
     });
 
     await type("Keep my words");
@@ -783,7 +783,7 @@ describe("draft sync across devices", () => {
       if (path === "/bots/shared/draft" && method === "PUT") {
         throw new ApiError("Server error", 500);
       }
-      return {} as never;
+      return {};
     });
     await type("Keep my words updated");
     await advance(500);

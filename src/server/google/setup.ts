@@ -17,6 +17,7 @@ export function redirectProblem(origin: string): string | undefined {
   const ending = hostname.split(".").at(-1)!;
   if (!hostname.includes(".") || ["local", "lan", "internal", "home", "arpa"].includes(ending))
     return "Google only accepts public domain names, not .local or .lan ones. Give WildBots a public domain name, then set this up.";
+  return undefined;
 }
 
 const scopes = Object.values(GOOGLE_SERVICE_SPECS).flatMap((spec) => spec.scopes);

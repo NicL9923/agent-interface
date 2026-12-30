@@ -32,10 +32,12 @@ export function destinationOf(value: unknown): Destination | null {
   }
   const botId = url.searchParams.get("bot");
   if (!botId) return null;
+  const routineId = url.searchParams.get("routine") || undefined;
+  const messageId = url.searchParams.get("message") || undefined;
   return {
     botId,
-    routineId: url.searchParams.get("routine") || undefined,
-    messageId: url.searchParams.get("message") || undefined,
+    ...(routineId !== undefined ? { routineId } : {}),
+    ...(messageId !== undefined ? { messageId } : {}),
   };
 }
 
@@ -49,14 +51,18 @@ export function useWorkerOpens(open: (destination: Destination) => void) {
   useEffect(() => {
     const container = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
     if (!container) return;
-    const heard = (event: MessageEvent) => {
+    const heard = (event: MessageEvent<unknown>) => {
+      const data = event.data;
       if (
         !container.controller ||
         event.source !== container.controller ||
-        event.data?.type !== "OPEN_CHAT"
+        !data ||
+        typeof data !== "object" ||
+        !("type" in data) ||
+        data.type !== "OPEN_CHAT"
       )
         return;
-      const destination = destinationOf(event.data.url);
+      const destination = destinationOf("url" in data ? data.url : undefined);
       if (!destination) return;
       open(destination);
       event.ports[0]?.postMessage({ opened: true });

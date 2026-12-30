@@ -50,7 +50,7 @@ export function MacSettings() {
   const [error, setError] = useState("");
   const load = useCallback(
     (signal?: AbortSignal) =>
-      request("GET /mac/devices", { signal })
+      request("GET /mac/devices", signal ? { signal } : {})
         .then((listed) => {
           if (signal?.aborted) return;
           setMacs(listed.available ? listed.devices : null);

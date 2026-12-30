@@ -142,7 +142,11 @@ export function moveSection(
   const target = index + offset;
   if (index < 0 || target < 0 || target >= preferences.sections.length) return preferences;
   const sections = [...preferences.sections];
-  [sections[index], sections[target]] = [sections[target], sections[index]];
+  const current = sections[index];
+  const other = sections[target];
+  if (!current || !other) return preferences;
+  sections[index] = other;
+  sections[target] = current;
   return { ...preferences, sections };
 }
 

@@ -200,7 +200,7 @@ describe("SRV-03 atomic assistant deletion and ID reservation", () => {
       HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
       INTEGRATION_ADMINS: "admin@example.invalid",
     });
-    const { app } = await createApp(config, runtime as unknown as Runtime, {
+    const { app } = await createApp(config, runtime, {
       store,
       background: false,
     });
@@ -965,7 +965,7 @@ describe("RT-11 MCP SSE decoding and negotiated protocol version", () => {
       };
       const seenVersions: (string | null)[] = [];
       let initVersion = "2025-03-26";
-      globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      globalThis.fetch = async (_url: string | URL | Request, init?: RequestInit) => {
         const payload = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
           id?: number;
           method: string;
@@ -994,7 +994,7 @@ describe("RT-11 MCP SSE decoding and negotiated protocol version", () => {
           });
         }
         throw new Error(`unexpected ${payload.method}`);
-      }) as typeof fetch;
+      };
 
       const tools: { name: string; execute: (id: string, params: unknown) => Promise<unknown> }[] =
         [];

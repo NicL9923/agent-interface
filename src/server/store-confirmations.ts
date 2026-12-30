@@ -35,12 +35,14 @@ export type StoredConfirmation = ActionConfirmation & { origin?: MessageOrigin }
 function toConfirmation(row: ConfirmationRow, owner: string | undefined): StoredConfirmation {
   let fields: ConfirmationField[] = [];
   try {
-    const parsed = JSON.parse(row.payload_json);
+    const parsed: unknown = JSON.parse(row.payload_json);
     if (Array.isArray(parsed)) {
-      fields = parsed.filter(
+      fields = (parsed as unknown[]).filter(
         (item): item is ConfirmationField =>
           !!item &&
           typeof item === "object" &&
+          "label" in item &&
+          "value" in item &&
           typeof item.label === "string" &&
           typeof item.value === "string",
       );

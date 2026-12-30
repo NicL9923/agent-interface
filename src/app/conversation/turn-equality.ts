@@ -46,11 +46,19 @@ function sameMessage(a: Message, b: Message) {
       (!!a.files &&
         !!b.files &&
         a.files.length === b.files.length &&
-        a.files.every((file, index) => sameFile(file, b.files![index]))))
+        a.files.every((file, index) => {
+          const other = b.files?.[index];
+          return !!other && sameFile(file, other);
+        })))
   );
 }
 const sameMessages = (a: Message[], b: Message[]) =>
-  a === b || (a.length === b.length && a.every((message, index) => sameMessage(message, b[index])));
+  a === b ||
+  (a.length === b.length &&
+    a.every((message, index) => {
+      const other = b[index];
+      return !!other && sameMessage(message, other);
+    }));
 export function sameTurn(a: Turn, b: Turn) {
   if (a === b) return true;
   if (
@@ -68,9 +76,10 @@ export function sameTurn(a: Turn, b: Turn) {
     return false;
   const left = [...a.tools],
     right = [...b.tools];
-  return left.every(
-    ([id, message], index) => id === right[index][0] && sameMessage(message, right[index][1]),
-  );
+  return left.every(([id, message], index) => {
+    const other = right[index];
+    return !!other && id === other[0] && sameMessage(message, other[1]);
+  });
 }
 
 export const sameFiles = (
@@ -82,4 +91,7 @@ export const sameFiles = (
     !!b &&
     a.replyId === b.replyId &&
     a.artifacts.length === b.artifacts.length &&
-    a.artifacts.every((artifact, index) => sameFile(artifact.file, b.artifacts[index].file)));
+    a.artifacts.every((artifact, index) => {
+      const other = b.artifacts[index];
+      return !!other && sameFile(artifact.file, other.file);
+    }));

@@ -18,7 +18,7 @@ import {
 import { arch } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isIosInput } from "../../scripts/ci-changes.mjs";
+import { isIosInput } from "../../scripts/ci-changes.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -50,7 +50,7 @@ export function sourceState() {
     ".agents/tools/ios-validation-state.mjs",
     ".agents/tools/source-state.mjs",
     ".agents/tools/patch-xctestrun.mjs",
-    "scripts/ci-changes.mjs",
+    "scripts/ci-changes.ts",
   ]);
 
   for (const rel of unique) {

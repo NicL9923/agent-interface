@@ -293,9 +293,9 @@ export function request<K extends ApiRoute>(
     ...(method === "GET" ? {} : { method }),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     ...(mediaType ? { headers: { "Content-Type": mediaType } } : {}),
-    signal,
-    keepalive,
-    sameBodyAs,
+    ...(signal !== undefined ? { signal } : {}),
+    ...(keepalive !== undefined ? { keepalive } : {}),
+    ...(sameBodyAs !== undefined ? { sameBodyAs } : {}),
   });
 }
 /**
@@ -595,7 +595,7 @@ export function changeStream(
     };
     const on = (name: string, handle: (data: string) => void) =>
       current.addEventListener(name, (event) => {
-        if (speaks()) handle((event as MessageEvent).data);
+        if (speaks() && typeof event.data === "string") handle(event.data);
       });
     if (onInflight)
       on("inflight", (data) => {
@@ -895,7 +895,7 @@ export async function uploadFile(
         part,
         {
           uploadId,
-          signal,
+          ...(signal !== undefined ? { signal } : {}),
           onProgress: (sent) => onProgress?.((offset + sent * part.size) / file.size),
         },
         {
@@ -968,9 +968,11 @@ function uploadPart<T>(
       finish(() => {
         // A file uploaded for an account this browser no longer acts for joins no draft.
         if (!accountStill(mark)) return reject(new AccountChanged());
-        let data: Record<string, any> = {};
+        let data: Record<string, unknown> = {};
         try {
-          data = request.responseText ? JSON.parse(request.responseText) : {};
+          data = request.responseText
+            ? (JSON.parse(request.responseText) as Record<string, unknown>)
+            : {};
         } catch {
           if (request.status < 300)
             return reject(
@@ -983,10 +985,13 @@ function uploadPart<T>(
         }
         if (request.status >= 200 && request.status < 300) resolve(data as T);
         else {
+          const detail = typeof data?.detail === "string" ? data.detail : undefined;
+          const err = typeof data?.error === "string" ? data.error : undefined;
+          const code = typeof data?.code === "string" ? data.code : undefined;
           const error = new ApiError(
-            data?.detail || data?.error || `Upload failed (${request.status})`,
+            detail || err || `Upload failed (${request.status})`,
             request.status,
-            data?.code,
+            code as ErrorCode | undefined,
           );
           tellSessionLost(path, error);
           reject(error);
@@ -1028,7 +1033,10 @@ function uploadPart<T>(
  */
 export const queueApi = {
   read: (botId: string, signal?: AbortSignal) =>
-    request("GET /bots/:id/queue", { params: { id: botId }, signal }),
+    request("GET /bots/:id/queue", {
+      params: { id: botId },
+      ...(signal !== undefined ? { signal } : {}),
+    }),
   edit: (botId: string, itemId: string, text: string, expectedRevision?: number) =>
     request("PATCH /bots/:id/queue/:itemId", {
       params: { id: botId, itemId },

@@ -31,7 +31,7 @@ export function acceptsGzip(header: string | string[] | undefined): boolean {
 
 /** JSON and text bodies compress well; media, archives, and event streams do not or must not. */
 function compressible(contentType: string) {
-  const type = contentType.split(";")[0].trim().toLowerCase();
+  const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   if (type === "text/event-stream") return false;
   return type === "application/json" || type.endsWith("+json") || type.startsWith("text/");
 }
@@ -43,7 +43,7 @@ function eligible(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
   if (reply.hasHeader("content-encoding")) return false;
   if (typeof payload !== "string" && !Buffer.isBuffer(payload)) return false;
   // Downloads keep their exact bytes and length, and the client files bypass the API entirely.
-  if (!isApiRequest(req) || routePattern(req).startsWith("/api/files/")) return false;
+  if (!isApiRequest(req) || (routePattern(req) ?? "").startsWith("/api/files/")) return false;
   return compressible(String(reply.getHeader("content-type") ?? ""));
 }
 

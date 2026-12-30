@@ -310,6 +310,7 @@ export function createHeadnetVaultClient(
       }
       const item = items[0];
       if (
+        !item ||
         item.project !== project ||
         item.name !== name ||
         item.archived === true ||

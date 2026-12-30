@@ -10,9 +10,24 @@ import {
 
 export type ApiRequest<K extends ApiRoute> = FastifyRequest<{ Params: ApiParams<K> }>;
 type Keys<T> = T extends unknown ? keyof T : never;
+type RelaxOptional<T> = T extends readonly unknown[]
+  ? { [K in keyof T]: RelaxOptional<T[K]> }
+  : T extends (...args: never[]) => unknown
+    ? T
+    : T extends object
+      ? {
+          [K in keyof T as Record<string, never> extends Pick<T, K> ? never : K]: RelaxOptional<
+            T[K]
+          >;
+        } & {
+          [K in keyof T as Record<string, never> extends Pick<T, K> ? K : never]?:
+            | RelaxOptional<T[K]>
+            | undefined;
+        }
+      : T;
 /** Each type is assignable to the other and they name the same top-level fields. */
-type Same<A, B> = [A] extends [B]
-  ? [B] extends [A]
+type Same<A, B> = [RelaxOptional<A>] extends [RelaxOptional<B>]
+  ? [RelaxOptional<B>] extends [RelaxOptional<A>]
     ? [Exclude<Keys<A>, Keys<B>> | Exclude<Keys<B>, Keys<A>>] extends [never]
       ? true
       : false
@@ -23,7 +38,11 @@ type BodySchema<K extends ApiRoute, S extends z.ZodType> =
   Same<ApiBody<K>, z.input<S>> extends true ? S : never;
 type Handler<K extends ApiRoute, Body> =
   // A handler that answers through reply, such as an error with a body, returns the reply.
-  (req: ApiRequest<K>, body: Body, reply: FastifyReply) => Promise<ApiResponse<K> | FastifyReply>;
+  (
+    req: ApiRequest<K>,
+    body: Body,
+    reply: FastifyReply,
+  ) => Promise<RelaxOptional<ApiResponse<K>> | FastifyReply>;
 type Spec<K extends ApiRoute, S extends z.ZodType> = RouteShorthandOptions & {
   /** Runs before the body is parsed, so an unavailable capability answers before a malformed body. */
   before?: (req: ApiRequest<K>) => Promise<void>;
@@ -42,7 +61,7 @@ export function apiRoute<K extends ApiRoute, S extends z.ZodType = z.ZodUndefine
   const { body: schema, before, ...options } = spec;
   const { method, path } = routeParts(route);
   app.route({
-    ...options,
+    ...(options as RouteShorthandOptions),
     method,
     url: `/api${path}`,
     handler: async (req, reply) => {

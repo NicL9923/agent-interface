@@ -17,29 +17,27 @@ const serverDraft = async (page: Page) =>
 async function photo(page: Page, { width = 4000, height = 3000, detail = 9000 } = {}) {
   const jpeg = await page.evaluate(
     async ([width, height, detail]) => {
+      if (width === undefined || height === undefined || detail === undefined) {
+        throw new Error("Expected photo dimensions and detail.");
+      }
       const canvas = document.createElement("canvas");
-      canvas.width = width!;
-      canvas.height = height!;
+      canvas.width = width;
+      canvas.height = height;
       const context = canvas.getContext("2d")!;
-      const gradient = context.createLinearGradient(0, 0, width!, height!);
+      const gradient = context.createLinearGradient(0, 0, width, height);
       gradient.addColorStop(0, "#1e3a5f");
       gradient.addColorStop(1, "#7fb069");
       context.fillStyle = gradient;
-      context.fillRect(0, 0, width!, height!);
+      context.fillRect(0, 0, width, height);
       // Detail a JPEG cannot squeeze away, so the file is the size a phone's is: several MB.
       let seed = 7;
       const random = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
-      for (let index = 0; index < detail!; index += 1) {
+      for (let index = 0; index < detail; index += 1) {
         context.fillStyle = `rgb(${(random() * 120) | 0}, ${(random() * 255) | 0}, ${(random() * 255) | 0})`;
-        context.fillRect(
-          random() * width!,
-          random() * height!,
-          8 + random() * 60,
-          8 + random() * 60,
-        );
+        context.fillRect(random() * width, random() * height, 8 + random() * 60, 8 + random() * 60);
       }
       context.fillStyle = "#ff0000";
-      context.fillRect(0, 0, Math.round(width! / 10), Math.round(width! / 10));
+      context.fillRect(0, 0, Math.round(width / 10), Math.round(width / 10));
       const blob = await new Promise<Blob>((resolve) =>
         canvas.toBlob((blob) => resolve(blob!), "image/jpeg", 0.95),
       );
@@ -83,9 +81,9 @@ const decoded = (page: Page, base64: string, mime: string, at: [number, number])
       canvas.height = bitmap.height;
       const context = canvas.getContext("2d")!;
       context.drawImage(bitmap, 0, 0);
-      const [x, y] = at as number[];
-      const [r, g, b] = context.getImageData(x!, y!, 1, 1).data;
-      return { width: bitmap.width, height: bitmap.height, color: [r!, g!, b!] };
+      const [x = 0, y = 0] = at as number[];
+      const [r = 0, g = 0, b = 0] = context.getImageData(x, y, 1, 1).data;
+      return { width: bitmap.width, height: bitmap.height, color: [r, g, b] };
     },
     [base64, mime, at],
   );
@@ -122,15 +120,16 @@ test("a phone photo uploads at 2048 px, upright, in a fraction of its size", asy
   await expect.poll(async () => (await uploadedFiles()).length).toBe(1);
 
   const [sent] = await uploadedFiles();
-  expect([sent!.name, sent!.mime]).toEqual([name, mime]);
-  expect(Buffer.from(sent!.base64, "base64").length).toBeLessThan(original.length / (webp ? 3 : 2));
+  if (!sent) throw new Error("Expected an uploaded file.");
+  expect([sent.name, sent.mime]).toEqual([name, mime]);
+  expect(Buffer.from(sent.base64, "base64").length).toBeLessThan(original.length / (webp ? 3 : 2));
   // The tag said 90 degrees clockwise, so the upright photo is 3000 by 4000 and shrinks to 1536 by 2048, and its red
   // corner moved from the top-left to the top-right.
-  const topRight = await decoded(page, sent!.base64, sent!.mime, [1536 - 20, 20]);
+  const topRight = await decoded(page, sent.base64, sent.mime, [1536 - 20, 20]);
   expect([topRight.width, topRight.height]).toEqual([1536, 2048]);
   expect(topRight.color[0]).toBeGreaterThan(200);
   expect(topRight.color[1]).toBeLessThan(80);
-  expect((await decoded(page, sent!.base64, sent!.mime, [20, 20])).color[0]).toBeLessThan(120);
+  expect((await decoded(page, sent.base64, sent.mime, [20, 20])).color[0]).toBeLessThan(120);
   // The chip in the message box shows the shrunk file, under its new name.
   await expect(page.getByRole("button", { name: `Preview ${name}` })).toBeVisible();
   // The server keeps the uploaded photo in the draft: its identifier passes the draft route, which refused a bare id

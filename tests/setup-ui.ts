@@ -59,7 +59,7 @@ if (typeof document !== "undefined") {
       if (!name || !(ArrayBuffer.isView(data) || buffer)) return realDigest(algorithm, data);
       const bytes = ArrayBuffer.isView(data)
         ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-        : new Uint8Array(data as ArrayBuffer);
+        : new Uint8Array(data);
       const digest = createHash(name).update(bytes).digest();
       return digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength);
     },

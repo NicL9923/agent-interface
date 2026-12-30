@@ -1182,7 +1182,7 @@ struct ActivityLabel: View {
   var reason: HomeReason? = nil
   /// The state in words, then why the assistant stopped. Something waiting on the person reads as
   /// "Needs your help" whatever the roster calls it.
-  static func text(_ state: ActivityState, _ reason: HomeReason?) -> String {
+  nonisolated static func text(_ state: ActivityState, _ reason: HomeReason?) -> String {
     guard let reason else { return state.label }
     return "\((reason.needs ? .blocked : state).label): \(reason.text)"
   }

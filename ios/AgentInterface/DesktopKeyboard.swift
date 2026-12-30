@@ -89,7 +89,7 @@ struct DesktopKeyboard: UIViewRepresentable {
       DispatchQueue.main.async { _ = view.resignFirstResponder() }
     }
   }
-  static func dismantleUIView(_ view: KeyView, coordinator: Coordinator) { view.resignFirstResponder() }
+  static func dismantleUIView(_ view: KeyView, coordinator: Coordinator) { _ = view.resignFirstResponder() }
 
   @MainActor final class Coordinator {
     var parent: DesktopKeyboard

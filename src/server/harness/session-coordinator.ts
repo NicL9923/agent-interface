@@ -27,22 +27,24 @@ export interface OpenSessionMetadata {
    * Keeps volatile memory/skills/tasks snapshots frozen in the opening prompt so live and resumed
    * sessions preserve KV caches and receive updates as per-turn deltas.
    */
-  fingerprintPrompt?: string;
+  fingerprintPrompt?: string | undefined;
   /** The hand-off the turn answers. Absent, its session holds only what everyone may read. */
-  turnOrigin?: MessageOrigin;
+  turnOrigin?: MessageOrigin | undefined;
   /** Hashes of the volatile memory/skills and tasks sections currently rendered into `spec.systemPrompt`. */
-  dynamicHashes?: {
-    memoryHash: string;
-    tasksHash: string;
-  };
+  dynamicHashes?:
+    | {
+        memoryHash: string;
+        tasksHash: string;
+      }
+    | undefined;
   /** Marks non-interactive turns (routines, group turns, bot-to-bot handoffs). Defaults to `false`. */
-  scheduled?: boolean;
+  scheduled?: boolean | undefined;
   /** See `SessionAccess`. Absent means the session may not act. */
-  mayAct?: boolean;
+  mayAct?: boolean | undefined;
   /** See `SessionAccess`. Absent means others may read what the session writes. */
-  ownerOnly?: boolean;
+  ownerOnly?: boolean | undefined;
   /** Opaque revision tag for the credential backing the session so revocation/re-auth forces rotation. */
-  credentialRevision?: string;
+  credentialRevision?: string | undefined;
 }
 
 export interface LiveSessionInfo {
@@ -50,7 +52,7 @@ export interface LiveSessionInfo {
   harness: HarnessDriverId;
   model: string;
   baseFingerprint: string;
-  providerSessionId?: string;
+  providerSessionId?: string | undefined;
   syncedMemoryHash: string;
   syncedTasksHash: string;
   lastSeq: number;
@@ -59,28 +61,27 @@ export interface LiveSessionInfo {
    * out-of-band row landed mid-turn. Missed-message replays skip them.
    */
   seenRunIds: ReadonlySet<string>;
-  contextTokens?: number;
-  contextWindow?: number;
+  contextTokens?: number | undefined;
+  contextWindow?: number | undefined;
   /** How many times the provider has compacted this session. */
   compactions: number;
 }
 
 export interface HarnessSessionCoordinatorOptions {
   /** How long an idle warm session stays alive before being reaped. Default 15 minutes. 0 disables TTL reaping. */
-  idleTtlMs?: number;
+  idleTtlMs?: number | undefined;
   /** Maximum number of idle warm sessions kept alive across bots (LRU eviction). Default 8. */
-  maxIdleSessions?: number;
+  maxIdleSessions?: number | undefined;
   /** Clock for idle expiry and LRU ordering. Defaults to `Date.now`. */
-  now?: () => number;
+  now?: (() => number) | undefined;
   /** Optional upper bound on how often the idle reaper checks expired sessions. */
-  reapIntervalMs?: number;
+  reapIntervalMs?: number | undefined;
   /** Durable session & checkpoint summary store for cross-restart resumption and rich handoffs. */
-  sessions?: Store["sessions"];
+  sessions?: Store["sessions"] | undefined;
   /** Fired once per live session when context usage crosses the pre-rotation flush threshold (~68%). */
-  onPreRotationFlush?: (
-    botId: string,
-    usage: { contextTokens: number; contextWindow: number },
-  ) => void;
+  onPreRotationFlush?:
+    | ((botId: string, usage: { contextTokens: number; contextWindow: number }) => void)
+    | undefined;
 }
 
 const EVENT_TOUCH_INTERVAL_MS = 60_000;
@@ -89,29 +90,29 @@ type LiveSession<T> = {
   session: HarnessSession;
   scope: Scope.Closeable;
   touchMcp: () => void;
-  stopKeepAlive?: () => void;
-  lastEventTouchAt?: number;
+  stopKeepAlive?: (() => void) | undefined;
+  lastEventTouchAt?: number | undefined;
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
   tuning: string;
   /** The provider compacted this turn, so the turn must not record what it sent as still known. */
-  compacted?: boolean;
+  compacted?: boolean | undefined;
   /** How many times the provider has compacted this session. */
   compactions: number;
   openMode: SessionOpenMode;
   /** True when a warmed resumed session has not yet been exercised by a real turn. */
   unverifiedResume: boolean;
-  providerSessionId?: string;
+  providerSessionId?: string | undefined;
   syncedMemoryHash: string;
   syncedTasksHash: string;
   lastSeq: number;
   seenRunIds: Set<string>;
   preRotationFlushed: boolean;
   onEvent: (turn: T | undefined, event: HarnessEvent) => void;
-  idleSince?: number;
-  contextTokens?: number;
-  contextWindow?: number;
+  idleSince?: number | undefined;
+  contextTokens?: number | undefined;
+  contextWindow?: number | undefined;
 };
 
 type OpenedSession = {
@@ -123,8 +124,8 @@ type OpenedSession = {
   syncedTasksHash: string;
   lastSeq: number;
   seenRunIds: string[];
-  contextTokens?: number;
-  contextWindow?: number;
+  contextTokens?: number | undefined;
+  contextWindow?: number | undefined;
 };
 
 type SlotPhase<T> =
@@ -135,7 +136,7 @@ type SlotPhase<T> =
 
 type Slot<T> = {
   epoch: number;
-  active?: T;
+  active?: T | undefined;
   phase: SlotPhase<T>;
 };
 
@@ -185,11 +186,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   private readonly idleTtlMs: number;
   private readonly maxIdleSessions: number;
   private readonly now: () => number;
-  private readonly reapIntervalMs?: number;
-  private readonly sessions?: Store["sessions"];
+  private readonly reapIntervalMs?: number | undefined;
+  private readonly sessions?: Store["sessions"] | undefined;
   private readonly onPreRotationFlush?: HarnessSessionCoordinatorOptions["onPreRotationFlush"];
   private readonly scope: ManagedScope = makeManagedScope();
-  private reaperFiber?: Fiber.Fiber<void, never>;
+  private reaperFiber?: Fiber.Fiber<void, never> | undefined;
   private closed = false;
 
   constructor(
@@ -474,13 +475,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
   }: {
     botId: string;
     slot: Slot<T>;
-    turn?: T;
+    turn?: T | undefined;
     driver: HarnessDriver;
     spec: Omit<HarnessSessionSpec, "sessionKey">;
     fingerprint: string;
     access: SessionAccess;
     onEvent: (turn: T | undefined, event: HarnessEvent) => void;
-    metadata?: OpenSessionMetadata;
+    metadata?: OpenSessionMetadata | undefined;
   }): Promise<HarnessSession | undefined> {
     const existingLive = this.liveOf(slot);
     const rotatingOverBudget = Boolean(existingLive && this.isOverBudget(existingLive));
@@ -534,7 +535,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         unverifiedResume: !turn && opened.mode === "resumed",
         onEvent,
         // A turn that reserved the slot while this opened reuses it, so the session is not idle.
-        idleSince: turn || slot.active ? undefined : this.now(),
+        ...(turn || slot.active ? {} : { idleSince: this.now() }),
       });
       if (this.liveOf(slot) !== entry) return undefined;
       if (turn) {
@@ -672,11 +673,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     spec: Omit<HarnessSessionSpec, "sessionKey">;
     fingerprint: string;
     beforeSeq: number | undefined;
-    fallbackLastSeq?: number;
+    fallbackLastSeq?: number | undefined;
     allowResume: boolean;
-    dynamicHashes?: { memoryHash: string; tasksHash: string };
+    dynamicHashes?: { memoryHash: string; tasksHash: string } | undefined;
     access: SessionAccess;
-    turnOrigin?: MessageOrigin;
+    turnOrigin?: MessageOrigin | undefined;
   }): Promise<OpenedSession> {
     const acquireScopedSession = async (
       openSpec: HarnessSessionSpec,
@@ -972,8 +973,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (idle.length <= this.maxIdleSessions) return;
     idle.sort((a, b) => a.idleSince - b.idleSince || a.order - b.order);
     const evictCount = idle.length - this.maxIdleSessions;
-    for (let i = 0; i < evictCount; i += 1) {
-      const target = idle[i]!;
+    for (const target of idle.slice(0, evictCount)) {
       void this.dispose(target.botId, target.slot, target.epoch + 1).catch(() => {});
     }
   }

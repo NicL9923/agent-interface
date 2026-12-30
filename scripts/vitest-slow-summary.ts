@@ -2,31 +2,51 @@
 /**
  * Formats the slowest test files from a Vitest JSON report as Markdown for GITHUB_STEP_SUMMARY.
  *
- *   node scripts/vitest-slow-summary.mjs path/to/vitest-report.json [shard-label]
+ *   node scripts/vitest-slow-summary.ts path/to/vitest-report.json [shard-label]
  */
 
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-function formatDuration(ms) {
+function formatDuration(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
 }
 
-function relativeDisplay(filePath, cwd) {
+function relativeDisplay(filePath: string | undefined, cwd: string): string {
   if (!filePath) return "(unknown)";
   const rel = relative(cwd, filePath).replaceAll("\\", "/");
   return rel && !rel.startsWith("..") ? rel : filePath;
 }
 
 export function formatSlowFilesSummary(
-  report,
-  { cwd = process.cwd(), limit = 10, shard = "" } = {},
-) {
-  if (!report || typeof report !== "object" || !Array.isArray(report.testResults)) {
+  report: unknown,
+  {
+    cwd = process.cwd(),
+    limit = 10,
+    shard = "",
+  }: { cwd?: string | undefined; limit?: number | undefined; shard?: string | undefined } = {},
+): string {
+  const data = report as {
+    testResults?: unknown;
+    numPassedTests?: unknown;
+    numFailedTests?: unknown;
+    numPendingTests?: unknown;
+    numTodoTests?: unknown;
+    numTotalTests?: unknown;
+  } | null;
+  if (!data || typeof data !== "object" || !Array.isArray(data.testResults)) {
     throw new Error("Invalid Vitest JSON report: missing testResults array.");
   }
-  const files = report.testResults
+  const files = (
+    data.testResults as Array<{
+      name?: string;
+      startTime?: unknown;
+      endTime?: unknown;
+      status?: unknown;
+      assertionResults?: unknown;
+    }>
+  )
     .map((entry) => {
       const start = typeof entry.startTime === "number" ? entry.startTime : 0;
       const end = typeof entry.endTime === "number" ? entry.endTime : start;
@@ -43,11 +63,11 @@ export function formatSlowFilesSummary(
     .slice(0, limit);
 
   const heading = shard ? `### Slowest test files (shard ${shard})` : "### Slowest test files";
-  const passed = Number(report.numPassedTests ?? 0);
-  const failed = Number(report.numFailedTests ?? 0);
-  const skipped = Number(report.numPendingTests ?? 0) + Number(report.numTodoTests ?? 0);
-  const total = Number(report.numTotalTests ?? passed + failed + skipped);
-  const counts = `${report.testResults.length} files, ${total} tests (${passed} passed, ${failed} failed, ${skipped} skipped)`;
+  const passed = Number(data.numPassedTests ?? 0);
+  const failed = Number(data.numFailedTests ?? 0);
+  const skipped = Number(data.numPendingTests ?? 0) + Number(data.numTodoTests ?? 0);
+  const total = Number(data.numTotalTests ?? passed + failed + skipped);
+  const counts = `${data.testResults.length} files, ${total} tests (${passed} passed, ${failed} failed, ${skipped} skipped)`;
 
   const rows = files.map(
     (entry) =>
@@ -69,7 +89,7 @@ export function formatSlowFilesSummary(
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [reportPath, shard = ""] = process.argv.slice(2);
   if (!reportPath) {
-    process.stderr.write("Usage: vitest-slow-summary.mjs <report.json> [shard-label]\n");
+    process.stderr.write("Usage: vitest-slow-summary.ts <report.json> [shard-label]\n");
     process.exit(2);
   }
   if (!existsSync(reportPath)) {
@@ -79,7 +99,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(0);
   }
   try {
-    const report = JSON.parse(readFileSync(reportPath, "utf8"));
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as unknown;
     const markdown = formatSlowFilesSummary(report, { shard });
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);

@@ -47,7 +47,13 @@ async function server() {
     method: "GET" | "POST" | "PATCH" | "DELETE",
     url: string,
     body?: object,
-  ) => app.inject({ method, url: `/api${url}`, headers: headers[who], payload: body });
+  ) =>
+    app.inject({
+      method,
+      url: `/api${url}`,
+      headers: headers[who],
+      ...(body !== undefined ? { payload: body } : {}),
+    });
   const lists = async (who: keyof typeof headers = "one") =>
     (await call(who, "GET", "/lists")).json().lists as HouseholdList[];
   const groceries = (await lists())[0]!;
@@ -338,27 +344,44 @@ function assistant(store: Store, id: string, name: string, shared: boolean, owne
     enabledSkills: [],
     enabledMcpServers: ["wildbots"],
   });
-  store.presentations.savePresentation(id, { shared, ownerId });
+  store.presentations.savePresentation(id, {
+    shared,
+    ...(ownerId !== undefined ? { ownerId } : {}),
+  });
 }
 
 /** The assistant tools, with who is asking supplied as the runtime would. */
 function tools(store: Store) {
   let asking: string | undefined;
   const provider = createListMcpTools({ store, requester: () => asking });
-  const call = (ctx: Partial<McpBotContext>, name: string, args: Record<string, unknown> = {}) =>
-    provider.callTool(
+  const call = (
+    ctx: Partial<Omit<McpBotContext, "mayAct">> & { mayAct?: boolean | undefined },
+    name: string,
+    args: Record<string, unknown> = {},
+  ) => {
+    const { mayAct, ...rest } = ctx;
+    const resolvedMayAct = "mayAct" in ctx ? mayAct : true;
+    return provider.callTool(
       {
         botId: "scout",
         ownerId: "one",
         shared: false,
         sessionKey: "s",
-        mayAct: true,
-        ...ctx,
+        ...rest,
+        ...(resolvedMayAct !== undefined ? { mayAct: resolvedMayAct } : {}),
       },
       name,
       args,
       new AbortController().signal,
-    ) as { structuredContent?: any };
+    ) as unknown as {
+      structuredContent: {
+        list: { name: string; items: { text: string; addedBy: string }[] };
+        lists: { name: string; unchecked: number; checked: number }[];
+        added: number;
+        alreadyThere: number;
+      };
+    };
+  };
   return { call, ask: (who: string | undefined) => (asking = who) };
 }
 const ranch = { botId: "ranch", ownerId: undefined, shared: true };

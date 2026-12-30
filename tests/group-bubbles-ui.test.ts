@@ -110,7 +110,7 @@ const render = (chatStyle?: Preferences["chatStyle"]) =>
     ),
   );
 const rows = () => [...container.querySelectorAll<HTMLElement>(".group-message")];
-const row = (text: string) => rows().find((element) => element.textContent!.includes(text))!;
+const row = (text: string) => rows().find((element) => element.textContent.includes(text))!;
 /** What each row shows, in order: its speaker line, then each piece of its message, bubble or block. */
 const layout = () =>
   rows().map((element) => [

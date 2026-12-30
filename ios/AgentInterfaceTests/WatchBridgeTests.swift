@@ -18,13 +18,17 @@ import XCTest
     let scope = try XCTUnwrap(store.scope)
     bridge.store = store
 
+    @MainActor final class ResultBox {
+      var action = ActivityActionResult(ok: true, message: "Done.")
+      var decline = ActivityActionResult(ok: true, message: "Declined for Kitchen.")
+    }
+    let results = ResultBox()
     var performedActions: [ActivityAction] = []
     var openedURLs: [URL] = []
     var reviewNotified: [String] = []
-    var nextActionResult = ActivityActionResult(ok: true, message: "Done.")
     bridge.actHandler = { action in
       performedActions.append(action)
-      return nextActionResult
+      return results.action
     }
     bridge.openHandler = { openedURLs.append($0) }
     bridge.notifyReview = { reviewNotified.append($0) }
@@ -56,10 +60,9 @@ import XCTest
 
     // Watch decline sends the confirmation decline decision when approvalId is present.
     var declinedConfirmations: [(String, String, String, String)] = []
-    var nextDeclineResult = ActivityActionResult(ok: true, message: "Declined for Kitchen.")
     bridge.declineHandler = { botId, name, confirmationId, scope in
       declinedConfirmations.append((botId, name, confirmationId, scope))
-      return nextDeclineResult
+      return results.decline
     }
     let declineAction = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-1"))
     let declined = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(declineAction)])
@@ -71,7 +74,7 @@ import XCTest
     XCTAssertTrue(openedURLs.isEmpty)
 
     // Failed Watch decline while backgrounded posts a local review notification instead of silently failing.
-    nextDeclineResult = ActivityActionResult(ok: false, message: "Already resolved.")
+    results.decline = ActivityActionResult(ok: false, message: "Already resolved.")
     let failedDecline = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-2"))
     let failedDeclineReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(failedDecline)])
     XCTAssertEqual(failedDeclineReply["ok"] as? Bool, false)
@@ -91,7 +94,7 @@ import XCTest
     reviewNotified.removeAll()
 
     // Stop forwards runId and reports success.
-    nextActionResult = ActivityActionResult(ok: true, message: "Stop requested for Ranch.")
+    results.action = ActivityActionResult(ok: true, message: "Stop requested for Ranch.")
     let stopAction = WatchAction(scope: scope, kind: .stop(botId: "ranch", name: "Ranch", runId: "run-42"))
     let stopped = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(stopAction)])
     XCTAssertEqual(stopped["ok"] as? Bool, true)

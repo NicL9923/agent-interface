@@ -13,7 +13,7 @@ export class RfbBridge extends EventEmitter implements DisplayBridge {
   readyState: number = WebSocket.CONNECTING;
   private socket: Socket;
   private closeCode = 1000;
-  private destroyTimer?: ReturnType<typeof setTimeout>;
+  private destroyTimer?: ReturnType<typeof setTimeout> | undefined;
   private readonly input: RfbInputFilter;
 
   constructor(socketPath: string, mayInput: () => boolean) {

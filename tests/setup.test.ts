@@ -28,7 +28,7 @@ import {
   verifyAndSave,
   checkBunPin,
 } from "../scripts/setup.js";
-import { readPin } from "../scripts/pinned-bun.mjs";
+import { readPin } from "../scripts/pinned-bun.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -191,7 +191,11 @@ describe("host-local connection setup", () => {
     const loadConfigStart = configSource.indexOf("export function loadConfig");
     const loadConfigSource = configSource.slice(loadConfigStart);
     const configKeys = [
-      ...new Set([...loadConfigSource.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1])),
+      ...new Set(
+        [...loadConfigSource.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)]
+          .map((m) => m[1])
+          .filter((key): key is string => key !== undefined),
+      ),
     ].sort();
 
     const canonicalSet = new Set<string>(CONFIG_ENV_KEYS);
@@ -200,7 +204,7 @@ describe("host-local connection setup", () => {
 
     const envExample = await fs.readFile(path.join(REPO_ROOT, ".env.example"), "utf8");
     const exampleKeys = [
-      ...new Set([...envExample.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1])),
+      ...new Set([...envExample.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]!)),
     ].sort();
     expect(exampleKeys.filter((key) => !canonicalSet.has(key))).toEqual([]);
     // The server only redacts these two from its logs, so an install has no reason to set them.
@@ -236,7 +240,7 @@ describe("host-local connection setup", () => {
 
     for (const blank of [undefined, "", "  "]) {
       const change = await vaultKeyChange({ APP_DATABASE: fresh, WILDBOTS_VAULT_KEY: blank }, dir);
-      expect(Buffer.from(change.WILDBOTS_VAULT_KEY, "base64url")).toHaveLength(32);
+      expect(Buffer.from(change.WILDBOTS_VAULT_KEY!, "base64url")).toHaveLength(32);
       expect(
         await vaultKeyChange({ APP_DATABASE: existing, WILDBOTS_VAULT_KEY: blank }, dir),
       ).toEqual({});
@@ -300,10 +304,10 @@ describe("host-local connection setup", () => {
       ["harnesses", "pass"],
       ["bun", "pass"],
     ]);
-    expect(healthy.checks[1].detail).toContain("schema v12");
-    expect(healthy.checks[3].detail).toContain("codex (codex)");
-    expect(healthy.checks[3].detail).toContain("claude-code (claude)");
-    expect(healthy.checks[3].detail).toContain("not found:");
+    expect(healthy.checks[1]!.detail).toContain("schema v12");
+    expect(healthy.checks[3]!.detail).toContain("codex (codex)");
+    expect(healthy.checks[3]!.detail).toContain("claude-code (claude)");
+    expect(healthy.checks[3]!.detail).toContain("not found:");
     expect(formatDoctorReport(healthy)).toContain("WildBots doctor: ready.");
 
     // Missing DB file under writable directory warns without creating the file or parent directory.
@@ -372,7 +376,7 @@ describe("host-local connection setup", () => {
     const missing = checkBunPin(env);
     expect(missing.status).toBe("warn");
     expect(missing.detail).toContain(`PATH has Bun 0.0.1 at ${other}`);
-    expect(missing.detail).toContain("node scripts/pinned-bun.mjs");
+    expect(missing.detail).toContain("node scripts/pinned-bun.ts");
 
     const installed = await fakeBun(".bun/bin", readPin());
     const mismatch = checkBunPin(env);

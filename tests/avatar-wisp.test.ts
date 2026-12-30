@@ -86,7 +86,7 @@ describe("avatar-wisp vector engine", () => {
       const c = wispFrame({ variant, seed: 77, state: "idle", t: 0, still: true });
       expect(a).toEqual(b);
       expect(a.core.contour).not.toEqual(c.core.contour);
-      expect(a.frontStrokes[0].cubic).not.toEqual(c.frontStrokes[0].cubic);
+      expect(a.frontStrokes[0]!.cubic).not.toEqual(c.frontStrokes[0]!.cubic);
     }
   });
 
@@ -126,26 +126,26 @@ describe("avatar-wisp vector engine", () => {
 
     expect(wispStrokeStyles).toEqual(["smooth", "tapered", "sketch", "dotted"]);
     expect(smooth.frontStrokes).toHaveLength(1);
-    expect(smooth.frontStrokes[0].width).toBe(5);
-    expect(smooth.frontStrokes[0].taper).toBe(false);
-    expect(smooth.frontStrokes[0].cubic).toBeDefined();
+    expect(smooth.frontStrokes[0]!.width).toBe(5);
+    expect(smooth.frontStrokes[0]!.taper).toBe(false);
+    expect(smooth.frontStrokes[0]!.cubic).toBeDefined();
 
     expect(tapered.frontStrokes).toHaveLength(1);
-    expect(tapered.frontStrokes[0].taper).toBe(true);
+    expect(tapered.frontStrokes[0]!.taper).toBe(true);
 
     expect(sketch.frontStrokes).toHaveLength(2);
-    expect(sketch.frontStrokes[1].cubic).toBeDefined();
-    expect(sketch.frontStrokes[1].width).toBeCloseTo(5 * 0.48, 6);
-    expect(sketch.frontStrokes[1].opacity).toBeCloseTo(smooth.frontStrokes[0].opacity * 0.42, 6);
+    expect(sketch.frontStrokes[1]!.cubic).toBeDefined();
+    expect(sketch.frontStrokes[1]!.width).toBeCloseTo(5 * 0.48, 6);
+    expect(sketch.frontStrokes[1]!.opacity).toBeCloseTo(smooth.frontStrokes[0]!.opacity * 0.42, 6);
     // Sketch echo keeps both endpoints anchored to the primary cubic.
-    expect(sketch.frontStrokes[1].cubic!.start).toEqual(sketch.frontStrokes[0].cubic!.start);
-    expect(sketch.frontStrokes[1].cubic!.segments.at(-1)!.to).toEqual(
-      sketch.frontStrokes[0].cubic!.segments.at(-1)!.to,
+    expect(sketch.frontStrokes[1]!.cubic!.start).toEqual(sketch.frontStrokes[0]!.cubic!.start);
+    expect(sketch.frontStrokes[1]!.cubic!.segments.at(-1)!.to).toEqual(
+      sketch.frontStrokes[0]!.cubic!.segments.at(-1)!.to,
     );
 
     expect(dotted.frontStrokes).toHaveLength(1);
-    expect(dotted.frontStrokes[0].dashed).toBe(true);
-    expect(dotted.frontStrokes[0].dash).toEqual([0.1, 8.8]);
+    expect(dotted.frontStrokes[0]!.dashed).toBe(true);
+    expect(dotted.frontStrokes[0]!.dash).toEqual([0.1, 8.8]);
   });
 
   it("rolls smooth 28-segment Hermite trochoids during working and thinking without edge pin-curls", () => {
@@ -153,15 +153,15 @@ describe("avatar-wisp vector engine", () => {
       for (const variant of wispVariants) {
         const a = wispFrame({ variant, seed: 12, state, t: 0.15, still: false });
         const b = wispFrame({ variant, seed: 12, state, t: 0.55, still: false });
-        const cubicA = a.frontStrokes[0].cubic!;
-        const cubicB = b.frontStrokes[0].cubic!;
+        const cubicA = a.frontStrokes[0]!.cubic!;
+        const cubicB = b.frontStrokes[0]!.cubic!;
         expect(cubicA.segments).toHaveLength(28);
         expect(cubicA).not.toEqual(cubicB);
 
         // Tail segments near both ends advance monotonically in x (zero pin-curls).
-        const pts = a.frontStrokes[0].points;
-        expect(pts[4][0]).toBeGreaterThan(pts[0][0]);
-        expect(pts[pts.length - 1][0]).toBeGreaterThan(pts[pts.length - 5][0]);
+        const pts = a.frontStrokes[0]!.points;
+        expect(pts[4]![0]).toBeGreaterThan(pts[0]![0]);
+        expect(pts[pts.length - 1]![0]).toBeGreaterThan(pts[pts.length - 5]![0]);
       }
     }
   });
@@ -240,8 +240,8 @@ describe("avatar-wisp vector engine", () => {
       t: 0,
       still: true,
     });
-    const idleMinY = Math.min(...idleStill.frontStrokes[0].points.map((p) => p[1]));
-    const blockedMinY = Math.min(...blockedStill.frontStrokes[0].points.map((p) => p[1]));
+    const idleMinY = Math.min(...idleStill.frontStrokes[0]!.points.map((p) => p[1]));
+    const blockedMinY = Math.min(...blockedStill.frontStrokes[0]!.points.map((p) => p[1]));
     expect(blockedMinY).toBeGreaterThan(idleMinY);
 
     // Waiting rises and falls smoothly over its 3.6s period.
@@ -284,8 +284,8 @@ describe("avatar-wisp vector engine", () => {
       expect(eyeY).toBeGreaterThanOrEqual(28);
       expect(eyeY).toBeLessThanOrEqual(34);
 
-      const minYNoEyes = Math.min(...noEyes.frontStrokes[0].points.map((p) => p[1]));
-      const minYWithEyes = Math.min(...withEyes.frontStrokes[0].points.map((p) => p[1]));
+      const minYNoEyes = Math.min(...noEyes.frontStrokes[0]!.points.map((p) => p[1]));
+      const minYWithEyes = Math.min(...withEyes.frontStrokes[0]!.points.map((p) => p[1]));
       expect(minYWithEyes).toBeGreaterThan(minYNoEyes + 5);
       expect(minYWithEyes).toBeGreaterThan(eyeY + 6);
     }
@@ -303,7 +303,7 @@ describe("avatar-wisp vector engine", () => {
     });
     expect(booped.core.cy).toBeLessThan(plain.core.cy);
     expect(booped.core.contour).not.toEqual(plain.core.contour);
-    expect(booped.frontStrokes[0].cubic).not.toEqual(plain.frontStrokes[0].cubic);
+    expect(booped.frontStrokes[0]!.cubic).not.toEqual(plain.frontStrokes[0]!.cubic);
 
     const stillPlain = wispFrame({ variant: "loop", seed: 12, state: "idle", t: 1, still: true });
     const stillBooped = wispFrame({
@@ -323,8 +323,8 @@ describe("avatar-wisp vector engine", () => {
     for (const variant of wispVariants as readonly WispVariant[]) {
       const rest = wispFrame({ variant, seed: 42, state: "idle", t: 0, still: true });
       const work = wispFrame({ variant, seed: 42, state: "working", t: 0.4, still: false });
-      restingSigs.add(cubicPathToSvgPath(rest.frontStrokes[0].cubic!));
-      workingSigs.add(cubicPathToSvgPath(work.frontStrokes[0].cubic!));
+      restingSigs.add(cubicPathToSvgPath(rest.frontStrokes[0]!.cubic!));
+      workingSigs.add(cubicPathToSvgPath(work.frontStrokes[0]!.cubic!));
     }
     expect(restingSigs.size).toBe(6);
     expect(workingSigs.size).toBe(6);
@@ -344,8 +344,8 @@ describe("avatar-wisp vector engine", () => {
     expect(poly[0]).toEqual(poly[poly.length - 1]);
     expect(poly[spine.length - 1]).toEqual(poly[spine.length]);
     // Interior vertices beyond 12% from either tip keep full width 8.
-    const quarterWidth = Math.hypot(poly[1][0] - poly[8][0], poly[1][1] - poly[8][1]);
-    const midWidth = Math.hypot(poly[2][0] - poly[7][0], poly[2][1] - poly[7][1]);
+    const quarterWidth = Math.hypot(poly[1]![0] - poly[8]![0], poly[1]![1] - poly[8]![1]);
+    const midWidth = Math.hypot(poly[2]![0] - poly[7]![0], poly[2]![1] - poly[7]![1]);
     expect(quarterWidth).toBeCloseTo(8, 5);
     expect(midWidth).toBeCloseTo(8, 5);
 
@@ -359,7 +359,10 @@ describe("avatar-wisp vector engine", () => {
     ];
     const bentPoly = taperedRibbonPolygon(hairpin, 10);
     // At the tight apex (index 2), inside offset is clamped below full half-width (5).
-    const apexWidth = Math.hypot(bentPoly[2][0] - bentPoly[7][0], bentPoly[2][1] - bentPoly[7][1]);
+    const apexWidth = Math.hypot(
+      bentPoly[2]![0] - bentPoly[7]![0],
+      bentPoly[2]![1] - bentPoly[7]![1],
+    );
     expect(apexWidth).toBeLessThan(10);
 
     expect(taperedRibbonPolygon([[10, 10]], 6)).toEqual([]);
@@ -396,12 +399,12 @@ describe("avatar-wisp vector engine", () => {
     ];
     const echo = sketchEchoPoints(line, 42);
     expect(echo).toHaveLength(line.length);
-    expect(echo[0][0]).toBeCloseTo(10, 6);
-    expect(echo[0][1]).toBeCloseTo(50, 6);
-    expect(echo[4][0]).toBeCloseTo(90, 6);
-    expect(echo[4][1]).toBeCloseTo(50, 6);
-    expect(Math.abs(echo[2][1] - 50)).toBeGreaterThan(0.05);
-    expect(Math.abs(echo[2][1] - 50)).toBeLessThanOrEqual(0.9);
+    expect(echo[0]![0]).toBeCloseTo(10, 6);
+    expect(echo[0]![1]).toBeCloseTo(50, 6);
+    expect(echo[4]![0]).toBeCloseTo(90, 6);
+    expect(echo[4]![1]).toBeCloseTo(50, 6);
+    expect(Math.abs(echo[2]![1] - 50)).toBeGreaterThan(0.05);
+    expect(Math.abs(echo[2]![1] - 50)).toBeLessThanOrEqual(0.9);
   });
 
   it("builds ambient flair strokes for geometric characters and keeps none empty", () => {

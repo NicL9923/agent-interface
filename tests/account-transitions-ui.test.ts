@@ -143,7 +143,7 @@ function serve({ call, cookie: carried, csrf, body }: Call): Response {
   if (chat && !accounts[carried].bots.some((bot) => bot.id === chat))
     return json(404, { error: "Assistant not found" });
   if (method === "GET" && /^\/bots\/[^/]+\/conversation$/.test(path))
-    return json(200, page(chat!, chats[carried][chat!]));
+    return json(200, page(chat!, chats[carried][chat!]!));
   if (method === "GET" && /^\/bots\/[^/]+\/draft$/.test(path))
     return json(
       200,
@@ -294,7 +294,7 @@ beforeEach(() => {
             try {
               resolve(serve(call));
             } catch (error) {
-              reject(error as Error);
+              reject(error instanceof Error ? error : new Error(String(error)));
             }
           },
         });

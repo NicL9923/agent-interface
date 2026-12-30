@@ -98,7 +98,7 @@ describe("retrying a failed turn", () => {
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({ text: "Order more feed", retryOf: "u2", senderId: "local-one" }),
     );
-    expect(submit.mock.calls[0][0]).not.toHaveProperty("draftBaseRevision");
+    expect(submit.mock.calls[0]![0]).not.toHaveProperty("draftBaseRevision");
     expect(await draft()).toEqual(before);
     // An ordinary send of the same text still clears it.
     expect((await send({ text: "Order more feed" })).json().status).toBe("accepted");
@@ -347,11 +347,11 @@ describe("retrying a failed turn", () => {
       expect(recovered.statusCode).toBe(200);
       expect(lookupSubmission).toHaveBeenCalledWith(first.requestId, "shared");
       expect(submit).toHaveBeenCalledTimes(2);
-      expect(submit.mock.calls[1][0]).toEqual({
-        ...submit.mock.calls[0][0],
+      expect(submit.mock.calls[1]![0]).toEqual({
+        ...submit.mock.calls[0]![0],
         reviewedUncertain: true,
       });
-      expect(submit.mock.calls[1][0]).toMatchObject({
+      expect(submit.mock.calls[1]![0]).toMatchObject({
         senderId: "local-one",
         text: "Order more feed",
         requestId: first.requestId,

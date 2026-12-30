@@ -30,15 +30,15 @@ export function modelLineage(id: string): ModelLineage {
       continue;
     }
     const lead = /^([a-z]+)(\d{1,2})$/.exec(token);
-    if (lead) {
-      words.push(lead[1]!);
+    if (lead?.[1] !== undefined) {
+      words.push(lead[1]);
       version.push(Number(lead[2]));
       continue;
     }
     const trail = /^(\d{1,2})([ac-jln-z])$/.exec(token);
-    if (trail) {
+    if (trail?.[2] !== undefined) {
       version.push(Number(trail[1]));
-      words.push(trail[2]!);
+      words.push(trail[2]);
       continue;
     }
     words.push(token);
@@ -73,7 +73,9 @@ export function foldOlderModels<T extends { id: string }>(
   const primary: T[] = [];
   const older: T[] = [];
   models.forEach((model, index) => {
-    const { line, version } = lineages[index]!;
+    const lineage = lineages[index];
+    if (!lineage) return;
+    const { line, version } = lineage;
     const best = newest.get(line);
     const outdated = !!version.length && !!best && compareVersions(version, best) < 0;
     (outdated && !keep(model) ? older : primary).push(model);

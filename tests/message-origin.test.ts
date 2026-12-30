@@ -29,11 +29,11 @@ describe("message provenance", () => {
       undefined,
       undefined,
     ]);
-    expect(rows[1].origin).toMatchObject({
+    expect(rows[1]!.origin).toMatchObject({
       kind: "scheduled",
       title: "[bot:kimberly] Bunny care & gentle daily plan",
     });
-    expect(rows[0].text).toBe(cron);
+    expect(rows[0]!.text).toBe(cron);
   });
   it("preserves unknown external messages and human-authored lookalikes", () => {
     for (const text of [
@@ -144,7 +144,8 @@ describe("progress lines", () => {
   it("is assistant speech, but never a reply", () => {
     expect(isProgressLine(line)).toBe(true);
     expect(isConversationReply(line)).toBe(false);
-    expect(isConversationReply({ ...line, interim: undefined })).toBe(true);
+    const { interim: _, ...withoutInterim } = line;
+    expect(isConversationReply(withoutInterim)).toBe(true);
   });
   it.each([
     ["an empty line", { ...line, text: "  " }],
@@ -153,7 +154,7 @@ describe("progress lines", () => {
       "an activity message",
       { ...line, origin: { kind: "diagnostic" as const, visibility: "activity" as const } },
     ],
-    ["not marked", { ...line, interim: undefined }],
+    ["not marked", (({ interim: _, ...rest }) => rest)(line)],
     ["marked false", { ...line, interim: false }],
   ])("is not a progress line when it is %s", (_name, message) =>
     expect(isProgressLine(message)).toBe(false),

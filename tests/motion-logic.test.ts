@@ -16,10 +16,11 @@ it("draws each tool with its family's glyph and folds old steps into a count", (
       "mystery",
     ].map(toolGlyph),
   ).toEqual(["search", "computer", "terminal", "file", "pencil", "robot", "sparkle"]);
-  const calls = Array.from(
-    { length: 15 },
-    (_, index) => ({ id: `c${index}`, name: "terminal", status: "completed" }) as ToolCall,
-  );
+  const calls = Array.from({ length: 15 }, (_, index): ToolCall => ({
+    id: `c${index}`,
+    name: "terminal",
+    status: "completed",
+  }));
   const { shown, folded } = tapeSteps(calls);
   expect(folded).toBe(3);
   expect(shown.map((call) => call.id)).toEqual(calls.slice(3).map((call) => call.id));

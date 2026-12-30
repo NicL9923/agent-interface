@@ -19,8 +19,8 @@ export type VoiceSlot = {
 /** The dictation in progress, bound to the chat it started in. */
 export type DictationSession = {
   readonly botId: string;
-  readonly name?: string;
-  readonly avatar?: AvatarConfig;
+  readonly name?: string | undefined;
+  readonly avatar?: AvatarConfig | undefined;
 };
 
 /**
@@ -70,11 +70,11 @@ type Run = {
   who: DictationSession;
   generation: number;
   localOnly: boolean;
-  local?: ReturnType<typeof startLocalDictation>;
-  recorder?: MediaRecorder;
-  stream?: MediaStream;
-  timer?: ReturnType<typeof setInterval>;
-  request?: AbortController;
+  local?: ReturnType<typeof startLocalDictation> | undefined;
+  recorder?: MediaRecorder | undefined;
+  stream?: MediaStream | undefined;
+  timer?: ReturnType<typeof setInterval> | undefined;
+  request?: AbortController | undefined;
   discarded: boolean;
 };
 
@@ -224,7 +224,8 @@ export function createDictation(): Dictation {
         if (current.localOnly) {
           const recognition = await (local ?? prepareLocalDictation());
           if (!live()) return;
-          if (recognition) current.local = startLocalDictation(recognition, input.getTracks()[0]);
+          const track = input.getTracks()[0];
+          if (recognition && track) current.local = startLocalDictation(recognition, track);
         }
         const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find(
           (mime) => MediaRecorder.isTypeSupported(mime),

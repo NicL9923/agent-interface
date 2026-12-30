@@ -129,9 +129,9 @@ it("tracks two assistants independently and ignores an earlier send finishing du
   vi.mocked(request).mockImplementation((route, options) => {
     if (route === "POST /bots/:id/messages")
       return new Promise((resolve) => {
-        const body = options!.body as unknown as { requestId: string; botId: string };
+        const body = options.body as unknown as { requestId: string; botId: string };
         completions.set(body.botId, (receipt) =>
-          resolve({ ...receipt, requestId: body.requestId } as never),
+          resolve({ ...receipt, requestId: body.requestId }),
         );
       }) as never;
     return Promise.resolve({ status: "uncertain" }) as never;
@@ -186,9 +186,9 @@ it("rapid double-click send() in a single tick issues only one POST", async () =
   let resolvePost!: (receipt: SubmissionReceipt) => void;
   vi.mocked(request).mockImplementation((route, options) => {
     if (route === "POST /bots/:id/messages") {
-      const body = options!.body as unknown as { requestId: string };
+      const body = options.body as unknown as { requestId: string };
       return new Promise((resolve) => {
-        resolvePost = (receipt) => resolve({ ...receipt, requestId: body.requestId } as never);
+        resolvePost = (receipt) => resolve({ ...receipt, requestId: body.requestId });
       }) as never;
     }
     throw new Error(`Unexpected request: ${String(route)}`);
@@ -234,10 +234,10 @@ it("switching bots mid-send preserves Bot A's echo, receipt, and OwnSend attribu
   let botARequestId = "";
   vi.mocked(request).mockImplementation((route, options) => {
     if (route === "POST /bots/:id/messages") {
-      const body = options!.body as unknown as { requestId: string; botId: string };
+      const body = options.body as unknown as { requestId: string; botId: string };
       botARequestId = body.requestId;
       return new Promise((resolve) => {
-        resolveBotA = (receipt) => resolve({ ...receipt, requestId: body.requestId } as never);
+        resolveBotA = (receipt) => resolve({ ...receipt, requestId: body.requestId });
       }) as never;
     }
     throw new Error(`Unexpected request: ${String(route)}`);
@@ -521,9 +521,9 @@ it("backs off unconfirmed submission checks at 0, 2, 6, 14, 30, 60s and checks i
     }
     if (route === "GET /submissions/:id") {
       checkTimes.push(Date.now());
-      return { requestId: "req-1", status: "uncertain" } as never;
+      return { requestId: "req-1", status: "uncertain" };
     }
-    return {} as never;
+    return {};
   });
 
   let submission!: ReturnType<typeof useSubmission>;

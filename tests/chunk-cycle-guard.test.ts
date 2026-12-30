@@ -4,7 +4,7 @@ import {
   assertNoChunkCycles,
   chunkCycleGuardPlugin,
   type OutputBundleLike,
-} from "../scripts/chunk-cycle-guard-plugin.mjs";
+} from "../scripts/chunk-cycle-guard-plugin.ts";
 
 const acyclicBundle: OutputBundleLike = {
   "assets/index.js": {

@@ -295,6 +295,7 @@ test("after a deploy, the next load opens the new shell, and the new release is 
 
   // Taking it moves to the new worker, whose cache starts with no note. The page reloads meanwhile.
   await page.getByRole("button", { name: "Refresh" }).click();
+  if (!current) throw new Error("Expected an active release cache.");
   await expect
     .poll(() => caches().catch(() => null))
     .toEqual([current.replace("agent-interface-", "agent-interface-next-")]);
@@ -418,7 +419,7 @@ test("a reply keeps growing across a tool call, and its saved segment never disa
   const lengths = seen.filter((view) => view.text.includes("Post")).map((view) => shown(view.text));
   // Post-tool text appeared while chat reads were held, regardless of how many deltas shared a frame.
   for (let index = 1; index < lengths.length; index++)
-    expect(lengths[index], lengths.join(" ")).toBeGreaterThanOrEqual(lengths[index - 1]);
+    expect(lengths[index], lengths.join(" ")).toBeGreaterThanOrEqual(lengths[index - 1] ?? 0);
   const from = seen.find((view) => view.text.includes("Post"))!.at,
     to = seen.find((view) => view.text.includes(after))!.at;
   const steps = new Set(lengths).size,
@@ -760,7 +761,7 @@ test.describe("transcript image responses", () => {
   for (const [width, height] of [
     [1280, 800],
     [390, 844],
-  ]) {
+  ] as const) {
     test(`a transcript image fills a frame of its own ratio within the caps, ${width} px wide`, async ({
       page,
     }) => {
@@ -770,7 +771,10 @@ test.describe("transcript image responses", () => {
         [number, number]
       >;
       await page.route("**/api/files/*", (route) => {
-        const [w, h] = shapes[decodeURIComponent(route.request().url().split("/").pop()!)];
+        const key = decodeURIComponent(route.request().url().split("/").pop() ?? "");
+        const shape = shapes[key];
+        if (!shape) throw new Error(`Unknown file shape: ${key}`);
+        const [w, h] = shape;
         return route.fulfill({
           status: 200,
           contentType: "image/svg+xml",

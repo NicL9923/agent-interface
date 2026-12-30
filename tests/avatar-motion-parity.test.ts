@@ -149,7 +149,7 @@ function conduct() {
     const now = step * scenario.step;
     household.forEach(({ owner, timeline }, avatar) => {
       const entry = timeline.filter(([at]) => at <= now).at(-1);
-      const view = views[avatar];
+      const view = views[avatar]!;
       if (!entry || entry[1] === null) {
         view.state = null;
         return;
@@ -218,12 +218,14 @@ function samples() {
       pitch: round(pitch),
       ...rounded(pitchEyes(pitch)),
     })),
-    ticks: [
-      [0, 1, 5],
-      [0.4, 1, 5],
-      [1, -1, 12],
-      [1.2, 1, 2],
-    ].map(([level, side, top]) => ({ level, side, top, paths: tickMarks(level, side, top) })),
+    ticks: (
+      [
+        [0, 1, 5],
+        [0.4, 1, 5],
+        [1, -1, 12],
+        [1.2, 1, 2],
+      ] as const
+    ).map(([level, side, top]) => ({ level, side, top, paths: tickMarks(level, side, top) })),
     scenario,
     cues: conduct(),
   };

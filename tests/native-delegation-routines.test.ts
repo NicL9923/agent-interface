@@ -37,7 +37,7 @@ class StubSession implements HarnessSession {
   events(listener: (event: HarnessEvent) => void) {
     this.listener = listener;
     return () => {
-      this.listener = undefined;
+      delete this.listener;
     };
   }
   async startTurn(input: HarnessTurnInput) {
@@ -347,7 +347,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
             listener?.({ type: "turn.started", turnId: input.turnId });
             pendingTurns.set(spec.botId, {
               input,
-              listener,
+              ...(listener !== undefined ? { listener } : {}),
               finish(text = "done") {
                 listener?.({ type: "turn.completed", turnId: input.turnId, text });
               },
@@ -599,8 +599,8 @@ describe("native delegation policy, main assistant check-ins, and routine group 
 
     const routines = await runtime.routines("alice-main");
     expect(routines).toHaveLength(1);
-    expect(routines[0].name).toBe("Check-ins");
-    expect(store.checkIns.isCheckIn("alice-main", routines[0].id)).toBe(true);
+    expect(routines[0]!.name).toBe("Check-ins");
+    expect(store.checkIns.isCheckIn("alice-main", routines[0]!.id)).toBe(true);
   });
 
   it("recalls only shared personal facts for a topic when other assistants have more than fits", async () => {
@@ -632,7 +632,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     );
     const prompt = driver.specs[0]!.systemPrompt!;
     expect(prompt).not.toMatch(/Orchard budget|Bob prefers elm|Shared orchard note/);
-    expect(prompt.split("# Shared personal memory\n")[1].length).toBeLessThanOrEqual(4000);
+    expect(prompt.split("# Shared personal memory\n")[1]!.length).toBeLessThanOrEqual(4000);
   });
 
   it("observes local check-in hours and only carries delivered reminders into the next check", async () => {
@@ -674,7 +674,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       await vi.waitFor(() =>
         expect(store.nativeRoutines.get(routine.id)?.lastStatus).not.toBe("running"),
       );
-      return store.nativeRoutines.listRuns(routine.id)[0];
+      return store.nativeRoutines.listRuns(routine.id)[0]!;
     };
     expect((await run("last-check", "2026-12-10T03:59:00Z")).delivered).toBe(true);
     expect((await run("quiet-start", "2026-12-10T04:00:00Z")).status).toBe("suppressed");
@@ -831,8 +831,8 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     }
 
     expect(page.events.length).toBeGreaterThanOrEqual(2);
-    expect(scheduledPost(page.events[0])).toEqual({ name: "Morning Digest", failed: false });
-    expect(page.events[0].payload.text).toContain("All systems nominal.");
+    expect(scheduledPost(page.events[0]!)).toEqual({ name: "Morning Digest", failed: false });
+    expect(page.events[0]!.payload.text).toContain("All systems nominal.");
     expect(page.events[1]).toMatchObject({
       kind: "message.member",
       actor: { id: "alice-side" },
@@ -843,14 +843,14 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     const runs = store.nativeRoutines.listRuns(saved.id);
     expect(runs.length).toBeGreaterThanOrEqual(1);
     const transcript = store.transcripts.listPage("shared-ops", { limit: 20 }).messages;
-    const delivered = transcript.find((msg) => msg.id === `routine-run-${runs[0].id}`);
+    const delivered = transcript.find((msg) => msg.id === `routine-run-${runs[0]!.id}`);
     expect(delivered?.origin).toEqual({
       kind: "scheduled",
       visibility: "conversation",
       name: "Morning Digest",
       title: "Morning Digest",
       routineId: saved.id,
-      runId: runs[0].id,
+      runId: runs[0]!.id,
     });
   });
 

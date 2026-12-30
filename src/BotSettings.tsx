@@ -2,7 +2,7 @@ import { preparePortrait } from "./portrait-upload";
 import { Dialog, SETTINGS_ROWS_CLASS } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { CloseButton } from "./components/ui/close-button";
-import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type RefObject, type SubmitEvent } from "react";
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { NativeHarnessKind } from "./shared/harness";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "./shared/types";
@@ -60,7 +60,7 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
     description: bot?.description || "",
     instructions: bot?.instructions || "",
     model: modelSource?.model || "",
-    provider: modelSource?.provider,
+    ...(modelSource?.provider !== undefined ? { provider: modelSource.provider } : {}),
     ...(bot?.credential?.id ? { credentialId: bot.credential.id } : {}),
     shared: bot?.shared ?? true,
     ...(bot?.enabledMcpServers !== undefined ? { enabledMcpServers: bot.enabledMcpServers } : {}),
@@ -85,24 +85,24 @@ function LoadedBotSettings({
   loading,
   closer,
 }: {
-  loading?: { error: string; retry(): void };
+  loading?: { error: string; retry(): void } | undefined;
   /** Where this sheet offers its own close to the app. See close-request.ts. */
-  closer?: RefObject<SheetClose | null>;
+  closer?: RefObject<SheetClose | null> | undefined;
   bot: Bot | "new";
   bootstrap: Bootstrap;
-  initialTab?: SettingsTab;
+  initialTab?: SettingsTab | undefined;
   onClose: () => void;
   onSaved: () => void;
-  personal?: boolean;
+  personal?: boolean | undefined;
   /** Called once a new assistant exists, so the app can open its conversation. */
-  onCreated?: (botId: string) => void;
-  onDeleted?: (botId: string) => (() => void) | void;
-  onOpenRoutine?: (botId: string, routineId: string) => void;
-  onOpenDetails?: () => void;
+  onCreated?: ((botId: string) => void) | undefined;
+  onDeleted?: ((botId: string) => (() => void) | void) | undefined;
+  onOpenRoutine?: ((botId: string, routineId: string) => void) | undefined;
+  onOpenDetails?: (() => void) | undefined;
   /** Saves this person's preferences, for "Show runs in chat". */
-  editPreferences?: EditPreferences;
+  editPreferences?: EditPreferences | undefined;
   /** Why the last preferences save was refused; its change has already left the screen. */
-  saveRefusal?: Refusal | null;
+  saveRefusal?: Refusal | null | undefined;
 }) {
   // Creating saves the assistant and then its avatar. Once it exists, this same sheet edits it,
   // so an avatar that failed to save is still here to retry.
@@ -315,6 +315,7 @@ function LoadedBotSettings({
             setConfirmModel(cause.message);
             return null;
           }
+          return undefined;
         },
       },
     );
@@ -370,6 +371,7 @@ function LoadedBotSettings({
             setConfirmModel(cause.message);
             return null;
           }
+          return undefined;
         },
       },
     );
@@ -385,7 +387,8 @@ function LoadedBotSettings({
     const submitted = form;
     // The harness goes only when it changed: on a new server, sending it starts a fresh session.
     const { harness, ...fields } = submitted;
-    const harnessChange = harness !== baseline.form.harness ? { harness } : {};
+    const harnessChange =
+      harness !== baseline.form.harness && harness !== undefined ? { harness } : {};
     // Save changes sits outside the Profile form, so its required name is checked here.
     if (formDirty && !submitted.name.trim()) {
       // Moving to Profile clears messages, so the reason is set after it.
@@ -527,7 +530,7 @@ function LoadedBotSettings({
   // once there is something to save, so leaving a section never hides unsaved changes.
   const saveBarShown =
     !!existing && (section === "profile" || section === "behavior" || configDirty);
-  const submitChanges = (event: FormEvent) => {
+  const submitChanges = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     void saveChanges();
   };
@@ -824,8 +827,8 @@ function LoadedBotSettings({
                 advanced={advanced}
                 unavailableRoutines={unavailable("routines")}
                 onDirtyChange={setRoutineDirty}
-                onOpenRoutine={onOpenRoutine}
-                onOpenDetails={onOpenDetails}
+                {...(onOpenRoutine !== undefined ? { onOpenRoutine } : {})}
+                {...(onOpenDetails !== undefined ? { onOpenDetails } : {})}
               />
             )}
             {existing && section === "memory" && (
@@ -861,7 +864,15 @@ function LoadedBotSettings({
                   }
                   onClick={() => void saveChanges()}
                 >
-                  <SaveProgress state={progress("config")} label="Save changes" />
+                  {(() => {
+                    const configProgress = progress("config");
+                    return (
+                      <SaveProgress
+                        {...(configProgress !== undefined ? { state: configProgress } : {})}
+                        label="Save changes"
+                      />
+                    );
+                  })()}
                 </Button>
               </div>
             )}

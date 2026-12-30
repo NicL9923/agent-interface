@@ -54,7 +54,7 @@ export function visiblePreferences(store: Store, userId: string): Preferences {
         job !== undefined && store.nativeRoutines.get(job.jobId)?.allowUnattendedActions === true,
     };
   };
-  return {
+  const next: Preferences = {
     ...value,
     favorites: value.favorites.filter(seen),
     followBots: value.followBots.filter(seen),
@@ -65,16 +65,19 @@ export function visiblePreferences(store: Store, userId: string): Preferences {
     ...(value.hiddenRoutineRuns
       ? { hiddenRoutineRuns: value.hiddenRoutineRuns.filter((entry) => seen(entry.botId)) }
       : {}),
-    defaultBotId: value.defaultBotId && seen(value.defaultBotId) ? value.defaultBotId : undefined,
-    mainBotId: main,
     ...(value.checkIns ? { checkIns: managed(value.checkIns, store.checkIns.current()) } : {}),
     ...(value.morningBrief
       ? { morningBrief: managed(value.morningBrief, store.checkIns.currentBriefs()) }
       : {}),
   };
+  if (value.defaultBotId && seen(value.defaultBotId)) next.defaultBotId = value.defaultBotId;
+  else delete next.defaultBotId;
+  if (main) next.mainBotId = main;
+  else delete next.mainBotId;
+  return next;
 }
 
-const mediaType = (header: string | undefined) => header?.split(";")[0].trim().toLowerCase();
+const mediaType = (header: string | undefined) => header?.split(";")[0]?.trim().toLowerCase();
 
 /**
  * A whole-object save, as clients from before partial saves send. Each field it leaves out is cleared,
@@ -82,20 +85,27 @@ const mediaType = (header: string | undefined) => header?.split(";")[0].trim().t
  * what they always did.
  */
 function whole(previous: Preferences, value: Preferences): Preferences {
-  value.modelFavorites ??= previous.modelFavorites;
-  value.startPage ??= previous.startPage;
+  const keep = <K extends keyof Preferences>(key: K) => {
+    if (value[key] === undefined && previous[key] !== undefined) value[key] = previous[key];
+  };
+  keep("modelFavorites");
+  keep("startPage");
   // Older clients don't know the chat style either; their saves keep this person's choice.
-  value.chatStyle ??= previous.chatStyle;
-  value.ownBubble ??= previous.ownBubble;
-  value.notifications ??= previous.notifications;
+  keep("chatStyle");
+  keep("ownBubble");
+  keep("notifications");
   // Older clients don't know hidden routine runs; their saves keep this person's list.
-  value.hiddenRoutineRuns ??= previous.hiddenRoutineRuns;
-  value.mainSuggestionDismissed ??= previous.mainSuggestionDismissed;
+  keep("hiddenRoutineRuns");
+  keep("mainSuggestionDismissed");
   // The main assistant and its check-ins change only through their own routes, which keep the
   // runtime's routines matching, so neither an older client nor a stale copy here can change or clear them.
-  value.mainBotId = previous.mainBotId;
-  value.checkIns = previous.checkIns;
-  value.morningBrief = previous.morningBrief;
+  const replace = <K extends keyof Preferences>(key: K) => {
+    if (previous[key] !== undefined) value[key] = previous[key];
+    else delete value[key];
+  };
+  replace("mainBotId");
+  replace("checkIns");
+  replace("morningBrief");
   return value;
 }
 
@@ -163,9 +173,9 @@ export function installBootstrapRoutes(
       ...(channels.length ? { channels } : {}),
       csrfToken: req.csrfToken,
       formKey: store.accounts.formKey(user.id),
-      vapidPublicKey: config.vapidPublicKey || undefined,
+      ...(config.vapidPublicKey ? { vapidPublicKey: config.vapidPublicKey } : {}),
       nativeApp: config.nativeApp,
-      ...(probeHarnesses ? { harnesses } : {}),
+      ...(harnesses !== undefined ? { harnesses } : {}),
     };
   });
   apiRoute(app, "POST /connection/retry", {}, async () => {
@@ -181,7 +191,7 @@ export function installBootstrapRoutes(
       return done(httpError(415, `Only PATCH /api/preferences takes ${MERGE_PATCH}.`), undefined);
     void json(req, body as string, done);
   });
-  const partial = (req: { headers: { "content-type"?: string } }) =>
+  const partial = (req: { headers: { "content-type"?: string | undefined } }) =>
     mediaType(req.headers["content-type"]) === MERGE_PATCH;
   apiRoute(
     app,
@@ -199,7 +209,9 @@ export function installBootstrapRoutes(
       const isPartial = partial(req);
       const wholeValue = isPartial ? undefined : preferences.parse(req.body);
       store.personalState.updatePreferences(userId, (previous) =>
-        isPartial ? patched(previous, patch) : whole(previous, wholeValue!),
+        isPartial
+          ? patched(previous, compactPatch(patch))
+          : whole(previous, compactObject(wholeValue!) as unknown as Preferences),
       );
       return preferencesFor(userId);
     },
@@ -208,7 +220,12 @@ export function installBootstrapRoutes(
     app,
     "PUT /preferences/models",
     { body: z.object({ modelFavorites: modelFavoriteList }).strict() },
-    async (req, { modelFavorites }) => {
+    async (req, { modelFavorites: rawFavorites }) => {
+      const modelFavorites = rawFavorites.map(({ provider, model, harness }) => ({
+        provider,
+        model,
+        ...(harness !== undefined ? { harness } : {}),
+      }));
       const userId = signedIn(req).id;
       store.personalState.updatePreferences(userId, (current) => ({
         ...current,
@@ -241,12 +258,31 @@ export function installBootstrapRoutes(
     )
       return runtime.modelOptions(botId, { userId });
     return runtime.modelOptions(botId, {
-      scope,
-      harness,
-      credentialId,
+      ...(scope !== undefined ? { scope } : {}),
+      ...(harness !== undefined ? { harness } : {}),
+      ...(credentialId !== undefined ? { credentialId } : {}),
       ...(shared !== undefined ? { shared: shared === "1" } : {}),
       refresh: refresh === "1",
       userId,
     });
   });
 }
+
+function compactObject(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
+    out[key] = Array.isArray(entry)
+      ? entry.map((item: unknown) =>
+          item && typeof item === "object" && !Array.isArray(item)
+            ? compactObject(item as Record<string, unknown>)
+            : item,
+        )
+      : entry && typeof entry === "object"
+        ? compactObject(entry as Record<string, unknown>)
+        : entry;
+  }
+  return out;
+}
+
+const compactPatch = compactObject;

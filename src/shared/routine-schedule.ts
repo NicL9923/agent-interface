@@ -12,9 +12,10 @@ const INTERVAL_SCHEDULE_REGEX =
  */
 export function parseIntervalScheduleMs(schedule: string): number | undefined {
   const match = INTERVAL_SCHEDULE_REGEX.exec(schedule.trim());
-  if (!match) return undefined;
+  const rawUnit = match?.[2];
+  if (!match || !rawUnit) return undefined;
   const amount = Number(match[1]);
-  const unit = match[2]!.toLowerCase()[0];
+  const unit = rawUnit.toLowerCase()[0];
   const multiplier =
     unit === "s" ? SECOND_MS : unit === "m" ? MINUTE_MS : unit === "h" ? HOUR_MS : DAY_MS;
   return amount * multiplier;

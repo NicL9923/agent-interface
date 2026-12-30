@@ -6,6 +6,11 @@
 
 import { readFileSync } from "node:fs";
 
+export interface HostAccount {
+  uid: number;
+  groups: string[];
+}
+
 export const PRIVILEGED_GROUPS = ["root", "sudo", "admin", "wheel", "docker", "lxd", "adm", "disk"];
 
 /**
@@ -15,11 +20,21 @@ export const PRIVILEGED_GROUPS = ["root", "sudo", "admin", "wheel", "docker", "l
  * Undefined means there is no account for it to run as.
  */
 export function assistantAccount(
-  { shared, savedAccount, ownerEmail },
-  { sharedOsUser, memberOsUsers = {} },
-) {
+  {
+    shared,
+    savedAccount,
+    ownerEmail,
+  }: { shared: boolean; savedAccount?: string | undefined; ownerEmail?: string | undefined },
+  {
+    sharedOsUser,
+    memberOsUsers = {},
+  }: {
+    sharedOsUser?: string | undefined;
+    memberOsUsers?: Readonly<Record<string, string>> | undefined;
+  },
+): string | undefined {
   if (!sharedOsUser) return savedAccount || undefined;
-  const own = shared ? undefined : memberOsUsers[ownerEmail?.toLowerCase()];
+  const own = shared ? undefined : ownerEmail ? memberOsUsers[ownerEmail.toLowerCase()] : undefined;
   const configured = [sharedOsUser, ...Object.values(memberOsUsers)];
   if (savedAccount && (!configured.includes(savedAccount) || savedAccount === own))
     return savedAccount;
@@ -30,7 +45,7 @@ export function assistantAccount(
  * Why `name` cannot keep an assistant apart from the rest of the host, completing "name is ...".
  * `found` is what the host knows about it; an account it does not have yet is not judged.
  */
-export function accountRefusal(name, found) {
+export function accountRefusal(name: string, found: HostAccount | undefined): string | undefined {
   if (name === "root" || found?.uid === 0) return "the root account";
   if (!found) return undefined;
   if (found.uid < 1000 || found.uid === 65534) return "a system account";
@@ -39,7 +54,7 @@ export function accountRefusal(name, found) {
   return undefined;
 }
 
-const rows = (path) => {
+const rows = (path: string): string[][] => {
   try {
     return readFileSync(path, "utf8")
       .split("\n")
@@ -50,7 +65,10 @@ const rows = (path) => {
 };
 
 /** A local account's uid and groups, or undefined when the host's files do not list it. */
-export function hostAccount(name, { passwd = "/etc/passwd", group = "/etc/group" } = {}) {
+export function hostAccount(
+  name: string,
+  { passwd = "/etc/passwd", group = "/etc/group" }: { passwd?: string; group?: string } = {},
+): HostAccount | undefined {
   const user = rows(passwd).find((fields) => fields[0] === name);
   if (!user) return undefined;
   const [, , uid, gid] = user;
@@ -58,6 +76,6 @@ export function hostAccount(name, { passwd = "/etc/passwd", group = "/etc/group"
     uid: Number(uid),
     groups: rows(group)
       .filter((fields) => fields[2] === gid || fields[3]?.split(",").includes(name))
-      .map((fields) => fields[0]),
+      .map((fields) => fields[0] ?? ""),
   };
 }

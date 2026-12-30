@@ -51,15 +51,18 @@ function AllowanceSwitch({
   disabled: boolean;
   onChange: (allow: boolean) => void;
 }) {
+  const id = useId();
   return (
-    <label className="settings-row">
+    <label className="settings-row" htmlFor={id}>
       <span className="row-text">
         <span className="row-label">{UNATTENDED_LABEL}</span>
         <small>{UNATTENDED_HELP}</small>
       </span>
       <Input
+        id={id}
         type="checkbox"
         role="switch"
+        aria-checked={checked}
         className="switch"
         checked={checked}
         disabled={disabled}
@@ -110,6 +113,10 @@ export function BotDetails({
   onClose: () => void;
 }) {
   const titleId = useId();
+  const checkInId = useId();
+  const morningBriefId = useId();
+  const deliveryTimeId = useId();
+  const followId = useId();
   const prefs = boot.preferences;
   // The edit shows at once; a refusal reaches the person through `saveRefusal`.
   const commit = (...args: Parameters<EditPreferences>) => void editPreferences(...args);
@@ -354,7 +361,7 @@ export function BotDetails({
           </dl>
           {isMain && onCheckIns && boot.capabilities.routines.supported && (
             <div className="settings-group main-check-ins">
-              <label className="settings-row">
+              <label className="settings-row" htmlFor={checkInId}>
                 <span className="row-text">
                   <span className="row-label">Check in with me</span>
                   <small>
@@ -363,8 +370,10 @@ export function BotDetails({
                   </small>
                 </span>
                 <Input
+                  id={checkInId}
                   type="checkbox"
                   role="switch"
+                  aria-checked={checkingIn}
                   className="switch"
                   checked={checkingIn}
                   disabled={mainBusy || connectionLost}
@@ -374,11 +383,11 @@ export function BotDetails({
                   }}
                 />
               </label>
-              {checkingIn && (
+              {checkingIn && checkIns && (
                 <label className="settings-row">
                   <span className="row-label">How often</span>
                   <NativeSelect
-                    value={String(checkIns!.everyHours)}
+                    value={String(checkIns.everyHours)}
                     disabled={mainBusy || connectionLost}
                     onChange={(event) => {
                       const everyHours = Number(event.target.value);
@@ -396,9 +405,9 @@ export function BotDetails({
                   </NativeSelect>
                 </label>
               )}
-              {checkingIn && (
+              {checkingIn && checkIns && (
                 <AllowanceSwitch
-                  checked={checkIns!.allowUnattendedActions === true}
+                  checked={checkIns.allowUnattendedActions === true}
                   disabled={mainBusy || connectionLost}
                   onChange={(allowUnattendedActions) =>
                     act(() => onCheckIns({ enabled: true, allowUnattendedActions }))
@@ -407,7 +416,7 @@ export function BotDetails({
               )}
               {onMorningBrief && (
                 <>
-                  <label className="settings-row">
+                  <label className="settings-row" htmlFor={morningBriefId}>
                     <span className="row-text">
                       <span className="row-label">Morning brief</span>
                       <small>
@@ -416,8 +425,10 @@ export function BotDetails({
                       </small>
                     </span>
                     <Input
+                      id={morningBriefId}
                       type="checkbox"
                       role="switch"
+                      aria-checked={briefing}
                       className="switch"
                       checked={briefing}
                       disabled={mainBusy || connectionLost}
@@ -428,9 +439,10 @@ export function BotDetails({
                     />
                   </label>
                   {briefing && (
-                    <label className="settings-row">
+                    <label className="settings-row" htmlFor={deliveryTimeId}>
                       <span className="row-label">Delivery time</span>
                       <TimeField
+                        id={deliveryTimeId}
                         value={morningBrief?.timeOfDay ?? MORNING_BRIEF_DEFAULT_TIME}
                         disabled={connectionLost}
                         onCommit={(timeOfDay) =>
@@ -464,14 +476,16 @@ export function BotDetails({
             </FormMessage>
           )}
           <div className="settings-group">
-            <label className="settings-row">
+            <label className="settings-row" htmlFor={followId}>
               <span className="row-text">
                 <span className="row-label">Notify me about all activity</span>
                 <small>Every reply and update, not only shared tasks</small>
               </span>
               <Input
+                id={followId}
                 type="checkbox"
                 role="switch"
+                aria-checked={following}
                 className="switch"
                 checked={following}
                 onChange={(event) => {

@@ -153,7 +153,8 @@ it("marks unread chats until they are on screen or read through their latest mes
   await render();
   expect(marked()).toEqual(["UnreadGarden planner"]);
   // Leaving after reading keeps it read until the server's next roster knows.
-  props = { ...props, shownBotId: undefined, readThrough: { ranch: at } };
+  const { shownBotId: _, ...withoutShownBot } = props;
+  props = { ...withoutShownBot, readThrough: { ranch: at } };
   await render();
   expect(marked()).toEqual(["UnreadGarden planner"]);
   props = {
@@ -192,7 +193,10 @@ it("opens the assistant menu by keyboard, navigates its actions, and restores ro
   expect(document.body.querySelector('[role="menu"]')?.getAttribute("aria-label")).toBe(
     "Ranch hand",
   );
-  const [unpin, move, settings] = menuItems();
+  const items = menuItems();
+  const unpin = items[0]!;
+  const move = items[1]!;
+  const settings = items[2]!;
   expect(move.textContent).toBe("Move to section");
   await key(document.activeElement!, "ArrowDown");
   expect(document.activeElement).toBe(unpin);
@@ -211,7 +215,7 @@ it("opens the assistant menu by keyboard, navigates its actions, and restores ro
 
 it("opens a right-click menu for its own assistant and invokes its settings", async () => {
   await render();
-  const row = container.querySelectorAll<HTMLButtonElement>(".pinned-bot")[1];
+  const row = container.querySelectorAll<HTMLButtonElement>(".pinned-bot")[1]!;
   await act(async () =>
     row.dispatchEvent(
       new MouseEvent("contextmenu", {
@@ -224,7 +228,7 @@ it("opens a right-click menu for its own assistant and invokes its settings", as
     ),
   );
   await settleFocus();
-  await act(async () => menuItems()[2].click());
+  await act(async () => menuItems()[2]!.click());
   expect(props.onBotSettings).toHaveBeenCalledExactlyOnceWith(props.boot.bots[1]);
   expect(props.onSelectBot).not.toHaveBeenCalled();
   expect(document.body.querySelector('[role="menu"]')).toBeNull();
@@ -237,7 +241,7 @@ it("moves an assistant to one home section from its menu, or starts a new sectio
   };
   await render();
   const openSubmenu = async () => {
-    const row = container.querySelectorAll<HTMLButtonElement>(".pinned-bot")[1];
+    const row = container.querySelectorAll<HTMLButtonElement>(".pinned-bot")[1]!;
     await act(async () =>
       row.dispatchEvent(
         new MouseEvent("contextmenu", {
@@ -263,7 +267,7 @@ it("moves an assistant to one home section from its menu, or starts a new sectio
     ["None", "false"],
     ["✓Around the house", "true"],
   ]);
-  await act(async () => choices[0].click());
+  await act(async () => choices[0]!.click());
   expect(props.onMoveToSection).toHaveBeenCalledExactlyOnceWith(props.boot.bots[1], null);
   await settleFocus();
   expect(document.body.querySelector('[role="menu"]')).toBeNull();

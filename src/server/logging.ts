@@ -35,7 +35,7 @@ export function loggerOptions(level: LogLevel, stream?: { write(line: string): v
       serializers: {
         req: (req: { method: string; url: string }) => ({
           method: req.method,
-          url: req.url.split("?")[0],
+          url: req.url.split("?")[0] ?? req.url,
         }),
         error: (value: unknown) => (value instanceof Error ? safeError(value) : value),
       },
@@ -53,11 +53,15 @@ export function safeError(error: unknown) {
     message: error.message.slice(0, 300),
     ...(typeof statusCode === "number" ? { statusCode } : {}),
     ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
-    stack: error.stack
-      ?.split("\n")
-      .slice(1, 9)
-      .map((line) => line.trim())
-      .join("\n"),
+    ...(error.stack
+      ? {
+          stack: error.stack
+            .split("\n")
+            .slice(1, 9)
+            .map((line) => line.trim())
+            .join("\n"),
+        }
+      : {}),
   };
 }
 
@@ -85,7 +89,7 @@ export class FailureTracker {
   lastSuccessAt?: number;
   lastFailureAt?: number;
   lastError?: string;
-  failingSince?: number;
+  failingSince?: number | undefined;
   consecutiveFailures = 0;
   private remindedAt = 0;
   constructor(

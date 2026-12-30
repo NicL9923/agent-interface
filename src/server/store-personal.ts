@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ReadPosition } from "../shared/api.js";
 import type { SavedItem } from "../shared/discovery.js";
 import type { ReplyCardState } from "../shared/reply-cards.js";
 import { defaultPreferences, type Preferences } from "../shared/types.js";
@@ -14,7 +15,7 @@ export class PersonalRepository {
     const row = this.db.prepare("SELECT value FROM preferences WHERE user_id=?").get(id) as
       | { value: string }
       | undefined;
-    return row ? JSON.parse(row.value) : structuredClone(defaultPreferences);
+    return row ? (JSON.parse(row.value) as Preferences) : structuredClone(defaultPreferences);
   }
   savePreferences(id: string, value: Preferences) {
     this.db
@@ -32,11 +33,11 @@ export class PersonalRepository {
     });
   }
   // Drafts go through draft() and saveDraft() so every change advances the revision.
-  personal(table: "read_positions", userId: string, botId: string) {
+  personal(table: "read_positions", userId: string, botId: string): ReadPosition | null {
     const row = this.db
       .prepare(`SELECT value FROM ${table} WHERE user_id=? AND bot_id=?`)
       .get(userId, botId) as { value: string } | undefined;
-    return row ? JSON.parse(row.value) : null;
+    return row ? (JSON.parse(row.value) as ReadPosition) : null;
   }
   savePersonal(table: "read_positions", userId: string, botId: string, value: unknown) {
     this.db
@@ -51,7 +52,7 @@ export class PersonalRepository {
         "SELECT value FROM card_state WHERE user_id=? AND bot_id=? AND message_id=? AND card_id=?",
       )
       .get(userId, botId, messageId, cardId) as { value: string } | undefined;
-    return row ? JSON.parse(row.value) : { checkedIds: [], notes: {} };
+    return row ? (JSON.parse(row.value) as ReplyCardState) : { checkedIds: [], notes: {} };
   }
   saveCardState(
     userId: string,
@@ -97,7 +98,7 @@ export class PersonalRepository {
       this.db
         .prepare("SELECT value FROM saved_items WHERE user_id=? ORDER BY rowid DESC")
         .all(userId) as { value: string }[]
-    ).map((row) => JSON.parse(row.value));
+    ).map((row) => JSON.parse(row.value) as SavedItem);
   }
   saveItem(userId: string, pointer: Omit<SavedItem, "id" | "createdAt">): SavedItem {
     const normalized =
@@ -109,7 +110,7 @@ export class PersonalRepository {
     const previous = this.db
       .prepare("SELECT value FROM saved_items WHERE user_id=? AND pointer_key=?")
       .get(userId, key) as { value: string } | undefined;
-    if (previous) return JSON.parse(previous.value);
+    if (previous) return JSON.parse(previous.value) as SavedItem;
     const item = { ...normalized, id: randomUUID(), createdAt: new Date().toISOString() };
     this.db
       .prepare("INSERT INTO saved_items VALUES(?,?,?,?)")

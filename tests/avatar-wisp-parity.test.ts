@@ -195,7 +195,7 @@ function samples() {
   const sampleLoop = wispFrame({ variant: "loop", seed: 12, state: "idle", t: 0, still: true });
   const cubicSvg = {
     coreContour: cubicPathToSvgPath(sampleLoop.core.contour),
-    frontStroke: cubicPathToSvgPath(sampleLoop.frontStrokes[0].cubic!),
+    frontStroke: cubicPathToSvgPath(sampleLoop.frontStrokes[0]!.cubic!),
   };
   const sketchEcho = {
     spine: sampleSpine,

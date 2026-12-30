@@ -40,6 +40,7 @@ export function ActionReceipt({
       <ToolCallNote details={details} />
       <pre
         role="region"
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
         tabIndex={0}
         aria-label={`Result from ${toolTitle(call.name)}`}
         className="max-h-[280px] overflow-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere]"

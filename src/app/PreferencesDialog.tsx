@@ -4,7 +4,7 @@ import { Input } from "../components/ui/input";
 import { TimeField } from "../components/TimeField";
 import { SaveRefusal, type Refusal } from "./SaveRefusal";
 import { NativeSelect } from "../components/ui/native-select";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { useCloseRequest, type SheetClose } from "./close-request";
 import type { Bootstrap, Bot, Preferences } from "../shared/types";
@@ -112,6 +112,7 @@ export function PreferencesDialog({
       ["notifications"],
     );
   const [quietError, setQuietError] = useState("");
+  const fieldId = useId();
   // Sign out from the profile menu or the palette opens straight to its confirmation.
   const signOutLabel = "Sign out";
   const [confirmSignOut, setConfirmSignOut] = useState(destination?.kind === "signout");
@@ -288,9 +289,10 @@ export function PreferencesDialog({
 
             <h3 className="settings-heading">Display</h3>
             <div className="settings-group">
-              <label className="settings-row">
+              <label className="settings-row" htmlFor={`${fieldId}-theme`}>
                 <span className="row-label">Appearance</span>
                 <NativeSelect
+                  id={`${fieldId}-theme`}
                   value={prefs.theme}
                   onChange={(event) => save({ theme: event.target.value as Preferences["theme"] })}
                 >
@@ -299,9 +301,10 @@ export function PreferencesDialog({
                   <option value="dark">Dark</option>
                 </NativeSelect>
               </label>
-              <label className="settings-row">
+              <label className="settings-row" htmlFor={`${fieldId}-chat-style`}>
                 <span className="row-label">Chat style</span>
                 <NativeSelect
+                  id={`${fieldId}-chat-style`}
                   value={prefs.chatStyle ?? "bubbles"}
                   onChange={(event) =>
                     save({ chatStyle: event.target.value as "bubbles" | "classic" })
@@ -311,9 +314,10 @@ export function PreferencesDialog({
                   <option value="classic">Classic</option>
                 </NativeSelect>
               </label>
-              <label className="settings-row">
+              <label className="settings-row" htmlFor={`${fieldId}-own-bubble`}>
                 <span className="row-label">Your messages</span>
                 <NativeSelect
+                  id={`${fieldId}-own-bubble`}
                   value={prefs.ownBubble ?? "tint"}
                   onChange={(event) => save({ ownBubble: event.target.value as "tint" | "solid" })}
                 >
@@ -327,9 +331,10 @@ export function PreferencesDialog({
                 checked={prefs.presentation === "advanced"}
                 onChange={(checked) => save({ presentation: checked ? "advanced" : "simple" })}
               />
-              <label className="settings-row">
+              <label className="settings-row" htmlFor={`${fieldId}-start-page`}>
                 <span className="row-label">Start page</span>
                 <NativeSelect
+                  id={`${fieldId}-start-page`}
                   value={prefs.startPage || (prefs.defaultBotId ? "assistant" : "today")}
                   onChange={(event) =>
                     save({ startPage: event.target.value as "today" | "assistant" })
@@ -343,7 +348,17 @@ export function PreferencesDialog({
                 <span className="row-label">Open by default</span>
                 <NativeSelect
                   value={prefs.defaultBotId || ""}
-                  onChange={(event) => save({ defaultBotId: event.target.value || undefined })}
+                  onChange={(event) => {
+                    const nextBotId = event.target.value;
+                    commit(
+                      (value) => {
+                        if (nextBotId) return { ...value, defaultBotId: nextBotId };
+                        const { defaultBotId: _removed, ...rest } = value;
+                        return rest;
+                      },
+                      ["defaultBotId"],
+                    );
+                  }}
                 >
                   <option value="">First assistant</option>
                   {bots.map((bot) => (
@@ -357,11 +372,9 @@ export function PreferencesDialog({
               <NavRow
                 icon="keyboard"
                 label="Keyboard shortcuts"
-                detail={
-                  finePointer
-                    ? `Press ${formatCombo(shortcuts.palette)} for the command palette`
-                    : undefined
-                }
+                {...(finePointer
+                  ? { detail: `Press ${formatCombo(shortcuts.palette)} for the command palette` }
+                  : {})}
                 onClick={onShortcuts}
               />
             </div>
@@ -370,19 +383,25 @@ export function PreferencesDialog({
             <h3 className="settings-heading">Notifications</h3>
             <div className="settings-group">
               <div className="settings-row settings-notifications block [&_.notification-settings]:m-0 [&_.notification-settings]:border-0 [&_.notification-settings]:bg-transparent [&_.notification-settings]:p-0 [&_.notification-settings-header]:flex [&_.notification-settings-header]:items-center [&_.notification-settings-header]:justify-between [&_.notification-settings-header]:gap-3 [&_.notification-settings-header_h3]:m-0 [&_.notification-settings-header_h3]:text-[0.9375rem] [&_.notification-settings-header_h3]:font-normal [&_.notification-settings_p]:mt-1.5 [&_.notification-settings_p]:mb-0 [&_.notification-settings_p]:text-xs [&_.notification-settings_.notification-toggle]:m-0 [&_.notification-settings_.notification-toggle]:flex-row [&_.notification-settings_.notification-toggle]:items-center [&_.notification-settings_.notification-toggle]:gap-2.5 [&_.notification-settings_.notification-toggle]:text-[0.8125rem] [&_.notification-settings_.notification-toggle]:text-muted-text [&_.notification-settings.is-blocked_.notification-toggle]:text-attention [&_.notification-settings.is-blocked_input:disabled]:opacity-100 [&_.notification-toggle_input]:before:hidden">
-                <NotificationSettings
-                  notifications={notifications}
-                  title="This device"
-                  testBotId={prefs.mainBotId || bots[0]?.id}
-                />
+                {(() => {
+                  const testBotId = prefs.mainBotId || bots[0]?.id;
+                  return (
+                    <NotificationSettings
+                      notifications={notifications}
+                      title="This device"
+                      {...(testBotId !== undefined ? { testBotId } : {})}
+                    />
+                  );
+                })()}
               </div>
             </div>
             <h3 className="settings-heading">Notifications on all your devices</h3>
             <div className="settings-group">
               <div className="notification-batching block [&_.settings-footnote]:mx-4 [&_.settings-footnote]:mt-0 [&_.settings-footnote]:mb-2.5">
-                <label className="settings-row">
+                <label className="settings-row" htmlFor={`${fieldId}-batching`}>
                   <span className="row-label">Batching</span>
                   <NativeSelect
+                    id={`${fieldId}-batching`}
                     value={prefs.notifications?.batchMinutes || 0}
                     onChange={(event) => notify({ batchMinutes: Number(event.target.value) })}
                   >
@@ -423,9 +442,10 @@ export function PreferencesDialog({
               />
               {prefs.notifications?.quietStart && (
                 <>
-                  <label className="settings-row">
+                  <label className="settings-row" htmlFor={`${fieldId}-quiet-start`}>
                     <span className="row-label">From</span>
                     <TimeField
+                      id={`${fieldId}-quiet-start`}
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
                       value={prefs.notifications.quietStart}
@@ -433,9 +453,10 @@ export function PreferencesDialog({
                       onCommit={(value) => changeQuietTime("quietStart", value)}
                     />
                   </label>
-                  <label className="settings-row">
+                  <label className="settings-row" htmlFor={`${fieldId}-quiet-end`}>
                     <span className="row-label">Until</span>
                     <TimeField
+                      id={`${fieldId}-quiet-end`}
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
                       value={prefs.notifications.quietEnd ?? ""}
@@ -609,15 +630,18 @@ function Switch({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const id = useId();
   return (
-    <label className="settings-row">
+    <label className="settings-row" htmlFor={id}>
       <span className="row-text">
         <span className="row-label">{label}</span>
         {detail && <small>{detail}</small>}
       </span>
       <Input
+        id={id}
         type="checkbox"
         role="switch"
+        aria-checked={checked}
         className="switch"
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
@@ -932,23 +956,22 @@ function SectionPage({
         {bots.map((bot) => {
           const elsewhere = sectionOf(preferences, bot.id);
           const isMain = preferences.mainBotId === bot.id;
+          const choiceDetail = [
+            elsewhere && elsewhere.id !== section.id ? `In ${elsewhere.name}` : undefined,
+            isMain
+              ? "Main assistant · Pinned on home"
+              : preferences.favorites.includes(bot.id)
+                ? "Pinned on home"
+                : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return (
             <BotChoice
               key={bot.id}
               bot={bot}
               checked={section.botIds.includes(bot.id)}
-              detail={
-                [
-                  elsewhere && elsewhere.id !== section.id ? `In ${elsewhere.name}` : undefined,
-                  isMain
-                    ? "Main assistant · Pinned on home"
-                    : preferences.favorites.includes(bot.id)
-                      ? "Pinned on home"
-                      : undefined,
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || undefined
-              }
+              {...(choiceDetail ? { detail: choiceDetail } : {})}
               onChange={(checked) =>
                 commit(
                   (value) => {

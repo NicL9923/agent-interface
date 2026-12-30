@@ -95,17 +95,21 @@ async function setup(
   const config = loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:", ...env });
   const result = await createApp(config, options.runtime ?? runtime().value, {
     background: false,
-    logStream: options.lines
+    ...(options.lines
       ? {
-          write: (line) => {
-            options.lines!.push(line);
+          logStream: {
+            write: (line: string) => {
+              options.lines!.push(line);
+            },
           },
         }
-      : undefined,
-    metadataProbe: options.metadataProbe,
+      : {}),
+    ...(options.metadataProbe !== undefined ? { metadataProbe: options.metadataProbe } : {}),
     statfs: options.statfs ?? freeSpace(() => 100 * GiB),
-    terminals: options.terminals,
-    eventLoopHistogram: options.eventLoopHistogram,
+    ...(options.terminals !== undefined ? { terminals: options.terminals } : {}),
+    ...(options.eventLoopHistogram !== undefined
+      ? { eventLoopHistogram: options.eventLoopHistogram }
+      : {}),
   });
   apps.push(result.app);
   return result;
@@ -407,10 +411,10 @@ describe("health", () => {
       [`health:terminal:${start}`, "one"],
       [`health:terminal:${start}:recovered`, "one"],
     ]);
-    expect(JSON.parse(alerts[0].payload).body).toBe(
+    expect(JSON.parse(alerts[0]!.payload).body).toBe(
       "The system terminal needs attention. The system terminal service is not running on this host.",
     );
-    expect(JSON.parse(alerts[1].payload).body).toBe("The system terminal is working again.");
+    expect(JSON.parse(alerts[1]!.payload).body).toBe("The system terminal is working again.");
   });
 
   it("checks only completed backups written by the backup tool", async () => {
@@ -444,7 +448,7 @@ describe("health", () => {
       utimesSync(join(daily, leftover + suffix), stale, stale);
     }
     const old = new Date(Date.now() - 37 * hour);
-    utimesSync(join(daily, completed), old, old);
+    utimesSync(join(daily, completed!), old, old);
     expect(await backup()).toEqual({ status: "warn", detail: "Newest daily backup is 37 h old" });
     expect((await app.inject("/api/health/ready")).statusCode).toBe(200);
     // An empty file never counts; a nonempty uncompressed copy from the previous release still does.
@@ -551,7 +555,7 @@ describe("health", () => {
       expect(alerts.map((row) => [row.event_id, row.user_id])).toEqual([
         [`health:disk:${start}`, "one"],
       ]);
-      expect(JSON.parse(alerts[0].payload).body).toBe(
+      expect(JSON.parse(alerts[0]!.payload).body).toBe(
         `Free disk space needs attention. 2.5 GB free at ${dataDir}; minimum 5 GB`,
       );
     });
@@ -712,7 +716,7 @@ describe("health", () => {
     expect(alerts().map((row) => [row.event_id, row.user_id])).toEqual([
       [`health:disk:${start}`, "one"],
     ]);
-    expect(JSON.parse(alerts()[0].payload)).toMatchObject({
+    expect(JSON.parse(alerts()[0]!.payload)).toMatchObject({
       title: "WildBots needs attention",
       url: "/",
       kind: "failed",
@@ -725,7 +729,7 @@ describe("health", () => {
       `health:disk:${start}`,
       `health:disk:${start}:recovered`,
     ]);
-    expect(JSON.parse(alerts()[1].payload)).toMatchObject({
+    expect(JSON.parse(alerts()[1]!.payload)).toMatchObject({
       title: "WildBots recovered",
       body: "Free disk space is working again.",
       kind: "failed",
@@ -782,7 +786,7 @@ describe("logging", () => {
     ]);
     vi.setSystemTime(Date.now() + 10 * minute);
     await app.inject({ url: "/api/bots", headers });
-    expect(JSON.parse(lines[2])).toMatchObject({
+    expect(JSON.parse(lines[2]!)).toMatchObject({
       msg: "Request failure repeated",
       route: "GET /api/bots",
       repeats: 3,
@@ -807,7 +811,7 @@ describe("logging", () => {
     const { app } = await setup({ LOG_LEVEL: "info" }, { runtime: failing.value, lines });
     const headers = await login(app);
     expect((await app.inject({ url: "/api/bots", headers })).statusCode).toBe(502);
-    expect(JSON.parse(lines[0]).error).toMatchObject({
+    expect(JSON.parse(lines[0]!).error).toMatchObject({
       type: "Error",
       message: "The runtime rejected the request",
     });

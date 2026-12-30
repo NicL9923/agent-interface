@@ -83,7 +83,8 @@ export function firstMessageBelow(
     high = items.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (below(items[middle])) high = middle;
+    const item = items[middle];
+    if (item && below(item)) high = middle;
     else low = middle + 1;
   }
   return items[low];
@@ -158,10 +159,10 @@ export function useConversation(
   const positionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The position last sent, so returning to an earlier one while a save is in flight is sent too.
   const lastSavedPosition = useRef<{
-    userId?: string;
+    userId?: string | undefined;
     botId: string;
     scrollTop: number;
-    messageId?: string;
+    messageId?: string | undefined;
   } | null>(null);
   const userIdRef = useRef(userId);
   useInsertionEffect(() => {
@@ -190,12 +191,12 @@ export function useConversation(
    */
   const sendAnchor = useRef<{
     known: Set<string>;
-    requestId?: string;
-    messageId?: string;
-    id?: string;
-    guess?: string;
-    filled?: Element;
-    content?: number;
+    requestId?: string | undefined;
+    messageId?: string | undefined;
+    id?: string | undefined;
+    guess?: string | undefined;
+    filled?: Element | undefined;
+    content?: number | undefined;
   } | null>(null);
   // Where a scroll event last left the transcript, so reading upward can be told from growth.
   const lastTop = useRef(0);
@@ -625,7 +626,7 @@ export function useConversation(
   }, [botId, userId, holdPlace]);
 
   // Only a change from one known session to another rebinds: a first value, or none, is not a new session.
-  const bound = useRef<{ botId: string; sessionId?: string }>(undefined);
+  const bound = useRef<{ botId: string; sessionId?: string | undefined }>(undefined);
   useEffect(() => {
     const previous = bound.current;
     bound.current = { botId, sessionId };
@@ -900,7 +901,7 @@ export function useConversation(
   };
   const listen = (element: HTMLElement) => {
     const input = (event: Event) => {
-      const intent = scrollIntent(event as WheelEvent);
+      const intent = scrollIntent(event);
       if (!intent) return;
       intend(intent);
       sizeTurns();
@@ -1121,7 +1122,7 @@ export function useConversation(
         lastSavedPosition.current = sent;
       void request("PUT /bots/:id/read-position", {
         params: { id: positionBot },
-        body: { scrollTop: top, messageId },
+        body: { scrollTop: top, ...(messageId !== undefined ? { messageId } : {}) },
       }).catch(() => {
         if (lastSavedPosition.current === sent) lastSavedPosition.current = null;
       });

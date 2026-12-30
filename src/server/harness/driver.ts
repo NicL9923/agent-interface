@@ -158,32 +158,32 @@ export interface HarnessSessionSpec {
   /** WildBots-owned logical session ID. */
   sessionKey: string;
   /** Provider-specific session/thread ID to resume when continuing a live thread. */
-  resumeSessionId?: string;
+  resumeSessionId?: string | undefined;
   cwd: string;
   /** Optional Unix user account for per-owner isolation when spawning the child process. */
-  osUser?: string;
+  osUser?: string | undefined;
   model: string;
-  provider?: string;
-  reasoning?: string;
-  speed?: string;
+  provider?: string | undefined;
+  reasoning?: string | undefined;
+  speed?: string | undefined;
   /** Generated system/developer instructions (persona + memory/skills bootstrap). */
-  systemPrompt?: string;
+  systemPrompt?: string | undefined;
   /** Scoped MCP servers to attach to this harness session (including WildBots local MCP). */
-  mcpServers?: HarnessMcpServerSpec[];
+  mcpServers?: HarnessMcpServerSpec[] | undefined;
   /** Explicit non-secret or API-key env overrides for this session. */
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /**
    * Ambient variable names the harness process must not inherit, such as a host `OPENAI_API_KEY`
    * that would silently flip a subscription session onto API billing. Never removes `env` keys.
    */
-  unsetEnv?: string[];
+  unsetEnv?: string[] | undefined;
   /** When true, run without interactive tool/command approval prompts. */
   fullPermissions: boolean;
   /**
    * The session only reads its prompt and answers: the driver turns off every tool it can. Set with
    * no `mcpServers` and without `fullPermissions`.
    */
-  noTools?: true;
+  noTools?: true | undefined;
 }
 
 export interface HarnessAttachment {
@@ -207,7 +207,7 @@ export const MODEL_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 export function normalizeModelImageMime(mime: string): string | undefined {
-  const base = mime.split(";", 1)[0]!.trim().toLowerCase();
+  const base = (mime.split(";", 1)[0] ?? "").trim().toLowerCase();
   return MODEL_IMAGE_MIME_TYPES.has(base) ? base : undefined;
 }
 
@@ -297,11 +297,11 @@ export function isQuotaOrRateLimitMessage(text: string | undefined): boolean {
 }
 
 export interface UsageCountsInput {
-  inputTokens?: number | null;
-  outputTokens?: number | null;
-  contextTokens?: number | null;
-  contextWindow?: number | null;
-  cachedInputTokens?: number | null;
+  inputTokens?: number | null | undefined;
+  outputTokens?: number | null | undefined;
+  contextTokens?: number | null | undefined;
+  contextWindow?: number | null | undefined;
+  cachedInputTokens?: number | null | undefined;
 }
 
 export interface SanitizedUsage {
@@ -347,10 +347,10 @@ export interface HarnessTurnInput {
 
 export interface HarnessQuestion {
   id: string;
-  header?: string;
+  header?: string | undefined;
   question: string;
-  options?: string[];
-  multiple?: boolean;
+  options?: string[] | undefined;
+  multiple?: boolean | undefined;
 }
 
 /** A provider's own estimate of what it used. */
@@ -385,21 +385,21 @@ export type HarnessEvent =
       turnId: string;
       callId: string;
       name: string;
-      arguments?: string;
+      arguments?: string | undefined;
     }
   | {
       type: "tool.completed";
       turnId: string;
       callId: string;
       name: string;
-      output?: string;
-      error?: string;
+      output?: string | undefined;
+      error?: string | undefined;
     }
   | {
       type: "question.asked";
       turnId: string;
       requestId: string;
-      title?: string;
+      title?: string | undefined;
       prompt: string;
       questions: HarnessQuestion[];
     }
@@ -413,21 +413,21 @@ export type HarnessEvent =
       type: "usage.reported";
       turnId: string;
       /** Cumulative turn totals by default; `"delta"` adds input/output tokens to the turn total. */
-      mode?: "cumulative" | "delta";
+      mode?: "cumulative" | "delta" | undefined;
       /** Input not read from the provider's cache, including cache writes. */
-      inputTokens?: number;
+      inputTokens?: number | undefined;
       /** Input read from the provider's cache, where the provider tells them apart. */
-      cachedInputTokens?: number;
-      outputTokens?: number;
-      contextTokens?: number;
-      contextWindow?: number;
-      cost?: UsageCost;
+      cachedInputTokens?: number | undefined;
+      outputTokens?: number | undefined;
+      contextTokens?: number | undefined;
+      contextWindow?: number | undefined;
+      cost?: UsageCost | undefined;
     }
   | {
       type: "turn.completed";
       turnId: string;
-      text?: string;
-      stopReason?: "end_turn" | "interrupted" | "error";
+      text?: string | undefined;
+      stopReason?: "end_turn" | "interrupted" | "error" | undefined;
     }
   | {
       type: "turn.failed";
@@ -439,11 +439,11 @@ export type HarnessEvent =
        * like a failed resumed session and retries on a fresh session with history. Also set when
        * the provider will refuse this conversation from now on, so the next turn starts fresh.
        */
-      resumeFailed?: boolean;
+      resumeFailed?: boolean | undefined;
     }
   | {
       type: "session.closed";
-      reason?: string;
+      reason?: string | undefined;
       unexpected: boolean;
     };
 
@@ -468,17 +468,17 @@ export interface HarnessProbeResult {
  */
 export interface HarnessAuthContext {
   /** Stable per-account key (for example a credential ID). Omitted means the host default login. */
-  cacheKey?: string;
-  env?: Record<string, string>;
-  unsetEnv?: string[];
-  osUser?: string;
+  cacheKey?: string | undefined;
+  env?: Record<string, string> | undefined;
+  unsetEnv?: string[] | undefined;
+  osUser?: string | undefined;
 }
 
 export interface HarnessAuthStatus {
   state: "connected" | "signed_out" | "invalid" | "unavailable";
   /** Non-secret account label such as an email or plan name. */
-  accountLabel?: string;
-  detail?: string;
+  accountLabel?: string | undefined;
+  detail?: string | undefined;
 }
 
 export type HarnessLoginFlow =

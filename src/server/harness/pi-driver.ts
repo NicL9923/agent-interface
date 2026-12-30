@@ -103,7 +103,7 @@ function providerName(id: string): string {
     id
       .split(/[-_]/)
       .filter(Boolean)
-      .map((part) => part[0]!.toUpperCase() + part.slice(1))
+      .map((part) => (part[0]?.toUpperCase() ?? "") + part.slice(1))
       .join(" ")
   );
 }
@@ -265,8 +265,8 @@ interface PiRpcProcessOptions {
   args: string[];
   cwd: string;
   env: ChildEnv;
-  trustedInternalEnv?: Record<string, string>;
-  osUser?: string;
+  trustedInternalEnv?: Record<string, string> | undefined;
+  osUser?: string | undefined;
   requestTimeoutMs: number;
   onRecord: (record: PiRecord) => void;
   onExit: (detail: string) => void;
@@ -744,7 +744,7 @@ interface PiSessionInit {
   command: string;
   args: string[];
   env: ChildEnv;
-  trustedInternalEnv?: Record<string, string>;
+  trustedInternalEnv?: Record<string, string> | undefined;
   tempDir: string | undefined;
   requestTimeoutMs: number;
   terminationGraceMs: number;

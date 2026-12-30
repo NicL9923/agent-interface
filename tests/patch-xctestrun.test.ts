@@ -48,7 +48,7 @@ describe("patch-xctestrun.mjs", () => {
     };
     patch(run, 30);
     patch(run, 15);
-    const target = run.TestConfigurations[0].TestTargets[0] as Record<string, unknown>;
+    const target = run.TestConfigurations[0]!.TestTargets[0] as Record<string, unknown>;
     expect(target.CommandLineArguments).toEqual(["-XCTCrashReportCollectionTimeout", "15"]);
     expect(
       (target.EnvironmentVariables as Record<string, string>).XCTCrashReportCollectionTimeout,
@@ -75,14 +75,14 @@ describe("patch-xctestrun.mjs", () => {
         string,
         Record<string, unknown>
       >;
-      expect(parsedCopy.AgentInterfaceUITests.EnvironmentVariables).toEqual({
+      expect(parsedCopy.AgentInterfaceUITests!.EnvironmentVariables).toEqual({
         XCTCrashReportCollectionTimeout: "15",
       });
       const parsedSource = parsePlistXml(readFileSync(source, "utf8")) as Record<
         string,
         Record<string, unknown>
       >;
-      expect(parsedSource.AgentInterfaceUITests.EnvironmentVariables).toBeUndefined();
+      expect(parsedSource.AgentInterfaceUITests!.EnvironmentVariables).toBeUndefined();
 
       mkdirSync(join(dir, "elsewhere"));
       for (const destination of [join(dir, "elsewhere", "App.xctestrun"), source]) {

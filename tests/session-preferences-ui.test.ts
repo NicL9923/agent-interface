@@ -41,14 +41,14 @@ beforeEach(() => {
 
 it("holds back preferences from a read that overlapped a save, then takes them from the next identical read", async () => {
   let served = bootstrap([]);
-  vi.mocked(api).mockImplementation(async () => served as never);
+  vi.mocked(api).mockImplementation(async () => served);
   await act(async () => root.render(createElement(Harness)));
   expect(session.boot?.preferences.favorites).toEqual([]);
   let finish!: (value: Preferences) => void;
   vi.mocked(write).mockImplementation(
     () =>
       new Promise((resolve) => {
-        finish = resolve as never;
+        finish = resolve;
       }),
   );
   let saving!: Promise<unknown>;
@@ -87,14 +87,14 @@ describe("a server that predates partial saves", () => {
   } as Preferences;
   const start = async (refusal: ApiError) => {
     let served = bootstrap([]);
-    vi.mocked(api).mockImplementation(async () => served as never);
+    vi.mocked(api).mockImplementation(async () => served);
     await act(async () => root.render(createElement(Harness)));
     // Another device saved since this tab read its copy.
     served = { ...bootstrap([]), preferences: phone };
     vi.mocked(api).mockClear();
     vi.mocked(write)
       .mockRejectedValueOnce(refusal)
-      .mockImplementation(async (_path, value) => value as never);
+      .mockImplementation(async (_path, value) => value);
     await act(async () => {
       await session.editPreferences(
         (value) => ({ ...value, favorites: ["ranch hand"] }),

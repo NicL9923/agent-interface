@@ -81,7 +81,9 @@ function rowGestures(open: (row: HTMLElement, x: number, y: number) => void) {
       openedByTouch = false;
       loadBotMenu().catch(() => {});
       if (event.touches.length !== 1) return;
-      const { clientX: x, clientY: y } = event.touches[0];
+      const touch = event.touches[0];
+      if (!touch) return;
+      const { clientX: x, clientY: y } = touch;
       const row = event.currentTarget;
       press = { x, y, timer: window.setTimeout(() => openFromTouch(row, x, y), LONG_PRESS_MS) };
     },
@@ -89,7 +91,8 @@ function rowGestures(open: (row: HTMLElement, x: number, y: number) => void) {
       const touch = event.touches[0];
       if (
         press &&
-        (event.touches.length !== 1 ||
+        (!touch ||
+          event.touches.length !== 1 ||
           Math.abs(touch.clientX - press.x) > MOVE_TOLERANCE ||
           Math.abs(touch.clientY - press.y) > MOVE_TOLERANCE)
       )

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asciiBundle } from "./ascii-bundle.mjs";
-import { ensurePinnedBun } from "./pinned-bun.mjs";
+import { ensurePinnedBun } from "./pinned-bun.ts";
 
 const root = new URL("../", import.meta.url);
 const outdir = new URL("dist/server/", root);

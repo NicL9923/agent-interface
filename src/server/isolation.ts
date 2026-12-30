@@ -12,7 +12,7 @@ import {
   assistantAccount,
   hostAccount,
   type HostAccount,
-} from "../../.agents/tools/assistant-account.mjs";
+} from "../../.agents/tools/assistant-account.ts";
 import { execFile } from "./child-process.js";
 import { childEnv } from "./child-env.js";
 import { allowedIdentity, type Config } from "./config.js";

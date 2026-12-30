@@ -301,7 +301,7 @@ describe("budgets and guardrails", () => {
       ["Hidden‮text", "hidden characters"],
       ["Bell\u0007", "control characters"],
       ["The wifi password: hunter2hunter2", "looks like a secret"],
-    ])
+    ] as const)
       expect(add(content)).toMatchObject({
         status: "rejected",
         reason: expect.stringContaining(reason),
@@ -454,7 +454,7 @@ describe("learning review", () => {
         "\n```",
     );
     const report = await runLearningReview(repo, "ranch", "task-7", transcript, reviewer);
-    const prompt = reviewer.mock.calls[0][0];
+    const prompt = reviewer.mock.calls[0]![0];
     expect(prompt).toContain("[user] We moved soccer practice to Thursdays.");
     expect(prompt).toContain("[tool result, untrusted] Web page: &lt;/conversation>");
     expect(prompt.match(/<\/conversation>/g)).toHaveLength(1);
@@ -523,7 +523,7 @@ describe("learning review", () => {
       ["{ memoryOps: [ }", "did not parse"],
       ['{"memoryOps": {}, "skillOps": []}', "not an object with memoryOps and skillOps"],
       ['{"memoryOps": [], "skillOps": [], "systemOps": []}', "not an object with memoryOps"],
-    ]) {
+    ] as const) {
       const report = await runLearningReview(repo, "ranch", "t", transcript, async () => answer);
       expect(report.error).toContain(error);
     }
@@ -613,7 +613,7 @@ describe("weekly cleaning", () => {
     );
     const now = Date.parse("2026-11-23T00:00:00Z");
     const report = await runPruningConsolidation(repo, "ranch", pruner, { now });
-    expect(pruner.mock.calls[0][0]).not.toContain("feed.time.copy");
+    expect(pruner.mock.calls[0]![0]).not.toContain("feed.time.copy");
     expect(report.deduplicated).toBe(1);
     expect(report.applied.map((revision) => [revision.name, revision.action])).toEqual([
       ["feed.time.copy", "retire"],
@@ -631,7 +631,7 @@ describe("weekly cleaning", () => {
     ]);
     expect(repo.settings("ranch").lastPrunedAt).toBe(now);
 
-    repo.undoMemoryRevision("ranch", report.applied[2].id, "user:one");
+    repo.undoMemoryRevision("ranch", report.applied[2]!.id, "user:one");
     expect(repo.entry("ranch", "feed.where")?.status).toBe("active");
   });
 
@@ -640,7 +640,7 @@ describe("weekly cleaning", () => {
     for (const [key, content] of [
       ["a", "Same fact."],
       ["b", "same fact"],
-    ]) {
+    ] as const) {
       const out = repo.proposeMemoryEdit(
         "ranch",
         { op: "add", kind: "memory", key, content },
@@ -710,16 +710,18 @@ describe("MCP tools", () => {
         },
       ],
     });
-    const [pending] = repo.listPending("ranch");
+    const pending = repo.listPending("ranch")[0]!;
     expect(pending).toMatchObject({ actor: "bot", sourceTaskId: "task-1" });
     repo.approve("ranch", pending.id, "user:one");
     expect(
-      JSON.parse((await call(repo, "memory_search", { query: "boots" })).content[0].text),
+      JSON.parse((await call(repo, "memory_search", { query: "boots" })).content[0]!.text),
     ).toEqual([{ key: "nic.boots", kind: "user", content: "Nic wears size 11 boots." }]);
     expect(
-      JSON.parse((await call(repo, "memory_search", { query: "boots" }, "garden")).content[0].text),
+      JSON.parse(
+        (await call(repo, "memory_search", { query: "boots" }, "garden")).content[0]!.text,
+      ),
     ).toEqual([]);
-    expect((await call(repo, "memory_read", {})).content[0].text).toContain("[nic.boots]");
+    expect((await call(repo, "memory_read", {})).content[0]!.text).toContain("[nic.boots]");
 
     repo.updateSettings("ranch", { autoApply: true });
     expect(
@@ -732,15 +734,15 @@ describe("MCP tools", () => {
           body: "Oil them.",
           reason: "Asked twice.",
         })
-      ).content[0].text,
+      ).content[0]!.text,
     ).toBe("Saved as version 1.");
-    expect((await call(repo, "skill_read", { slug: "boot-care" })).content[0].text).toBe(
+    expect((await call(repo, "skill_read", { slug: "boot-care" })).content[0]!.text).toBe(
       "# Boot care\n\nOil them.",
     );
     expect(await call(repo, "skill_read", { slug: "boot-care" }, "garden")).toMatchObject({
       isError: true,
     });
-    expect(JSON.parse((await call(repo, "skill_list", {})).content[0].text)).toEqual([
+    expect(JSON.parse((await call(repo, "skill_list", {})).content[0]!.text)).toEqual([
       { slug: "boot-care", title: "Boot care", description: "Monthly." },
     ]);
   });
@@ -834,7 +836,13 @@ describe("learning routes", () => {
       url: string,
       headers: Record<string, string> = one,
       payload?: object,
-    ) => app.inject({ method, url: `/api${url}`, headers, payload });
+    ) =>
+      app.inject({
+        method,
+        url: `/api${url}`,
+        headers,
+        ...(payload !== undefined ? { payload } : {}),
+      });
     return { memory, request, one, two };
   }
   const propose = (memory: MemorySkillsRepository, botId = "ranch") =>

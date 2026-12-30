@@ -106,28 +106,28 @@ beforeEach(() => {
   };
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async <T>(path: string) => {
-      if (path === "/bootstrap?roster=lean") return boot as T;
+    .mockImplementation(async (path: string) => {
+      if (path === "/bootstrap?roster=lean") return boot;
       if (path.startsWith("/bots/shared/conversation?")) {
         if (held) await held;
         if (failure) throw failure;
-        return conversation as T;
+        return conversation;
       }
-      if (path === "/bots/shared/draft") return { text: "", attachments: [] } as T;
-      if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] } as T;
-      if (path === "/groups") return { supported: true, canSend: true, rooms: [] } as T;
+      if (path === "/bots/shared/draft") return { text: "", attachments: [] };
+      if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] };
+      if (path === "/groups") return { supported: true, canSend: true, rooms: [] };
       // A form card looks up its own unsent request; the server answers an ID it never saw as uncertain.
       if (path.startsWith("/submissions/"))
-        return { requestId: path.slice("/submissions/".length), status: "uncertain" } as T;
+        return { requestId: path.slice("/submissions/".length), status: "uncertain" };
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);
     });
   vi.mocked(write)
     .mockReset()
-    .mockImplementation(async <T>(path: string, body: unknown, method = "POST") => {
+    .mockImplementation(async (path: string, body: unknown, method = "POST") => {
       // Presence and device activity report on their own schedule; any other write is a test failure.
       if (method === "PUT" && (path === "/bots/shared/presence" || path === "/devices/activity"))
-        return {} as T;
+        return {};
       // A typed draft saves itself, and the server answers the copy it kept under the next revision.
       if (method === "PUT" && path === "/bots/shared/draft") {
         const { text, attachments } = body as { text: string; attachments: [] };
@@ -137,7 +137,7 @@ beforeEach(() => {
           revision: ++draftRevision,
           reason: "edit",
           sentRevision: 0,
-        } as T;
+        };
       }
       unexpected.push(`${method} ${path}`);
       throw new Error(`This test serves no ${method} ${path}`);
@@ -323,19 +323,18 @@ describe("a failed conversation read", () => {
             messages: [{ id: "other-answer", role: "assistant", text: "Other's answer" }],
             files: [],
             activity: { state: "idle" },
-          } as T;
+          };
         }
-        if (path === "/bots/other/draft") return { text: "", attachments: [] } as T;
-        if (path === "/bots/other/routine-runs") return { runs: [], unavailable: [] } as T;
+        if (path === "/bots/other/draft") return { text: "", attachments: [] };
+        if (path === "/bots/other/routine-runs") return { runs: [], unavailable: [] };
         return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
       });
       const send = vi.mocked(write).getMockImplementation()!;
       vi.mocked(write).mockImplementation(
         async <T>(path: string, body: unknown, method = "POST") => {
-          if (method === "PUT" && path === "/bots/other/presence") return {} as T;
+          if (method === "PUT" && path === "/bots/other/presence") return {};
           // Leaving a chat saves where the reader was, and the server answers the position it kept.
-          if (method === "PUT" && /^\/bots\/(shared|other)\/read-position$/.test(path))
-            return body as T;
+          if (method === "PUT" && /^\/bots\/(shared|other)\/read-position$/.test(path)) return body;
           return (send as (path: string, body: unknown, method: string) => Promise<T>)(
             path,
             body,

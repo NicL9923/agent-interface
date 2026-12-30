@@ -1,4 +1,4 @@
-import type { FormEvent, ReactNode } from "react";
+import type { ReactNode, SubmitEvent } from "react";
 import type { Bootstrap, Bot } from "../../shared/types";
 import type { BotForm } from "../harness";
 import type { useCatalogDraft } from "../use-catalog-draft";
@@ -31,7 +31,7 @@ export function BehaviorSection({
   skillsDraft: ReturnType<typeof useCatalogDraft>;
   unavailableConfig: ReactNode;
   unavailableSkills: ReactNode;
-  onSubmit: (event: FormEvent) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   onModelChange: () => void;
   onFavoritesSaved: () => void;
 }) {

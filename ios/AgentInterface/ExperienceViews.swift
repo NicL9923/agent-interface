@@ -31,14 +31,10 @@ enum EventCopy {
   }
   private static let replied = " replied"
   private static let outcomeTitles = ["failed": "Reply failed", "interrupted": "Reply interrupted"]
-  // Events stored before the native runtime keep these titles until the 30-day event retention
-  // drops them. Safe to remove after 2026-12-26.
-  private static let legacyTitles: Set<String> = ["Hermes completed", "Hermes failed", "Hermes interrupted"]
   /// Whether a title only says how a chat turn ended. A reply title carries the name the assistant
   /// had then, so any name matches: stored events outlive renames.
   static func isOutcomeTitle(_ event: TodayEvent) -> Bool {
     if event.routineId != nil { return false }
-    if legacyTitles.contains(event.title) { return true }
     if event.kind == "completed" { return event.title.count > replied.count && event.title.hasSuffix(replied) }
     return outcomeTitles[event.kind] == event.title
   }

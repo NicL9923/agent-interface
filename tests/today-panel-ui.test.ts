@@ -197,13 +197,13 @@ describe("TodayPanel recap and attention overview", () => {
       ".today-attention-list .today-row",
     );
     expect(requests).toHaveLength(2);
-    expect(requests[0].querySelector("strong")?.textContent).toBe("Add the gate reminder?");
-    expect(requests[0].textContent).toContain("Ranch · Question");
-    expect(requests[1].textContent).toContain("Bookkeeper · Secure request");
-    expect(requests[1].querySelector(".today-row-action")?.textContent).toBe("Review");
+    expect(requests[0]!.querySelector("strong")?.textContent).toBe("Add the gate reminder?");
+    expect(requests[0]!.textContent).toContain("Ranch · Question");
+    expect(requests[1]!.textContent).toContain("Bookkeeper · Secure request");
+    expect(requests[1]!.querySelector(".today-row-action")?.textContent).toBe("Review");
     expect(container.querySelectorAll(".today-row")).toHaveLength(3);
     expect(container.querySelector(".today-summary")?.textContent).toContain("1 working now");
-    await act(async () => requests[1].click());
+    await act(async () => requests[1]!.click());
     expect(onOpen).toHaveBeenCalledWith("secure");
   });
   it("titles a question with what is asked, not the harness's header", async () => {
@@ -294,7 +294,7 @@ describe("TodayPanel recap and attention overview", () => {
       ],
     });
     await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
-    const summary = container.querySelector(".today-summary")!.textContent!;
+    const summary = container.querySelector(".today-summary")!.textContent;
     expect(summary).toContain("3 things need you");
     expect(summary).toContain("1 follow-up due");
     expect(summary).toContain("2 problems");

@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
-      const path = url.split("?")[0];
+      const path = url.split("?")[0]!;
       reads.push(path);
       if (network === "down") throw new TypeError("Failed to fetch");
       if (network === "proxy only") return new Response("", { status: 502 });

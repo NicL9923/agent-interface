@@ -15,14 +15,14 @@ export const GROUP_WATCHED_ROOMS = 24;
 type Listener = (state: GroupState) => void;
 type Room = {
   listeners: Set<Listener>;
-  timer?: NodeJS.Timeout;
-  wakeTimer?: NodeJS.Timeout;
-  unwatch?: () => void;
+  timer?: NodeJS.Timeout | undefined;
+  wakeTimer?: NodeJS.Timeout | undefined;
+  unwatch?: (() => void) | undefined;
   polling: boolean;
   dirty: boolean;
   delay: number;
   generation: number;
-  seen?: string;
+  seen?: string | undefined;
 };
 
 /**
@@ -67,14 +67,13 @@ export class GroupWatch {
         "Too many group chats are open for you at once. Close one in another tab or device, then try again.",
       );
     let room = this.rooms.get(roomId);
-    if (!room && this.rooms.size >= GROUP_WATCHED_ROOMS)
-      throw httpError(
-        429,
-        "Too many group chats are open in this household right now. Try again once one closes.",
-      );
-    let unwatch: (() => void) | undefined;
     if (!room) {
-      unwatch = this.runtime.watchGroup?.(roomId, () => this.notify(roomId));
+      if (this.rooms.size >= GROUP_WATCHED_ROOMS)
+        throw httpError(
+          429,
+          "Too many group chats are open in this household right now. Try again once one closes.",
+        );
+      const unwatch = this.runtime.watchGroup?.(roomId, () => this.notify(roomId));
       room = {
         listeners: new Set(),
         unwatch,
@@ -86,10 +85,11 @@ export class GroupWatch {
       this.rooms.set(roomId, room);
       this.schedule(roomId, room, 0);
     }
+    const activeRoom = room;
     this.owners.set(owner, held + 1);
     // Each watch is its own entry, so two streams sharing a listener still count and leave separately.
     const entry: Listener = (state) => listener(state);
-    room.listeners.add(entry);
+    activeRoom.listeners.add(entry);
     let ended = false;
     return () => {
       if (ended) return;
@@ -98,11 +98,16 @@ export class GroupWatch {
       if (left > 0) this.owners.set(owner, left);
       else this.owners.delete(owner);
       const current = this.rooms.get(roomId);
-      if (current !== room || !room.listeners.delete(entry) || room.listeners.size) return;
-      clearTimeout(room.timer);
-      clearTimeout(room.wakeTimer);
-      room.unwatch?.();
-      room.generation++;
+      if (
+        current !== activeRoom ||
+        !activeRoom.listeners.delete(entry) ||
+        activeRoom.listeners.size
+      )
+        return;
+      clearTimeout(activeRoom.timer);
+      clearTimeout(activeRoom.wakeTimer);
+      activeRoom.unwatch?.();
+      activeRoom.generation++;
       this.rooms.delete(roomId);
     };
   }

@@ -179,7 +179,7 @@ export function extractAntigravityInlineError(text: string): string | undefined 
   if (!trimmed || trimmed.length > 512 || trimmed.includes("\n\n")) return undefined;
   const match = INLINE_ERROR_BANNER.exec(trimmed);
   if (!match) return undefined;
-  const detail = match[1]!.trim();
+  const detail = match[1]?.trim();
   if (!detail || (!INLINE_ERROR_DETAIL.test(detail) && !isQuotaOrRateLimitMessage(detail)))
     return undefined;
   return detail;
@@ -369,13 +369,13 @@ interface ActiveTurn {
   streamed: boolean;
   sent: boolean;
   cancelling: boolean;
-  logWatcher?: ReturnType<typeof setInterval>;
-  unsettledReplyTimer?: ReturnType<typeof setTimeout>;
-  wakeUnrequestedCancelGrace?: () => void;
+  logWatcher?: ReturnType<typeof setInterval> | undefined;
+  unsettledReplyTimer?: ReturnType<typeof setTimeout> | undefined;
+  wakeUnrequestedCancelGrace?: (() => void) | undefined;
   logOffset: number;
   logRemainder: string;
   rateLimitRetries: number;
-  checkOutcome?: AntigravityOutcomeChecker;
+  checkOutcome?: AntigravityOutcomeChecker | undefined;
   /** Commands an earlier turn left running. */
   carried: ReadonlySet<string>;
   /** Counts what the agent did, so a check can tell that something happened while it read. */
@@ -600,17 +600,18 @@ function decodeMultiChoiceItems(
 function sortNumericQuestionFields<T extends { readonly id: string }>(entries: readonly T[]): T[] {
   const numericIndices: number[] = [];
   const numericItems: { readonly num: number; readonly item: T }[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const match = QUESTION_ID_NUMERIC.exec(entries[i]!.id);
+  for (const [i, entry] of entries.entries()) {
+    const match = QUESTION_ID_NUMERIC.exec(entry.id);
     if (!match) continue;
     numericIndices.push(i);
-    numericItems.push({ num: Number(match[1]), item: entries[i]! });
+    numericItems.push({ num: Number(match[1]), item: entry });
   }
   if (numericItems.length <= 1) return [...entries];
   numericItems.sort((a, b) => a.num - b.num);
   const result = [...entries];
-  for (let i = 0; i < numericIndices.length; i += 1) {
-    result[numericIndices[i]!] = numericItems[i]!.item;
+  for (const [i, targetIndex] of numericIndices.entries()) {
+    const sorted = numericItems[i];
+    if (sorted) result[targetIndex] = sorted.item;
   }
   return result;
 }
@@ -829,22 +830,22 @@ class AntigravitySession implements HarnessSession {
   private readonly listeners = new Set<(event: HarnessEvent) => void>();
   private readonly questions = new Map<string, ReplyToQuestion>();
   private state: ClientState;
-  private turn?: ActiveTurn;
-  private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }>;
+  private turn?: ActiveTurn | undefined;
+  private closedEvent?: Extract<HarnessEvent, { type: "session.closed" }> | undefined;
   private closing = false;
   private nextQuestion = 0;
-  private systemPrompt?: string;
+  private systemPrompt?: string | undefined;
   /** Tool calls the current process has not finished, across turns. */
   private readonly running = new Map<string, AcpObject>();
   private agentStartedAt = Date.now();
   /** Background work outlived its hold. It is left running, and no later turn waits for it. */
-  private abandonedAt?: number;
+  private abandonedAt?: number | undefined;
   /** Commands left running by such a hold. */
   private readonly abandoned = new Set<string>();
   /** The last turn left an open prompt or work behind that can still make the agent speak. */
   private promptOpen = false;
   /** What it said since, for the next turn to show. */
-  private lateText?: string;
+  private lateText?: string | undefined;
   /** Settles once the process of a closed session is gone. */
   private exited: Promise<void> = Promise.resolve();
 
@@ -1745,7 +1746,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const buildEnv = (
     sessionEnv?: Record<string, string>,
     unsetEnv?: readonly string[],
-  ): { env: ChildEnv; apiKey?: string; profileDir: string } => {
+  ): { env: ChildEnv; apiKey?: string | undefined; profileDir: string } => {
     const env = childEnv({
       driver: "antigravity",
       configured: options.env,

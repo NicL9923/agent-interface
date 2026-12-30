@@ -44,8 +44,8 @@ async function startUpstream() {
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       requests.push({
-        method: req.method,
-        url: req.url,
+        ...(req.method !== undefined ? { method: req.method } : {}),
+        ...(req.url !== undefined ? { url: req.url } : {}),
         headers: req.headers,
         body: Buffer.concat(chunks).toString(),
       });

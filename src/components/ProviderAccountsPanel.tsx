@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type SubmitEvent } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { MAX_ACCOUNT_LABEL, type NativeHarnessKind } from "../shared/harness";
@@ -49,8 +49,8 @@ export function ProviderAccountsPanel({
   });
   const { data, loading, reload, setData } = resource;
   const [connectTarget, setConnectTarget] = useState<{
-    harness?: NativeHarnessKind;
-    account?: ProviderAccount;
+    harness?: NativeHarnessKind | undefined;
+    account?: ProviderAccount | undefined;
   } | null>(null);
   const action = useAction();
   const [busyAction, setBusyAction] = useState<{
@@ -113,7 +113,7 @@ export function ProviderAccountsPanel({
           if (current()) setBusyAction(null);
         }
       },
-      { success },
+      success !== undefined ? { success } : undefined,
     );
     return ok;
   };
@@ -145,7 +145,7 @@ export function ProviderAccountsPanel({
     });
   };
 
-  const rotateKey = async (event: FormEvent, account: ProviderAccount) => {
+  const rotateKey = async (event: SubmitEvent<HTMLFormElement>, account: ProviderAccount) => {
     event.preventDefault();
     if (!newKey.trim()) return;
     await runAction(
@@ -163,7 +163,7 @@ export function ProviderAccountsPanel({
     );
   };
 
-  const renameAccount = async (event: FormEvent, account: ProviderAccount) => {
+  const renameAccount = async (event: SubmitEvent<HTMLFormElement>, account: ProviderAccount) => {
     event.preventDefault();
     const trimmed = newLabel.trim();
     if (!trimmed) return;

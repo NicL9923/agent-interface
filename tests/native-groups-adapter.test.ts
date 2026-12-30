@@ -236,7 +236,7 @@ describe("native group adapter", () => {
         operation: "create",
         roomId: "solo",
         name: "Solo",
-        members: [members[0]],
+        members: [members[0]!],
         actorId: "one",
       }),
     ).rejects.toThrow(InvalidInput);
@@ -267,7 +267,7 @@ describe("native group adapter", () => {
 
     const catalog = (await adapter.handle({ operation: "list" })) as GroupCatalog;
     expect(catalog.rooms).toHaveLength(1);
-    expect(catalog.rooms[0].room_id).toBe("team-sync");
+    expect(catalog.rooms[0]!.room_id).toBe("team-sync");
   });
 
   it("sends new topics and thread replies, deduplicates by requestId, and emits GroupEvent wire format", async () => {
@@ -435,7 +435,7 @@ describe("native group adapter", () => {
     });
     await waitUntil(async () => seen.length >= 2, "both bots to reply under everyone routing");
     expect(seen.map((s) => s.botId).sort()).toEqual(["alpha", "beta"]);
-    expect(seen[0].prompt).toContain("# Shared room notes\nAlways check backups first.");
+    expect(seen[0]!.prompt).toContain("# Shared room notes\nAlways check backups first.");
 
     // Switch back to lead routing with beta as lead.
     seen.length = 0;
@@ -467,7 +467,7 @@ describe("native group adapter", () => {
     await waitUntil(async () => seen.length >= 1, "beta lead reply");
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(seen.map((s) => s.botId)).toEqual(["beta"]);
-    expect(seen[0].prompt).not.toContain("# Shared room notes");
+    expect(seen[0]!.prompt).not.toContain("# Shared room notes");
   });
 
   it("reports live member activity while running, cancels on stop, and refuses approve or unknown rooms", async () => {

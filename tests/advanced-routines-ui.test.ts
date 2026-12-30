@@ -47,22 +47,21 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(
-      async (path) =>
-        (path.includes("models")
-          ? {
-              providers: [
-                {
-                  id: "connected",
-                  name: "Connected",
-                  authenticated: true,
-                  models: [{ id: "chosen", name: "Chosen", available: true }],
-                },
-              ],
-            }
-          : path.includes("skills")
-            ? [{ id: "weather", name: "Weather skill", enabled: true }]
-            : [{ id: "file", name: "Files", enabled: true }]) as never,
+    .mockImplementation(async (path) =>
+      path.includes("models")
+        ? {
+            providers: [
+              {
+                id: "connected",
+                name: "Connected",
+                authenticated: true,
+                models: [{ id: "chosen", name: "Chosen", available: true }],
+              },
+            ],
+          }
+        : path.includes("skills")
+          ? [{ id: "weather", name: "Weather skill", enabled: true }]
+          : [{ id: "file", name: "Files", enabled: true }],
     );
   container = document.createElement("div");
   document.body.append(container);
@@ -174,8 +173,8 @@ it("enforces field limits on profile script, routine name, custom schedule, and 
   } as unknown as Bootstrap;
 
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path.includes("preview")) return { nextRuns: ["2026-10-02T08:00:00.000Z"] } as never;
-    if (path.includes("groups")) return { rooms: [], routineDelivery: false } as never;
+    if (path.includes("preview")) return { nextRuns: ["2026-10-02T08:00:00.000Z"] };
+    if (path.includes("groups")) return { rooms: [], routineDelivery: false };
     return [] as never;
   });
 
@@ -262,7 +261,7 @@ it("reuses one creation requestId across uncertain retries and resets it after s
     const posted: { requestId?: string; name?: string }[] = [];
     let failNext = true;
     vi.mocked(api).mockImplementation(async (path) => {
-      if (path.includes("groups")) return { rooms: [], routineDelivery: false } as never;
+      if (path.includes("groups")) return { rooms: [], routineDelivery: false };
       return [] as never;
     });
     vi.mocked(write)
@@ -275,7 +274,7 @@ it("reuses one creation requestId across uncertain retries and resets it after s
             schedule: body.schedule,
             timezone: body.timezone ?? "UTC",
             nextRuns: ["2026-10-02T08:00:00.000Z"],
-          } as never;
+          };
         }
         if ((!method || method === "POST") && path === "/routines") {
           const body = payload as { requestId?: string; name?: string };
@@ -289,7 +288,7 @@ it("reuses one creation requestId across uncertain retries and resets it after s
           return {
             id: `routine-${posted.length}`,
             ...body,
-          } as never;
+          };
         }
         throw new Error(`Unexpected write: ${method} ${path}`);
       });

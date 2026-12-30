@@ -23,7 +23,7 @@ function Chat({ botId }: { botId?: string }) {
 const states = () =>
   vi.mocked(write).mock.calls.map(([path, body]) => `${path} ${(body as { state: string }).state}`);
 async function render(botId?: string) {
-  await act(async () => root.render(createElement(Chat, { botId })));
+  await act(async () => root.render(createElement(Chat, botId !== undefined ? { botId } : {})));
 }
 beforeEach(() => {
   vi.useFakeTimers();

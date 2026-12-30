@@ -24,27 +24,27 @@ export function AutomationSection({
   reload: () => Promise<void>;
   bootstrap: Bootstrap;
   actions: ReturnType<typeof useAction>;
-  editPreferences?: EditPreferences;
+  editPreferences?: EditPreferences | undefined;
   advanced: boolean;
   unavailableRoutines: ReactNode;
   onDirtyChange: (dirty: boolean) => void;
-  onOpenRoutine?: (botId: string, routineId: string) => void;
-  onOpenDetails?: () => void;
+  onOpenRoutine?: ((botId: string, routineId: string) => void) | undefined;
+  onOpenDetails?: (() => void) | undefined;
 }) {
   return (
     <section className="settings-section" aria-labelledby="settings-routines-heading">
       <h2 id="settings-routines-heading">Routines</h2>
       {unavailableRoutines}
       <RoutineManager
-        onOpenRoutine={onOpenRoutine}
-        onOpenDetails={onOpenDetails}
+        {...(onOpenRoutine !== undefined ? { onOpenRoutine } : {})}
+        {...(onOpenDetails !== undefined ? { onOpenDetails } : {})}
         onDirtyChange={onDirtyChange}
         botId={existing.id}
         routines={routines}
         reload={reload}
         bootstrap={bootstrap}
         actions={actions}
-        editPreferences={editPreferences}
+        {...(editPreferences !== undefined ? { editPreferences } : {})}
         advanced={advanced}
       />
     </section>

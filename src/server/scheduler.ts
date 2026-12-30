@@ -27,19 +27,19 @@ export function isHeartbeatQuiet(outputText: string): boolean {
 type MaybePromise<T> = T | Promise<T>;
 
 export interface NativeSchedulerOptions {
-  now?: () => number;
-  tickIntervalMs?: number;
+  now?: (() => number) | undefined;
+  tickIntervalMs?: number | undefined;
   /** Limit background work independently of interactive runs. */
-  maxScheduledRuns?: number;
-  retryDeliveries?: (now: number) => void;
+  maxScheduledRuns?: number | undefined;
+  retryDeliveries?: ((now: number) => void) | undefined;
   /** How late a routine that came due while the server was down may still start. Default 15 minutes. */
-  startupGraceMs?: number;
+  startupGraceMs?: number | undefined;
   /** Maximum runtime for one routine execution before it is aborted to free the lock. Default 15 minutes. */
-  maxRunMs?: number;
+  maxRunMs?: number | undefined;
   /** Server-owned quiet hours for managed jobs, including schedules created before this policy. */
-  managedQuietHours?: (routine: NativeRoutine) => NativeRoutine["quietHours"];
+  managedQuietHours?: ((routine: NativeRoutine) => NativeRoutine["quietHours"]) | undefined;
   /** Returns false once a routine's assistant is closing or deleted so late admissions never start. */
-  canRun?: (routine: NativeRoutine) => boolean;
+  canRun?: ((routine: NativeRoutine) => boolean) | undefined;
   /** Dispatch routine.prompt or routine.scriptCommand through the configured runner. */
   executeRun(
     routine: NativeRoutine,
@@ -86,7 +86,7 @@ export class NativeScheduler {
   lastSuccessfulPollAt?: number;
   private readonly startupGraceMs: number;
   private readonly maxRunMs: number;
-  private pollScope?: ManagedScope;
+  private pollScope?: ManagedScope | undefined;
   private stopped = false;
 
   constructor(

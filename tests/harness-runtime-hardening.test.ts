@@ -476,7 +476,7 @@ describe("windowed conversation context", () => {
     const conv = await runtime.conversation(sharedBot.id, { window: { turns: 1 } });
     expect(conv.messages.map((m) => m.id)).toEqual(["m3", "m4"]);
     expect(conv.window?.context).toHaveLength(1);
-    const ctxMsg = conv.window!.context![0]!;
+    const ctxMsg = conv.window!.context[0]!;
     expect(ctxMsg.id).toBe("m1");
     expect(ctxMsg.text).toContain(privateBot.id);
     expect(ctxMsg.origin?.handle).toBe(privateBot.id);

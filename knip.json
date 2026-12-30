@@ -1,0 +1,47 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "playwright": false,
+  "entry": [
+    "src/server/terminal-host.ts",
+    "playwright.config.ts",
+    "vitest.bun.config.ts",
+    "tests/bun-skip.ts",
+    "tests/global-setup-bun.ts",
+    "e2e/**/*.spec.ts",
+    "e2e/household.ts",
+    "e2e/server.ts",
+    "scripts/bun-smoke.ts",
+    "ios/tools/sync-provider-icons.mjs",
+    ".agents/tools/avatar-shapes.mjs",
+    ".agents/tools/backup-app.mjs",
+    ".agents/tools/install-ops-units.mjs",
+    ".agents/tools/ios-validation-state.mjs",
+    ".agents/tools/native-smoke.mjs",
+    ".agents/tools/offhost-backup.mjs",
+    ".agents/tools/publish-ios.mjs",
+    ".agents/tools/restore-app.mjs",
+    ".agents/tools/source-state.mjs",
+    ".agents/tools/watch-app.mjs"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx,css}",
+    "scripts/**/*.{ts,mjs,js}",
+    ".agents/tools/**/*.{ts,mjs}",
+    "ios/tools/**/*.{ts,mjs}",
+    "tests/**/*.{ts,mjs}",
+    "e2e/**/*.{ts,mjs}"
+  ],
+  "ignore": ["scripts/service-worker.js", "tests/fixtures/**"],
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": ["actionlint", "diskutil", "flock", "getent", "openssl", "shellcheck"],
+  "ignoreIssues": {
+    "src/app/preference-queue.ts": ["types"],
+    "src/server/schemas.ts": ["types"],
+    "src/shared/harness.ts": ["duplicates"],
+    ".agents/tools/apple-api.mjs": ["exports"],
+    "e2e/fixtures.ts": ["exports"],
+    "e2e/server.ts": ["duplicates"],
+    "tests/helpers/harness-driver-contract.ts": ["exports"],
+    "tests/helpers/wire-text.ts": ["exports"]
+  }
+}

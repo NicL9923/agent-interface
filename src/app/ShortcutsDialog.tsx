@@ -60,6 +60,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
         <h2 id={titleId}>Keyboard shortcuts</h2>
       </header>
       {/* Nothing in here takes focus, so the list itself does, or a keyboard could not scroll it. */}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- No interactive controls live inside this dialog body, so it takes focus for keyboard scrolling (WCAG 2.1.1). */}
       <div className="sheet-body pb-5" role="group" aria-labelledby={titleId} tabIndex={0}>
         <h3 className="shortcut-heading mx-4 mt-1 mb-2 text-[0.8125rem] font-medium text-muted-text">
           Anywhere

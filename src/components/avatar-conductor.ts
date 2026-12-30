@@ -60,8 +60,8 @@ export interface Cue {
 class Track implements Cue {
   plan: MotionPlan;
   /** The current or next gesture. */
-  turn?: Turn;
-  boop?: Turn;
+  turn?: Turn | undefined;
+  boop?: Turn | undefined;
   count = 0;
   /** Whether a celebration or shake may still be booked. */
   entryOpen: boolean;
@@ -105,7 +105,10 @@ export class AvatarConductor {
   ): Cue {
     if (now - this.swept >= LEASE / 2) this.sweep(now);
     let states = this.tracks.get(owner);
-    if (!states) this.tracks.set(owner, (states = new Map()));
+    if (!states) {
+      states = new Map<ActivityState, Track>();
+      this.tracks.set(owner, states);
+    }
     let track = states.get(state);
     if (!track) states.set(state, (track = this.open(owner, state, since, entered, now)));
     track.seen = now;
@@ -167,7 +170,9 @@ export class AvatarConductor {
         latest = since + (track.state === "done" ? CELEBRATION_DELAY : SHAKE_DELAY);
         kinds = track.state === "done" ? ["twirl", "cheer"] : ["shake"];
         break;
-      default:
+      case "waiting":
+      case "disconnected":
+      case "interrupted":
         return;
     }
     // A completion or failure answers an event, so it may move filler that has not started yet.

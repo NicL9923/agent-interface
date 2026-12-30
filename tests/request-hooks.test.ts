@@ -28,7 +28,7 @@ function deferred<T>(): Deferred<T> {
   });
   return { promise, resolve, reject };
 }
-const signalOf = (call: number) => (vi.mocked(api).mock.calls[call][1] as RequestInit).signal!;
+const signalOf = (call: number) => (vi.mocked(api).mock.calls[call]![1] as RequestInit).signal!;
 
 describe("useResource", () => {
   let latest: Resource<string>;
@@ -121,7 +121,7 @@ describe("useResource", () => {
     await show("/a", { load });
     await show("/b", { load });
     expect(load.mock.calls.map(([path]) => path)).toEqual(["/a", "/b"]);
-    expect(signals[0].aborted).toBe(true);
+    expect(signals[0]!.aborted).toBe(true);
     await act(async () => slow.resolve("a text"));
     expect(latest).toMatchObject({ data: "b text", error: "" });
     expect(api).not.toHaveBeenCalled();

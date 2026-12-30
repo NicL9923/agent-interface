@@ -264,18 +264,17 @@ final class SafeFilesTests: XCTestCase {
     FileManager.default.createFile(atPath: box.granted + "/v.txt", contents: original)
     let expected = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
     let (folder, resolved) = try resolve("v.txt")
-    let lock = NSLock()
-    var winners: [Int] = []
-    var losers: [ErrorCode] = []
+    let results = LockedBox((winners: [Int](), losers: [ErrorCode]()))
     DispatchQueue.concurrentPerform(iterations: 6) { index in
       do {
         _ = try SafeFiles.writeFile(
           folder: folder, path: resolved, content: Data("writer \(index)".utf8), expectedSha256: expected, createOnly: false)
-        lock.withLock { winners.append(index) }
+        results.withLock { $0.winners.append(index) }
       } catch {
-        lock.withLock { losers.append((error as? ActionError)?.code ?? .failed) }
+        results.withLock { $0.losers.append((error as? ActionError)?.code ?? .failed) }
       }
     }
+    let (winners, losers) = results.withLock { ($0.winners, $0.losers) }
     XCTAssertEqual(winners.count, 1, "winners: \(winners)")
     XCTAssertEqual(losers, Array(repeating: .conflict, count: 5))
     XCTAssertEqual(box.read(box.granted + "/v.txt"), "writer \(winners.first ?? -1)")
@@ -294,19 +293,18 @@ final class SafeFilesTests: XCTestCase {
     }
     let expected = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
     let spellings = try ["Σ.txt", "ς.txt", "σ.txt"].map { try resolve($0) }
-    let lock = NSLock()
-    var winners: [Int] = []
-    var losers: [ErrorCode] = []
+    let results = LockedBox((winners: [Int](), losers: [ErrorCode]()))
     DispatchQueue.concurrentPerform(iterations: 6) { index in
       let (folder, resolved) = spellings[index % spellings.count]
       do {
         _ = try SafeFiles.writeFile(
           folder: folder, path: resolved, content: Data("writer \(index)".utf8), expectedSha256: expected, createOnly: false)
-        lock.withLock { winners.append(index) }
+        results.withLock { $0.winners.append(index) }
       } catch {
-        lock.withLock { losers.append((error as? ActionError)?.code ?? .failed) }
+        results.withLock { $0.losers.append((error as? ActionError)?.code ?? .failed) }
       }
     }
+    let (winners, losers) = results.withLock { ($0.winners, $0.losers) }
     XCTAssertEqual(winners.count, 1, "winners: \(winners)")
     XCTAssertEqual(losers, Array(repeating: .conflict, count: 5))
   }
@@ -390,8 +388,7 @@ final class SafeFilesTests: XCTestCase {
     let (folder, resolved) = try resolve(box.granted)
     XCTAssertEqual(resolved.relative, [])
 
-    let lock = NSLock()
-    var failures: [String] = []
+    let failureBox = LockedBox([String]())
     DispatchQueue.concurrentPerform(iterations: 8) { worker in
       for iteration in 0..<25 {
         do {
@@ -399,15 +396,25 @@ final class SafeFilesTests: XCTestCase {
           let names = result["entries"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
           let total = result["total"]?.intValue
           if total != expected.count || names != expected {
-            lock.withLock {
-              failures.append("worker \(worker) iter \(iteration): total=\(String(describing: total)) count=\(names?.count ?? -1)")
+            failureBox.withLock {
+              $0.append("worker \(worker) iter \(iteration): total=\(String(describing: total)) count=\(names?.count ?? -1)")
             }
           }
         } catch {
-          lock.withLock { failures.append("worker \(worker) iter \(iteration): \(error)") }
+          failureBox.withLock { $0.append("worker \(worker) iter \(iteration): \(error)") }
         }
       }
     }
+    let failures = failureBox.withLock { $0 }
     XCTAssertEqual(failures, [])
+  }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value: Value
+  init(_ value: Value) { self.value = value }
+  func withLock<R>(_ body: (inout Value) -> R) -> R {
+    lock.withLock { body(&value) }
   }
 }

@@ -22,7 +22,7 @@ import type { ModelProvider, Submission } from "../src/shared/types.js";
 import { MAX_UPLOAD_BYTES } from "../src/shared/uploads.js";
 
 class FakeSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
+  private listener: ((event: HarnessEvent) => void) | undefined;
   readonly providerSessionId: string;
   readonly turns: HarnessTurnInput[] = [];
   readonly steers: HarnessTurnInput[] = [];
@@ -43,7 +43,7 @@ class FakeSession implements HarnessSession {
     }
   }
 
-  steer?: HarnessSession["steer"];
+  steer?: (input: HarnessTurnInput) => Promise<void>;
 
   events(listener: (event: HarnessEvent) => void) {
     this.listener = listener;
@@ -81,7 +81,7 @@ class FakeDriver implements HarnessDriver {
   readonly capabilities;
   readonly opened: { spec: HarnessSessionSpec; session: FakeSession }[] = [];
   probeFailure = false;
-  beforeOpen?: (spec: HarnessSessionSpec) => Promise<void>;
+  beforeOpen: ((spec: HarnessSessionSpec) => Promise<void>) | undefined;
 
   constructor(
     readonly id: HarnessDriverId,
@@ -288,7 +288,7 @@ describe("native harness runtime", () => {
     session.emit({ type: "tool.completed", turnId, callId: "call", name: "read", output: "scope" });
     const completed = runtime.turn(planner.id)!.toolCalls;
     expect(completed).toMatchObject([{ status: "completed", result: "scope" }]);
-    expect(running[0].status).toBe("running");
+    expect(running[0]!.status).toBe("running");
     session.emit({ type: "text.delta", turnId, delta: "Here is the plan." });
     expect(runtime.inflight(planner.id)!.toolCalls).toBe(completed);
     expect(runtime.turn(planner.id)).toMatchObject({
@@ -373,9 +373,9 @@ describe("native harness runtime", () => {
       message: "This harness does not support steering.",
     });
     const [, second, third, cancelled] = store.queue.list(writer.id);
-    store.queue.edit(writer.id, third.id, "sam", "updated third");
-    store.queue.reorder(writer.id, third.id, second.id);
-    store.queue.cancel(writer.id, cancelled.id);
+    store.queue.edit(writer.id, third!.id, "sam", "updated third");
+    store.queue.reorder(writer.id, third!.id, second!.id);
+    store.queue.cancel(writer.id, cancelled!.id);
     expect((await runtime.conversation(writer.id)).messages.map(({ text }) => text)).toEqual([
       "initial",
     ]);
@@ -409,7 +409,7 @@ describe("native harness runtime", () => {
     });
     expect(
       await runtime.conversation(writer.id, {
-        window: { before: latest.messages[0].id, turns: 1 },
+        window: { before: latest.messages[0]!.id, turns: 1 },
       }),
     ).toMatchObject({
       messages: [{ text: "second" }, { text: "Reply to second" }],
@@ -465,18 +465,18 @@ describe("native harness runtime", () => {
       questions: [{ id: "size", prompt: "What size?" }],
     });
     await expect(
-      runtime.answerRequest(writer.id, question.id, { size: "small" }),
+      runtime.answerRequest(writer.id, question!.id, { size: "small" }),
     ).rejects.toMatchObject({ code: "request_not_pending" });
     await expect(
       runtime.answerRequest(planner.id, "unknown", { size: "small" }),
     ).rejects.toMatchObject({ code: "request_not_pending" });
-    await runtime.answerRequest(planner.id, question.id, { size: "small" });
+    await runtime.answerRequest(planner.id, question!.id, { size: "small" });
     session.emit({ type: "turn.completed", turnId, text: "Selected" });
     expect(session.answers).toEqual([
       { requestId: "provider-request", answers: { size: "small" } },
     ]);
     await expect(
-      runtime.answerRequest(planner.id, question.id, { size: "large" }),
+      runtime.answerRequest(planner.id, question!.id, { size: "large" }),
     ).rejects.toMatchObject({ code: "request_not_pending" });
     expect((await runtime.conversation(planner.id)).messages.at(-1)).toMatchObject({
       text: "Selected",
@@ -499,7 +499,7 @@ describe("native harness runtime", () => {
       expect(await states()).toEqual(["working", "working"]);
 
       const told = vi.fn();
-      const unwatch = runtime.watchRoster!(told);
+      const unwatch = runtime.watchRoster(told);
       const asked = store.confirmations.createPending({
         botId: planner.id,
         kind: "send_email",
@@ -579,12 +579,12 @@ describe("native harness runtime", () => {
     });
     const waiting = await runtime.conversation(planner.id, { history: false });
     const [question] = waiting.attention!;
-    expect(question.questions?.[0]).toMatchObject({
+    expect(question!.questions?.[0]).toMatchObject({
       id: "size",
       options: ["Small", "Medium (Recommended)"],
       recommended: 1,
     });
-    expect(question.questions?.[1]?.recommended).toBeUndefined();
+    expect(question!.questions?.[1]?.recommended).toBeUndefined();
   });
 
   const askSize = (session: { emit(event: HarnessEvent): void }, turnId: string) =>
@@ -626,7 +626,7 @@ describe("native harness runtime", () => {
     const [question] = (await runtime.conversation(planner.id)).attention!;
 
     await expect(
-      runtime.answerRequest(planner.id, question.id, { size: "1" }),
+      runtime.answerRequest(planner.id, question!.id, { size: "1" }),
     ).rejects.toMatchObject({
       code: "request_not_pending",
       message: expect.stringContaining("no longer waiting"),
@@ -658,7 +658,7 @@ describe("native harness runtime", () => {
     let delivered!: () => void;
     session.answerQuestion = () => new Promise<void>((resolve) => (delivered = resolve));
     const [question] = (await runtime.conversation(planner.id)).attention!;
-    const answering = runtime.answerRequest(planner.id, question.id, { size: "1" });
+    const answering = runtime.answerRequest(planner.id, question!.id, { size: "1" });
     session.emit({ type: "turn.completed", turnId: runId!, text: "Done." });
     delivered();
     await answering;
@@ -835,7 +835,7 @@ describe("native harness runtime", () => {
     await runtime.submit(submission(planner.id, "second", "Next task"));
     expect(codex.opened).toHaveLength(1);
     const question = (await runtime.conversation(planner.id)).attention![0];
-    await runtime.answerRequest(planner.id, question.id, {});
+    await runtime.answerRequest(planner.id, question!.id, {});
     session.emit({ type: "turn.completed", turnId, text: "Original reply" });
     const second = await vi.waitFor(
       async () => {
@@ -848,9 +848,9 @@ describe("native harness runtime", () => {
     const next = await nextSession(codex, second.runId);
     expect(next.id).not.toBe(session.id);
     expect(session.closed).toBe(true);
-    expect(codex.opened[1].spec.systemPrompt).toContain("Original reply");
-    expect(codex.opened[1].spec.systemPrompt).toContain("Original prompt");
-    expect(codex.opened[1].spec.systemPrompt).not.toContain("Next task");
+    expect(codex.opened[1]!.spec.systemPrompt).toContain("Original reply");
+    expect(codex.opened[1]!.spec.systemPrompt).toContain("Original prompt");
+    expect(codex.opened[1]!.spec.systemPrompt).not.toContain("Next task");
     const secondId = second.runId!;
     next.emit({ type: "usage.reported", turnId: secondId, contextTokens: 75, contextWindow: 100 });
     await runtime.submit(submission(planner.id, "third"));
@@ -870,10 +870,10 @@ describe("native harness runtime", () => {
     );
     expect(codex.opened).toHaveLength(2);
     expect(store.managedBots.getManagedBot(planner.id)?.model).toBe("model-2");
-    next.emit({ type: "turn.completed", turnId: third!.runId! });
+    next.emit({ type: "turn.completed", turnId: third.runId! });
     const fourth = await runtime.submit(submission(planner.id, "fourth"));
     await nextSession(codex, fourth.runId);
-    expect(codex.opened[2].spec).toMatchObject({
+    expect(codex.opened[2]!.spec).toMatchObject({
       model: "model-2",
       systemPrompt: expect.stringContaining("New instructions"),
     });
@@ -897,7 +897,7 @@ describe("native harness runtime", () => {
     const second = await runtime.submit(submission(planner.id, "second"));
     await nextSession(claude, second.runId);
     expect(old.closed).toBe(true);
-    expect(claude.opened[0].spec.systemPrompt).toContain("End of old session");
+    expect(claude.opened[0]!.spec.systemPrompt).toContain("End of old session");
   });
 
   it("passes only the selected API key to a shared bot", async () => {
@@ -929,7 +929,7 @@ describe("native harness runtime", () => {
     store.accounts.user({ id: "friend", name: "Friend", email: "friend@example.net" });
     const start = await runtime.submit({ ...submission(bot.id, "shared"), senderId: "friend" });
     await nextSession(codex, start.runId);
-    expect(codex.opened[0].spec.env).toEqual({ OPENAI_API_KEY: "selected-key" });
+    expect(codex.opened[0]!.spec.env).toEqual({ OPENAI_API_KEY: "selected-key" });
     await expect(
       runtime.submit({ ...submission(planner.id, "private"), senderId: "friend" }),
     ).rejects.toMatchObject({
@@ -968,8 +968,8 @@ describe("native harness runtime", () => {
     const stopping = runtime.stop(planner.id, sent.runId);
     allowOpen();
     await stopping;
-    expect(codex.opened[0].session.closed).toBe(true);
-    expect(codex.opened[0].session.turns).toEqual([]);
+    expect(codex.opened[0]!.session.closed).toBe(true);
+    expect(codex.opened[0]!.session.turns).toEqual([]);
     expect(await runtime.lookupSubmission(sent.requestId)).toMatchObject({ status: "interrupted" });
   });
 
@@ -1089,7 +1089,7 @@ describe("native harness runtime", () => {
     });
     const session = await nextSession(codex, sent.runId);
     const path = files.fileValue(file.id).path;
-    expect(session.turns[0].attachments).toEqual([
+    expect(session.turns[0]!.attachments).toEqual([
       { id: file.id, path, name: "notes.txt", mime: "text/plain" },
     ]);
     await unlink(path);
@@ -1550,7 +1550,7 @@ describe("native harness runtime", () => {
     expect(restored).toHaveBeenCalledTimes(4);
 
     const question = (await runtime.conversation(planner.id, { history: false })).attention![0];
-    await runtime.answerRequest(planner.id, question.id, {});
+    await runtime.answerRequest(planner.id, question!.id, {});
     session.emit({ type: "turn.completed", turnId, text: "Done" });
     expect(await runtime.canonicalSubmit(planner.id)).toBe(true);
 
@@ -1605,7 +1605,7 @@ describe("native harness runtime", () => {
     // warmSession pre-warms botA so the first turn reuses the already-open session.
     await runtime.warmSession(botA.id);
     expect(codex.opened).toHaveLength(1);
-    const warmedA = codex.opened[0].session;
+    const warmedA = codex.opened[0]!.session;
     const turnA = await runtime.submit(submission(botA.id, "warm-a", "Hi A"));
     const sessionA = await nextSession(codex, turnA.runId);
     expect(sessionA).toBe(warmedA);
@@ -1620,10 +1620,10 @@ describe("native harness runtime", () => {
     sessionA.emit({ type: "turn.completed", turnId: turnA.runId! });
     clock += 10;
     await runtime.warmSession(botB.id);
-    const sessionB = codex.opened[1].session;
+    const sessionB = codex.opened[1]!.session;
     clock += 10;
     await runtime.warmSession(botC.id);
-    const sessionC = codex.opened[2].session;
+    const sessionC = codex.opened[2]!.session;
     await vi.waitFor(() => expect(sessionA.closed).toBe(true));
     expect(sessionB.closed).toBe(false);
     expect(sessionC.closed).toBe(false);
@@ -2006,11 +2006,11 @@ describe("native harness runtime", () => {
       actorName: "Sam",
     });
     await vi.waitFor(() => expect(codex.opened).toHaveLength(1));
-    const pooled = codex.opened[0].session;
+    const pooled = codex.opened[0]!.session;
     await vi.waitFor(() => expect(pooled.turns).toHaveLength(1));
     pooled.emit({
       type: "turn.completed",
-      turnId: pooled.turns[0].turnId,
+      turnId: pooled.turns[0]!.turnId,
       text: "Barn looks fine.",
       stopReason: "end_turn",
     });
@@ -2623,7 +2623,7 @@ describe("native harness provider accounts", () => {
       credentialId: "ada-codex",
     });
     const samMenu = await runtime.modelOptions(family.id, { scope: "all", userId: "sam" });
-    expect(samMenu.providers[0].connection).toEqual({ state: "connected" });
+    expect(samMenu.providers[0]!.connection).toEqual({ state: "connected" });
     expect(JSON.stringify(samMenu)).not.toContain("ada@example.net");
 
     // M3: Previewing shared=true excludes Sam's personal Codex API key.
@@ -2730,7 +2730,7 @@ describe("native harness provider accounts", () => {
     // so a completed turn triggers learning review, checkpoint summary, and pruning consolidation.
     const seededMessages = Array.from({ length: 20 }, (_, idx) => ({
       id: `seed-${idx}`,
-      role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      role: idx % 2 === 0 ? ("user" as const) : ("assistant" as const),
       text: `Message ${idx}`,
       createdAt: new Date(nowMs - (20 - idx) * 1000).toISOString(),
     }));

@@ -62,23 +62,23 @@ describe("deeply nested replies", () => {
 
   it("keeps markers past the cap as literal text", () => {
     const [quote] = parseMarkdown(">".repeat(MAX_NESTING + 3) + " deep");
-    const html = blockHtml(quote, {});
+    const html = blockHtml(quote!, {});
     expect(html.match(/<blockquote>/g)).toHaveLength(MAX_NESTING);
     expect(html).toContain("&gt;&gt;&gt; deep");
 
     const [paragraph] = parseMarkdown(
       "*a ".repeat(MAX_NESTING + 5) + "x" + " a*".repeat(MAX_NESTING + 5),
     );
-    const inline = blockHtml(paragraph, {});
+    const inline = blockHtml(paragraph!, {});
     expect(inline.match(/<em>/g)!.length).toBeLessThanOrEqual(MAX_NESTING);
     expect(inline).toContain("*a *a");
   });
 
   it("nests up to the cap exactly as before", () => {
     const [quote] = parseMarkdown(">".repeat(MAX_NESTING) + " a");
-    expect(blockHtml(quote, {}).match(/<blockquote>/g)).toHaveLength(MAX_NESTING);
+    expect(blockHtml(quote!, {}).match(/<blockquote>/g)).toHaveLength(MAX_NESTING);
     const [list] = parseMarkdown("- ".repeat(5) + "a");
-    expect(blockHtml(list, {})).toBe(
+    expect(blockHtml(list!, {})).toBe(
       "<ul><li><ul><li><ul><li><ul><li><ul><li>a</li></ul></li></ul></li></ul></li></ul></li></ul>",
     );
   });

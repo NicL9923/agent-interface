@@ -121,9 +121,9 @@ it("keeps the room-wide line for a working room without member activity", async 
 it("shows the purpose and the lead's hand-offs, and says who picks when nobody is named", async () => {
   state = {
     ...state,
-    driver_status: undefined,
     context: { purpose: "Plan the weekend", notes: "", routing: "lead", lead_member_id: "planner" },
   };
+  delete state.driver_status;
   events = [
     {
       event_id: "m",
@@ -160,7 +160,8 @@ it("shows the purpose and the lead's hand-offs, and says who picks when nobody i
 });
 
 it("shows a routine's post under the routine's name with a routine marker", async () => {
-  state = { ...state, driver_status: undefined };
+  state = { ...state };
+  delete state.driver_status;
   events = [
     {
       event_id: "p",
@@ -213,8 +214,8 @@ it("saves purpose, notes and lead from Group settings, then reads the room again
   const [purpose] = dialog.querySelectorAll("input");
   const notes = dialog.querySelector("textarea")!,
     lead = dialog.querySelector("select")!;
-  expect([purpose.value, notes.value, lead.value]).toEqual(["Old", "Gate code 1234", "ranch"]);
-  await typeInto(purpose, "Plan the weekend");
+  expect([purpose!.value, notes.value, lead.value]).toEqual(["Old", "Gate code 1234", "ranch"]);
+  await typeInto(purpose!, "Plan the weekend");
   await act(async () => {
     lead.value = "";
     lead.dispatchEvent(new Event("change", { bubbles: true }));
@@ -287,7 +288,7 @@ it("keeps a private roster edit unsaved until the household history warning is c
   );
   await click("Group settings");
   const personal = container.querySelectorAll<HTMLInputElement>("dialog input[type=checkbox]")[2];
-  await act(async () => personal.click());
+  await act(async () => personal!.click());
   expect(container.querySelector("fieldset")?.textContent).toContain("Only you");
   expect(container.querySelector("fieldset")?.textContent).toContain("Household");
   await click("Save settings");

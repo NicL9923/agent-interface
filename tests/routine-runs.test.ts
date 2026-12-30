@@ -35,7 +35,7 @@ const run = (
   id,
   routineId: "brief",
   routineName: "Morning brief",
-  startedAt,
+  ...(startedAt !== undefined ? { startedAt } : {}),
   status: "succeeded",
   previewOnly: false,
   ...extra,
@@ -52,7 +52,7 @@ describe("run status", () => {
         id: "b",
         title: "Run",
         previewOnly: false,
-        status: "paused" as RoutineResult["status"],
+        status: "paused" as NonNullable<RoutineResult["status"]>,
       }).status,
     ).toBe("unknown");
     const undelivered = routineRun(routine, {
@@ -626,8 +626,8 @@ describe("routine-runs parity vectors", () => {
       expect(status, item.name).toBe(item.expectedStatus);
       const entry = run("id", undefined, {
         status,
-        deliveryFailed: item.deliveryFailed || undefined,
-        failedRooms: item.failedRooms.length ? item.failedRooms : undefined,
+        ...(item.deliveryFailed ? { deliveryFailed: true } : {}),
+        ...(item.failedRooms.length ? { failedRooms: item.failedRooms } : {}),
       });
       expect(runStatusLabel(entry), item.name).toBe(item.expectedLabel);
       expect(failedRoomsText(entry) ?? null, item.name).toBe(item.expectedFailedRoomsText);
@@ -651,7 +651,7 @@ describe("routine-runs parity vectors", () => {
     for (const item of vectors.window.cases) {
       const hidden = new Set(item.hidden);
       const actual = runsInWindow(runs, {
-        oldest: item.oldest ?? undefined,
+        ...(item.oldest !== null && item.oldest !== undefined ? { oldest: item.oldest } : {}),
         complete: item.complete,
         hidden: (id) => hidden.has(id),
       }).map((entry) => entry.id);
@@ -665,9 +665,9 @@ describe("routine-runs parity vectors", () => {
         run(entry.id, entry.startedAt, {
           routineId: entry.routineId,
           routineName: entry.routineName,
-          finishedAt: entry.finishedAt,
+          ...(entry.finishedAt !== undefined ? { finishedAt: entry.finishedAt } : {}),
           status: runStatus(entry.status),
-          failedRooms: entry.failedRooms.length ? entry.failedRooms : undefined,
+          ...(entry.failedRooms.length ? { failedRooms: entry.failedRooms } : {}),
         }),
       );
       const actual = [...deliveredRuns(runs, item.messages)].sort();

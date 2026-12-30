@@ -107,10 +107,10 @@ export type ActiveTurn = {
   rawText: string;
   rawReasoning: string;
   sentFirstText?: boolean;
-  redactStream?: (rawText: string) => string;
+  redactStream?: ((rawText: string) => string) | undefined;
   progressSeq: number;
   emittedProgressPrefix: string;
-  lastProgress?: { id: string; rawText: string };
+  lastProgress?: { id: string; rawText: string } | undefined;
   /** How the current attempt was launched. */
   target?: LaunchTarget;
   /** An interim row whose text became the reply, removed when the reply is saved. */
@@ -132,7 +132,7 @@ export type ActiveTurn = {
   activity: Activity;
   terminal?: Terminal;
   stopping?: boolean;
-  steering?: { requestId: string; promise: Promise<SubmissionReceipt> };
+  steering?: { requestId: string; promise: Promise<SubmissionReceipt> } | undefined;
   driver: HarnessDriver;
   model: string;
   sessionId?: string;
@@ -146,7 +146,7 @@ export type ActiveTurn = {
 export type GroupTurn = {
   runId: string;
   promptSeq: number;
-  onEvent?: (event: HarnessEvent) => void;
+  onEvent?: ((event: HarnessEvent) => void) | undefined;
 };
 
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
@@ -163,7 +163,7 @@ const ACTING_HANDOFF_RE = /^handoff:d\d+:act:/;
 
 export function parseHandoffDepth(requestId: string): number {
   const match = HANDOFF_DEPTH_RE.exec(requestId);
-  if (!match) return 1;
+  if (!match?.[1]) return 1;
   const parsed = Number.parseInt(match[1], 10);
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
 }
@@ -215,11 +215,11 @@ export interface TurnEngineOptions {
   structural: (botId: string, turn?: ActiveTurn, urgent?: boolean) => void;
   notifyTurnFollowers: (botId: string) => void;
   rosterChanged: () => void;
-  onTurnUsage?: (entry: HarnessTurnUsage) => void;
+  onTurnUsage?: ((entry: HarnessTurnUsage) => void) | undefined;
   logStage: StageLogger;
   failures: TurnFailures;
   /** Silence allowed in an interactive turn with no tool running. Default 12 minutes; 0 disables. */
-  idleTimeoutMs?: number;
+  idleTimeoutMs?: number | undefined;
 }
 
 const RECORD_KEEPING_PROMPT =
@@ -284,7 +284,7 @@ export function createTurnEngine({
       const outcome = runId && store.events.runOutcome(bot.id, runId);
       return {
         state: outcome === "failed" ? "failed" : "interrupted",
-        runId,
+        ...(runId !== undefined ? { runId } : {}),
         ...(runId && { reference: turnReference(runId) }),
         updatedAt: new Date(last.at).toISOString(),
       };
@@ -308,10 +308,10 @@ export function createTurnEngine({
       id: eventId(runId),
       botId: bot.id,
       runId,
-      sessionId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
       kind,
       title,
-      body: body !== undefined ? redactText(bot.id, body) : undefined,
+      ...(body !== undefined ? { body: redactText(bot.id, body) } : {}),
       occurredAt: nowIso(),
     };
     store.events.recordEvents([event], store.events.cursor(runtimeId), runtimeId);
@@ -375,7 +375,7 @@ export function createTurnEngine({
       inputTokens: usage.inputTokens,
       cachedInputTokens: usage.cachedInputTokens,
       outputTokens: usage.outputTokens,
-      cost: usage.cost,
+      ...(usage.cost !== undefined ? { cost: usage.cost } : {}),
       contextTokens: usage.contextTokens ?? null,
       contextWindow: usage.contextWindow ?? null,
     };
@@ -395,6 +395,7 @@ export function createTurnEngine({
   }
 
   function toolMessage(turn: ActiveTurn, toolCall: ToolCall, matchedFiles?: FileRef[]): Message {
+    const createdAt = toolCall.startedAt ?? toolCall.completedAt;
     return {
       id: `harness-tool-${turn.runId}-${toolCall.id}`,
       role: "tool",
@@ -404,7 +405,7 @@ export function createTurnEngine({
       toolCall,
       ...(matchedFiles?.length ? { files: matchedFiles } : {}),
       ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
-      createdAt: toolCall.startedAt ?? toolCall.completedAt,
+      ...(createdAt !== undefined ? { createdAt } : {}),
     };
   }
 
@@ -606,8 +607,12 @@ export function createTurnEngine({
       : [];
     coordinator.markSynced(botId, {
       lastSeq: syncedSeq,
-      memoryHash: turn.syncedSnapshot?.memoryHash,
-      tasksHash: turn.syncedSnapshot?.tasksHash,
+      ...(turn.syncedSnapshot?.memoryHash !== undefined
+        ? { memoryHash: turn.syncedSnapshot.memoryHash }
+        : {}),
+      ...(turn.syncedSnapshot?.tasksHash !== undefined
+        ? { tasksHash: turn.syncedSnapshot.tasksHash }
+        : {}),
       seenRunIds,
       persist: !turn.fallbackAttempted,
     });
@@ -797,7 +802,7 @@ export function createTurnEngine({
     turn.rawReasoning = "";
     turn.lastProgress = undefined;
     turn.usage = createTurnUsage();
-    turn.reply.reasoning = undefined;
+    delete turn.reply.reasoning;
     turn.activity.state = "thinking";
     turn.watchdog?.restart();
     void trackPreparation(
@@ -814,6 +819,7 @@ export function createTurnEngine({
         .then(() => {
           if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
             return prepareTurn(turn, target);
+          return undefined;
         }),
     );
   }
@@ -1012,7 +1018,9 @@ export function createTurnEngine({
         turn.tools.set({
           id: event.callId,
           name: event.name,
-          arguments: event.arguments !== undefined ? redactText(botId, event.arguments) : undefined,
+          ...(event.arguments !== undefined
+            ? { arguments: redactText(botId, event.arguments) }
+            : {}),
           status: "running",
           startedAt: nowIso(),
           ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
@@ -1022,15 +1030,22 @@ export function createTurnEngine({
         return;
       }
       case "tool.completed": {
+        const previousTool = turn.tools.get(event.callId);
         const tool: ToolCall = {
-          ...turn.tools.get(event.callId),
+          ...(previousTool?.arguments !== undefined ? { arguments: previousTool.arguments } : {}),
+          ...(previousTool?.startedAt !== undefined ? { startedAt: previousTool.startedAt } : {}),
+          ...(previousTool?.compacted !== undefined ? { compacted: previousTool.compacted } : {}),
           id: event.callId,
           name: event.name,
           status: event.error ? "failed" : "completed",
-          result: event.output !== undefined ? redactText(botId, event.output) : undefined,
-          error: event.error !== undefined ? redactText(botId, event.error) : undefined,
+          ...(event.output !== undefined ? { result: redactText(botId, event.output) } : {}),
+          ...(event.error !== undefined ? { error: redactText(botId, event.error) } : {}),
           completedAt: nowIso(),
-          ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
+          ...(turn.handoffOrigin
+            ? { origin: turn.handoffOrigin }
+            : previousTool?.origin !== undefined
+              ? { origin: previousTool.origin }
+              : {}),
         };
         turn.tools.set(tool);
         const matchedFiles: FileRef[] = [];
@@ -1077,9 +1092,9 @@ export function createTurnEngine({
               return {
                 id,
                 prompt: redactText(botId, question),
-                options: redactedOptions,
+                ...(redactedOptions !== undefined ? { options: redactedOptions } : {}),
                 ...(recommended !== undefined ? { recommended } : {}),
-                multiple,
+                ...(multiple !== undefined ? { multiple } : {}),
               };
             }),
           },
@@ -1158,7 +1173,7 @@ export function createTurnEngine({
       target,
       cwd: options.cwd,
       systemPrompt: promptParts.fullPrompt,
-      mcpServers: preparedMcpServers,
+      ...(preparedMcpServers !== undefined ? { mcpServers: preparedMcpServers } : {}),
     });
     const metadata: OpenSessionMetadata = {
       fingerprintPrompt: promptParts.basePrompt,
@@ -1188,7 +1203,13 @@ export function createTurnEngine({
       // A handoff's text already says which assistant sent it.
       const input = await workspaceFiles.driverInput(
         bot,
-        { ...turn.item, senderName: isBotHandoff ? undefined : turn.item.senderName },
+        {
+          text: turn.item.text,
+          files: turn.item.files,
+          ...(!isBotHandoff && turn.item.senderName !== undefined
+            ? { senderName: turn.item.senderName }
+            : {}),
+        },
         runId,
       );
       const mayAct = !isBotHandoff || ACTING_HANDOFF_RE.test(turn.item.requestId);
@@ -1197,7 +1218,7 @@ export function createTurnEngine({
         mayAct,
         scheduled: isBotHandoff,
         ownerOnly: true,
-        turnOrigin: turn.handoffOrigin,
+        ...(turn.handoffOrigin !== undefined ? { turnOrigin: turn.handoffOrigin } : {}),
         prompt: { topic: isBotHandoff ? "" : turn.item.text },
       });
       if (!prepared || isClosed() || active(bot.id) !== turn || turn.stopping) return;
@@ -1240,6 +1261,7 @@ export function createTurnEngine({
       void Promise.resolve(session.startTurn(input)).catch((error: unknown) => {
         // A terminal event may already have retired this attempt and launched its replacement.
         if (coordinator.session(bot.id) === session) return failStart(turn, error);
+        return undefined;
       });
     } catch (error: unknown) {
       await failStart(turn, error);
@@ -1260,6 +1282,7 @@ export function createTurnEngine({
         "Failed to look for the next message",
       );
       retryLater(botId);
+      return undefined;
     }
   }
 
@@ -1509,8 +1532,8 @@ export function createTurnEngine({
           cwd,
           sessionKey,
           systemPrompt: noTools ? RECORD_KEEPING_PROMPT : promptBuilder.systemPromptFor(bot),
-          mcpServers,
-          noTools,
+          ...(mcpServers !== undefined ? { mcpServers } : {}),
+          ...(noTools !== undefined ? { noTools } : {}),
         }),
       );
       let onAbort: (() => void) | undefined;
@@ -1599,8 +1622,8 @@ export function createTurnEngine({
       launchPolicy.runWithFallback({
         bot,
         signal,
-        modelOverride,
-        providerOverride,
+        ...(modelOverride !== undefined ? { modelOverride } : {}),
+        ...(providerOverride !== undefined ? { providerOverride } : {}),
         run: (target) =>
           retryingLostSession(() =>
             attempted(bot, attempt, signal, target, () =>
@@ -1651,7 +1674,9 @@ export function createTurnEngine({
         mayAct,
         scheduled: true,
         ownerOnly: false,
-        turnOrigin: continuation.handoffOrigin,
+        ...(continuation.handoffOrigin !== undefined
+          ? { turnOrigin: continuation.handoffOrigin }
+          : {}),
         prompt: { includeProgress: false },
       });
       if (!prepared) throw new Error("Group harness session closed before starting the turn.");

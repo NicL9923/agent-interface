@@ -40,15 +40,15 @@ export function RoutineSchedulePreview({
 }: {
   botId: string;
   schedule: string;
-  timezone?: string | null;
-  autoPreview?: boolean;
-  enabled?: boolean;
-  onReady?: (key: string) => void;
+  timezone?: string | null | undefined;
+  autoPreview?: boolean | undefined;
+  enabled?: boolean | undefined;
+  onReady?: ((key: string) => void) | undefined;
 }) {
   const [preview, setPreview] = useState<RoutinePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const key = schedulePreviewKey({ schedule, timezone });
+  const key = schedulePreviewKey(timezone !== undefined ? { schedule, timezone } : { schedule });
   const current = useRef(0);
   const onReadyRef = useRef(onReady);
   useInsertionEffect(

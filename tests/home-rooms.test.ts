@@ -15,7 +15,7 @@ const member = (id: string, name?: string) => ({
   member_id: id,
   profile: id,
   handle: id,
-  display_name: name,
+  ...(name !== undefined ? { display_name: name } : {}),
 });
 const room = (id: string, at?: string, extra: Partial<GroupRoom> = {}): GroupRoom => ({
   room_id: id,

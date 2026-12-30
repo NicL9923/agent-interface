@@ -46,16 +46,17 @@ describe("root error boundary", () => {
     const reload = container.querySelector<HTMLButtonElement>('button[data-slot="button"]');
     expect(reload?.textContent).toBe("Reload");
     const [report] = sent();
-    expect(report.url).toBe("/api/client-errors");
-    expect(report.headers["x-csrf-token"]).toBe("token");
-    expect(report.body).toMatchObject({
+    expect(report).toBeDefined();
+    expect(report!.url).toBe("/api/client-errors");
+    expect(report!.headers["x-csrf-token"]).toBe("token");
+    expect(report!.body).toMatchObject({
       kind: "render",
       message: "TypeError: rows is undefined",
       route: "/",
     });
     // The route carries neither the query nor the hash.
-    expect(JSON.stringify(report.body)).not.toContain("secret-room");
-    expect(report.body.stack).toContain("Broken");
+    expect(JSON.stringify(report!.body)).not.toContain("secret-room");
+    expect(report!.body.stack).toContain("Broken");
   });
 
   it("renders its children while nothing fails", async () => {
@@ -99,9 +100,10 @@ describe("client error reports", () => {
     reports.reportClientError("error", cause);
     await settle();
     const [report] = sent();
-    expect(JSON.stringify(report.body)).not.toMatch(/SENTINEL|private-draft/);
-    expect(report.body.message).toBe("Error: load failed for /api/search");
-    expect(report.body.stack).toContain("assets/index-abc.js:10:5");
+    expect(report).toBeDefined();
+    expect(JSON.stringify(report!.body)).not.toMatch(/SENTINEL|private-draft/);
+    expect(report!.body.message).toBe("Error: load failed for /api/search");
+    expect(report!.body.stack).toContain("assets/index-abc.js:10:5");
   });
 
   it("sends nothing while signed out or for a chunk failure the screens already handle", async () => {
@@ -158,6 +160,6 @@ describe("client error reports", () => {
     reports.reportClientError("error", new Error("built"));
     script.remove();
     await settle();
-    expect(sent()[0].body.release).toBe("index-DjeCT2iD");
+    expect(sent()[0]!.body.release).toBe("index-DjeCT2iD");
   });
 });

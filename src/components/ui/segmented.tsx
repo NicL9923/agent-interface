@@ -4,7 +4,7 @@ import { cn } from "../../lib/utils";
 export type SegmentOption<T extends string> = {
   value: T;
   label: string;
-  /** Spoken and shown on hover when the label is abbreviated. */ name?: string;
+  /** Spoken and shown on hover when the label is abbreviated. */ name?: string | undefined;
 };
 
 /**
@@ -22,10 +22,10 @@ export function Segmented<T extends string>({
 }: {
   label: string;
   /** Names the group for screen readers only, where the choices explain themselves. */
-  hideLabel?: boolean;
+  hideLabel?: boolean | undefined;
   value: T;
   options: readonly SegmentOption<T>[];
-  busy?: boolean;
+  busy?: boolean | undefined;
   onChange: (value: T) => void;
 }) {
   const labelId = useId();
@@ -54,6 +54,7 @@ export function Segmented<T extends string>({
             "segmented-many @max-[34rem]:grid @max-[34rem]:grid-cols-4 @max-[34rem]:overflow-visible @max-[16rem]:grid-cols-2",
         )}
         role="radiogroup"
+        tabIndex={-1}
         aria-labelledby={labelId}
         aria-busy={busy || undefined}
         onKeyDown={(event) => {

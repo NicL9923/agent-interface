@@ -172,7 +172,7 @@ describe("provider CLI updates", () => {
     createProviderUpdater({
       resolveBinary: async () => `${prefix}/node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
       runCommand: run,
-      fetchImpl: (async () => new Response("2.2.0")) as typeof fetch,
+      fetchImpl: async () => new Response("2.2.0"),
     });
   const run = vi.fn(async (_command: string, _args: string[]) => ({
     stdout: "2.2.0 (Claude Code)",
@@ -305,14 +305,14 @@ describe("provider CLI updates", () => {
         arch: "x64",
         resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
         runCommand,
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: async (input: string | URL | Request) => {
           const url = urlOf(input);
           if (url.endsWith("/linux_amd64.json")) {
             return Response.json({ version: "1.5.20", url: agyUrl, sha512: "f".repeat(128) });
           }
           if (url === agyUrl) return new Response(new Uint8Array(agyArchive), { status: 200 });
           throw new Error(`unexpected url: ${url}`);
-        }) as typeof fetch,
+        },
       });
 
       await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/checksum/i);
@@ -330,7 +330,7 @@ describe("provider CLI updates", () => {
         arch: "x64",
         resolveBinary: async (bin) => (bin === "codex" ? link : undefined),
         runCommand,
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: async (input: string | URL | Request) => {
           const url = urlOf(input);
           if (url === "https://registry.npmjs.org/@openai/codex/latest") {
             return Response.json({ version: "0.173.0" });
@@ -342,7 +342,7 @@ describe("provider CLI updates", () => {
             return new Response(new Uint8Array(codexArchive), { status: 200 });
           }
           throw new Error(`unexpected url: ${url}`);
-        }) as typeof fetch,
+        },
       });
 
       await expect(updater.update("codex", "0.172.0")).rejects.toThrow(/checksum/i);
@@ -361,14 +361,14 @@ describe("provider CLI updates", () => {
         arch: "x64",
         resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
         runCommand,
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: async (input: string | URL | Request) => {
           const url = urlOf(input);
           if (url.endsWith("/linux_amd64.json")) {
             return Response.json({ version: "1.5.20", url: agyUrl, sha512: emptySha512 });
           }
           if (url === agyUrl) return new Response(new Uint8Array(), { status: 200 });
           throw new Error(`unexpected url: ${url}`);
-        }) as typeof fetch,
+        },
       });
 
       await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/size/i);
@@ -388,7 +388,7 @@ describe("provider CLI updates", () => {
         arch: "x64",
         resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
         runCommand,
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: async (input: string | URL | Request) => {
           const url = urlOf(input);
           requested.push(url);
           if (
@@ -399,7 +399,7 @@ describe("provider CLI updates", () => {
           }
           if (url === agyUrl) return new Response(new Uint8Array(agyArchive), { status: 200 });
           throw new Error(`unexpected url: ${url}`);
-        }) as typeof fetch,
+        },
       });
 
       const res = await updater.update("antigravity", "1.5.16");
@@ -430,7 +430,7 @@ describe("provider CLI updates", () => {
         arch: "x64",
         resolveBinary: async (bin) => (bin === "codex" ? link : undefined),
         runCommand,
-        fetchImpl: (async (input: string | URL | Request) => {
+        fetchImpl: async (input: string | URL | Request) => {
           const url = urlOf(input);
           requested.push(url);
           if (url === "https://registry.npmjs.org/@openai/codex/latest") {
@@ -443,7 +443,7 @@ describe("provider CLI updates", () => {
             return new Response(new Uint8Array(codexArchive), { status: 200 });
           }
           throw new Error(`unexpected url: ${url}`);
-        }) as typeof fetch,
+        },
       });
 
       const res = await updater.update("codex", "0.172.0");
@@ -499,8 +499,8 @@ describe("provider CLI updates", () => {
     const stalledInspect = createProviderUpdater({
       checkTimeoutMs: 40,
       resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
-      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) =>
-        stalledBodyResponse(init?.signal)) as typeof fetch,
+      fetchImpl: async (_input: string | URL | Request, init?: RequestInit) =>
+        stalledBodyResponse(init?.signal),
     });
     const inspectInfo = await stalledInspect.inspect("claude-code", "2.1.0");
     expect(inspectInfo.latestVersion).toBeUndefined();
@@ -529,7 +529,7 @@ describe("provider CLI updates", () => {
       updateTimeoutMs: 50,
       resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
       runCommand,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
         const url = urlOf(input);
         if (url.endsWith("/linux_amd64.json")) {
           return Response.json({ version: "1.5.20", url: agyUrl, sha512 });
@@ -540,7 +540,7 @@ describe("provider CLI updates", () => {
           return new Response(new Uint8Array(archive), { status: 200 });
         }
         throw new Error(`unexpected url: ${url}`);
-      }) as typeof fetch,
+      },
     });
 
     await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/timed out/i);
@@ -577,7 +577,7 @@ describe("provider CLI updates", () => {
       maxDownloadBytes: 1024,
       resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
       runCommand,
-      fetchImpl: (async (input: string | URL | Request) => {
+      fetchImpl: async (input: string | URL | Request) => {
         const url = urlOf(input);
         if (url.endsWith("/linux_amd64.json")) {
           return Response.json({ version: "1.5.20", url: agyUrl, sha512: "a".repeat(128) });
@@ -596,7 +596,7 @@ describe("provider CLI updates", () => {
           return new Response(stream, { status: 200 });
         }
         throw new Error(`unexpected url: ${url}`);
-      }) as typeof fetch,
+      },
     });
 
     await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/size/i);
@@ -617,12 +617,12 @@ describe("provider CLI updates", () => {
     const updater = createProviderUpdater({
       now: () => clock,
       resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
-      fetchImpl: (async () => {
+      fetchImpl: async () => {
         const next = responses[fetches];
         fetches += 1;
         if (!next) throw new Error("unexpected extra fetch");
         return next();
-      }) as typeof fetch,
+      },
     });
 
     const first = await updater.inspect("claude-code", "2.1.330");
@@ -656,12 +656,12 @@ describe("provider CLI updates", () => {
     const coldUpdater = createProviderUpdater({
       now: () => missClock,
       resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
-      fetchImpl: (async () => {
+      fetchImpl: async () => {
         missFetches += 1;
         return missFetches === 1
           ? new Response("unavailable", { status: 503 })
           : new Response("2.1.335\n", { status: 200 });
-      }) as typeof fetch,
+      },
     });
 
     expect((await coldUpdater.inspect("claude-code", "2.1.330")).latestVersion).toBeUndefined();
@@ -689,7 +689,12 @@ describe("provider CLI updates", () => {
     }));
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = urlOf(input);
-      requests.push({ url, method: init?.method, headers: init?.headers, body: init?.body });
+      requests.push({
+        url,
+        ...(init?.method !== undefined ? { method: init.method } : {}),
+        ...(init?.headers !== undefined ? { headers: init.headers } : {}),
+        ...(init?.body !== undefined ? { body: init.body } : {}),
+      });
       expect(init?.signal).toBeInstanceOf(AbortSignal);
       if (url === "https://registry.npmjs.org/@openai/codex/latest") {
         return Response.json({ version: "0.173.0" });

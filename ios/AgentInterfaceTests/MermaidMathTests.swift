@@ -276,14 +276,14 @@ import XCTest
   func testDiagramsDescribeThemselvesToVoiceOver() throws {
     XCTAssertEqual(try flowchart("flowchart LR\nA[North gate] -->|open| B[Barn]\nC[Lone]").summary,
       "Flowchart, left to right, 3 steps. North gate to Barn, open. Lone.")
-    guard case .success(.sequence(let sequence)) = MermaidDiagram.parse("sequenceDiagram\nA->>B: Hi") else { return XCTFail() }
+    guard case .success(.sequence(let sequence)) = MermaidDiagram.parse("sequenceDiagram\nA->>B: Hi") else { return XCTFail("Expected sequence diagram") }
     XCTAssertEqual(MermaidScene.layout(sequence, measure: measure).summary, "Sequence diagram between A, B. A to B: Hi.")
   }
 
   func testSequenceColumnsMakeRoomForTheirMessages() throws {
     let long = "A much longer message here"
     guard case .success(.sequence(let sequence)) = MermaidDiagram.parse("sequenceDiagram\nA->>B: Hi\nB->>C: \(long)\nC->>C: Self\nNote left of A: Early")
-    else { return XCTFail() }
+    else { return XCTFail("Expected sequence diagram") }
     let scene = MermaidScene.layout(sequence, measure: measure)
     let lifelines = scene.lines.filter(\.guide)
     XCTAssertEqual(lifelines.count, 3)

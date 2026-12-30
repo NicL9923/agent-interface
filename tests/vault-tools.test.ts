@@ -72,8 +72,8 @@ function fixture(
     assertSession: () => {
       if (!session) throw new Conflict("This assistant's session is no longer available.");
     },
-    onRequestLogin: options.onRequestLogin,
-    onRequestCode: options.onRequestCode,
+    ...(options.onRequestLogin !== undefined ? { onRequestLogin: options.onRequestLogin } : {}),
+    ...(options.onRequestCode !== undefined ? { onRequestCode: options.onRequestCode } : {}),
     now: () => clock,
   });
   return {

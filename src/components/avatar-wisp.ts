@@ -28,14 +28,14 @@ export interface WispCubicPath {
 
 export interface WispStroke {
   points: WispPoint[];
-  cubic?: WispCubicPath;
+  cubic?: WispCubicPath | undefined;
   width: number;
   opacity: number;
-  dashed?: boolean;
-  dash?: readonly [number, number];
-  taper?: boolean;
-  closed?: boolean;
-  back?: boolean;
+  dashed?: boolean | undefined;
+  dash?: readonly [number, number] | undefined;
+  taper?: boolean | undefined;
+  closed?: boolean | undefined;
+  back?: boolean | undefined;
 }
 
 export interface WispSpark {
@@ -75,10 +75,10 @@ export interface WispFrameOptions {
   state: ActivityState;
   t: number;
   still: boolean;
-  strokeStyle?: WispStrokeStyle;
-  vibe?: AvatarVibe;
-  boopAge?: number;
-  hasEyes?: boolean;
+  strokeStyle?: WispStrokeStyle | undefined;
+  vibe?: AvatarVibe | undefined;
+  boopAge?: number | undefined;
+  hasEyes?: boolean | undefined;
 }
 
 const PEBBLE_CX = 50.5;
@@ -119,6 +119,7 @@ function tangentNormal(tx: number, ty: number, fallbackTx = 0, fallbackTy = 0): 
 function polylineNormal(points: readonly WispPoint[], index: number): [number, number] {
   const prev = points[Math.max(0, index - 1)];
   const next = points[Math.min(points.length - 1, index + 1)];
+  if (!prev || !next) return [0, -1];
   return tangentNormal(next[0] - prev[0], next[1] - prev[1]);
 }
 
@@ -183,13 +184,19 @@ export function taperedRibbonPolygon(points: readonly WispPoint[], maxWidth: num
   const dists: number[] = [0];
   let total = 0;
   for (let i = 1; i < n; i++) {
-    total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+    const curr = points[i];
+    const prev = points[i - 1];
+    if (!curr || !prev) continue;
+    total += Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
     dists.push(total);
   }
   const left: WispPoint[] = [];
   const right: WispPoint[] = [];
   for (let i = 0; i < n; i++) {
-    const u = total > 1e-6 ? dists[i] / total : i / (n - 1);
+    const curr = points[i];
+    const dist = dists[i];
+    if (!curr || dist === undefined) continue;
+    const u = total > 1e-6 ? dist / total : i / (n - 1);
     const [nx, ny] = polylineNormal(points, i);
     let profile: number;
     if (i === 0 || i === n - 1) {
@@ -203,29 +210,33 @@ export function taperedRibbonPolygon(points: readonly WispPoint[], maxWidth: num
     let hwLeft = hw;
     let hwRight = hw;
     if (i > 0 && i < n - 1 && hw > 0) {
-      const v1x = points[i][0] - points[i - 1][0];
-      const v1y = points[i][1] - points[i - 1][1];
-      const v2x = points[i + 1][0] - points[i][0];
-      const v2y = points[i + 1][1] - points[i][1];
-      const l1 = Math.hypot(v1x, v1y);
-      const l2 = Math.hypot(v2x, v2y);
-      const ds = 0.5 * (l1 + l2);
-      if (l1 >= 1e-6 && l2 >= 1e-6) {
-        const cross = v1x * v2y - v1y * v2x;
-        const dot = v1x * v2x + v1y * v2y;
-        const turn = Math.atan2(cross, dot);
-        const absTurn = Math.abs(turn);
-        if (absTurn > 1e-4) {
-          const maxInside = (ds / absTurn) * 0.85;
-          if (cross > 0) {
-            hwLeft = Math.min(hw, maxInside);
-          } else if (cross < 0) {
-            hwRight = Math.min(hw, maxInside);
+      const prev = points[i - 1];
+      const next = points[i + 1];
+      if (prev && next) {
+        const v1x = curr[0] - prev[0];
+        const v1y = curr[1] - prev[1];
+        const v2x = next[0] - curr[0];
+        const v2y = next[1] - curr[1];
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        const ds = 0.5 * (l1 + l2);
+        if (l1 >= 1e-6 && l2 >= 1e-6) {
+          const cross = v1x * v2y - v1y * v2x;
+          const dot = v1x * v2x + v1y * v2y;
+          const turn = Math.atan2(cross, dot);
+          const absTurn = Math.abs(turn);
+          if (absTurn > 1e-4) {
+            const maxInside = (ds / absTurn) * 0.85;
+            if (cross > 0) {
+              hwLeft = Math.min(hw, maxInside);
+            } else if (cross < 0) {
+              hwRight = Math.min(hw, maxInside);
+            }
           }
         }
       }
     }
-    const [x, y] = points[i];
+    const [x, y] = curr;
     left.push([x + nx * hwLeft, y + ny * hwLeft]);
     right.push([x - nx * hwRight, y - ny * hwRight]);
   }
@@ -235,11 +246,14 @@ export function taperedRibbonPolygon(points: readonly WispPoint[], maxWidth: num
 
 /** Converts a list of points to a compact SVG path string with 2-decimal coordinates. */
 export function pointsToSvgPath(points: readonly WispPoint[], closed = false): string {
-  if (points.length === 0) return "";
+  const first = points[0];
+  if (!first) return "";
   const fmt = (v: number) => v.toFixed(2);
-  let out = `M${fmt(points[0][0])} ${fmt(points[0][1])}`;
+  let out = `M${fmt(first[0])} ${fmt(first[1])}`;
   for (let i = 1; i < points.length; i++) {
-    out += ` L${fmt(points[i][0])} ${fmt(points[i][1])}`;
+    const pt = points[i];
+    if (!pt) continue;
+    out += ` L${fmt(pt[0])} ${fmt(pt[1])}`;
   }
   return closed ? `${out} Z` : out;
 }
@@ -258,16 +272,19 @@ function sketchDrift(u: number, phase: number): number {
  * tapering back to zero at the endpoints for `strokeStyle === "sketch"`.
  */
 export function sketchEchoPoints(points: readonly WispPoint[], seed: number): WispPoint[] {
+  const first = points[0];
+  if (!first) return [];
   const n = points.length;
-  if (n === 0) return [];
-  if (n === 1) return [[points[0][0], points[0][1]]];
+  if (n === 1) return [[first[0], first[1]]];
   const phase = wispHash(seed, 19) * TAU;
   const out: WispPoint[] = [];
   for (let i = 0; i < n; i++) {
+    const pt = points[i];
+    if (!pt) continue;
     const u = i / (n - 1);
     const [nx, ny] = polylineNormal(points, i);
     const offset = sketchDrift(u, phase);
-    out.push([points[i][0] + nx * offset, points[i][1] + ny * offset]);
+    out.push([pt[0] + nx * offset, pt[1] + ny * offset]);
   }
   return out;
 }
@@ -294,13 +311,14 @@ function sketchEchoCubic(path: WispCubicPath, seed: number): WispCubicPath {
   const segments: WispCubic[] = path.segments.map((seg, k) => {
     const p0 = anchors[k];
     const p1 = anchors[k + 1];
+    const nextShift = anchorShifts[k + 1];
+    if (!p0 || !p1 || !nextShift) return seg;
     const chordX = p1[0] - p0[0];
     const chordY = p1[1] - p0[1];
     const [n1x, n1y] = tangentNormal(seg.c1[0] - p0[0], seg.c1[1] - p0[1], chordX, chordY);
     const [n2x, n2y] = tangentNormal(p1[0] - seg.c2[0], p1[1] - seg.c2[1], chordX, chordY);
     const d1 = sketchDrift((k + 1 / 3) / m, phase);
     const d2 = sketchDrift((k + 2 / 3) / m, phase);
-    const nextShift = anchorShifts[k + 1];
     return {
       c1: [seg.c1[0] + n1x * d1, seg.c1[1] + n1y * d1],
       c2: [seg.c2[0] + n2x * d2, seg.c2[1] + n2y * d2],
@@ -367,14 +385,15 @@ function seededPebble(seed: number): WispCubicPath {
     ]);
   }
   const add = (p: WispPoint, s: [number, number]): WispPoint => [p[0] + s[0], p[1] + s[1]];
+  const shiftAt = (k: number): [number, number] => shifts[k] ?? [0, 0];
   return {
-    start: add(PEBBLE_BASE.start, shifts[0]),
+    start: add(PEBBLE_BASE.start, shiftAt(0)),
     segments: PEBBLE_BASE.segments.map((seg, k) => {
       const next = (k + 1) % 5;
       return {
-        c1: add(seg.c1, shifts[k]),
-        c2: add(seg.c2, shifts[next]),
-        to: add(seg.to, shifts[next]),
+        c1: add(seg.c1, shiftAt(k)),
+        c2: add(seg.c2, shiftAt(next)),
+        to: add(seg.to, shiftAt(next)),
       };
     }),
     closed: true,
@@ -546,14 +565,16 @@ function buildTrochoidCubic(
   for (let i = 0; i < segCount; i++) {
     const a = samples[i];
     const b = samples[i + 1];
+    if (!a || !b) continue;
     segments.push({
       c1: [a.x + (du / 3) * a.dx, a.y + (du / 3) * a.dy],
       c2: [b.x - (du / 3) * b.dx, b.y - (du / 3) * b.dy],
       to: [b.x, b.y],
     });
   }
+  const firstSample = samples[0] ?? { x: uStart, y: baseline };
   const raw: WispCubicPath = {
-    start: [samples[0].x, samples[0].y],
+    start: [firstSample.x, firstSample.y],
     segments,
     closed: false,
   };
@@ -692,6 +713,7 @@ function styleStrokes(
   const out: WispStroke[] = [];
   for (let i = 0; i < strokes.length; i++) {
     const stroke = strokes[i];
+    if (!stroke) continue;
     const baseOpacity = clamp(stroke.opacity * opacityScale, 0, 1);
     if (style === "tapered") {
       out.push({
@@ -899,11 +921,11 @@ export function flairStrokes(
       samples.push({ point: pt, front: Math.sin(psi) >= 0 });
     }
     const split = splitByDepth(samples, { width: 3.4, opacity: 0.88, taper: true });
-    const tip = samples[steps].point;
+    const tip = samples[steps]?.point;
     return {
       back: split.back,
       front: split.front,
-      sparks: [{ x: tip[0], y: tip[1], r: 2.1, opacity: 0.9, kind: "star" }],
+      sparks: tip ? [{ x: tip[0], y: tip[1], r: 2.1, opacity: 0.9, kind: "star" }] : [],
     };
   }
 

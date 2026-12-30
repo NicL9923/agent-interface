@@ -147,7 +147,9 @@ describe("When", () => {
         createElement(When, { key: "b", value: at(10, 3, 18, 40).getTime(), inline: true }),
       ]),
     );
-    const [first, second] = container.querySelectorAll("time");
+    const times = container.querySelectorAll("time");
+    const first = times[0]!;
+    const second = times[1]!;
     expect(first.getAttribute("datetime")).toBe(value);
     expect(first.title).toContain("2026");
     expect([first.textContent, second.textContent]).toEqual(["Just now", "10 min ago"]);

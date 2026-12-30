@@ -172,7 +172,7 @@ it("reports an emulator that could not load, and loads it again for the next tic
 
 it("connects with the terminal ticket in the hash and fits the shell to the page", async () => {
   Object.defineProperties(screen, { clientWidth: { value: 390 }, clientHeight: { value: 600 } });
-  const [socket] = mocks.sockets;
+  const socket = mocks.sockets[0]!;
   // A page that holds no stream yet asks for a new one it can come back to.
   expect(socket.url).toBe(`ws://${location.host}${ticket("b")}&stream=new`);
   socket.open();
@@ -180,7 +180,7 @@ it("connects with the terminal ticket in the hash and fits the shell to the page
   expect(document.documentElement.dataset.state).toBe("connected");
   expect(sent(socket)).toEqual([{ type: "resize", columns: 80, rows: 24 }]);
   // A size the server would refuse is never sent; it would close the shell's connection.
-  const [terminal] = mocks.terminals;
+  const terminal = mocks.terminals[0]!;
   terminal.rows = 1;
   window.dispatchEvent(new Event("resize"));
   terminal.rows = 30;
@@ -208,7 +208,7 @@ it("types for the app only while connected, in the forms a terminal expects", as
   await go(ticket("d"));
   await vi.waitFor(() => expect(mocks.sockets.at(-1)!.url).toContain(ticket("d")));
   const socket = mocks.sockets.at(-1)!,
-    [terminal] = mocks.terminals;
+    terminal = mocks.terminals[0]!;
   const type = window.terminalInput!;
   // Before the shell connects nothing is sent, and nothing is queued for later.
   expect([type({ text: "rm -rf build\n" }), window.terminalPaste!("ls")]).toEqual([false, false]);
@@ -247,7 +247,7 @@ it("types for the app only while connected, in the forms a terminal expects", as
 
 it("pastes through xterm at the paste limit, in messages the server accepts", async () => {
   const socket = await connected("e"),
-    [terminal] = mocks.terminals;
+    terminal = mocks.terminals[0]!;
   expect([window.terminalPaste!(""), window.terminalPaste!(42)]).toEqual([false, false]);
   expect(window.terminalPaste!("🌵".repeat(9000))).toBe(true);
   // 8192 cacti are 32768 bytes: two full messages, each whole characters.
@@ -260,7 +260,7 @@ it("pastes through xterm at the paste limit, in messages the server accepts", as
 
 it("reports the shell ending once, server errors in its words, and a replaced ticket not at all", async () => {
   let socket = await connected("f");
-  const [terminal] = mocks.terminals;
+  const terminal = mocks.terminals[0]!;
   socket.receive({ type: "output", data: "$ vim" });
   terminal.modes.applicationCursorKeysMode = true;
   socket.receive({ type: "error", message: "Terminal input is paused for maintenance." });
@@ -297,7 +297,7 @@ it("reports the shell ending once, server errors in its words, and a replaced ti
 it("comes back to its stream for only what it missed, and starts clean when the server cannot resume", async () => {
   const stream = "a".repeat(32);
   let socket = await connected("j");
-  const [terminal] = mocks.terminals;
+  const terminal = mocks.terminals[0]!;
   socket.receive({ type: "attached", stream, offset: 0, resumed: false });
   socket.receive({ type: "output", data: "$ cat 🌵.txt\r\n" });
   socket.receive({ type: "output", data: "hay" });
@@ -338,7 +338,7 @@ it("comes back to its stream for only what it missed, and starts clean when the 
 
 it("never lets xterm's text area take focus, and asks the app for its keyboard on a tap", async () => {
   await connected("i");
-  const [terminal] = mocks.terminals,
+  const terminal = mocks.terminals[0]!,
     area = terminal.textarea!;
   document.body.append(screen);
   area.focus();
@@ -369,7 +369,7 @@ it("never lets xterm's text area take focus, and asks the app for its keyboard o
     touch("touchend", 240);
   };
   const wheels: number[] = [];
-  terminal.element!.addEventListener("wheel", (event) => wheels.push((event as WheelEvent).deltaY));
+  terminal.element!.addEventListener("wheel", (event) => wheels.push(event.deltaY));
   terminal.rows = 24;
   drag();
   expect(terminal.scrolled).toEqual([2]);
@@ -378,7 +378,7 @@ it("never lets xterm's text area take focus, and asks the app for its keyboard o
   for (const [buffer, mouse] of [
     ["alternate", "none"],
     ["normal", "vt200"],
-  ]) {
+  ] as const) {
     terminal.buffer.active.type = buffer;
     terminal.modes.mouseTrackingMode = mouse;
     wheels.length = 0;

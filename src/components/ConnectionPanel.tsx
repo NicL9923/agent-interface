@@ -81,7 +81,9 @@ export function connectionCopy({
       detail: "New replies may take up to 30 seconds to show. Messages still send.",
     };
   const runtime = !appUnavailable && !chatOnly;
-  if (runtime && needsSetup(connection)) return setups[connection.code!]!;
+  const setup =
+    connection.code && Object.hasOwn(setups, connection.code) ? setups[connection.code] : undefined;
+  if (runtime && !connection.connected && setup) return setup;
   if (!lasting) return { title: "Reconnecting…" };
   if (appUnavailable) return { title: "Can't reach the app", detail: `${kept}We'll keep trying.` };
   if (chatOnly)
@@ -118,7 +120,14 @@ export function ConnectionPanel({
   compact?: boolean;
 }) {
   const { connection, offline = false, liveOnly = false } = state;
-  const copy = connectionCopy({ ...state, lasting: !compact || state.lasting });
+  const copy = connectionCopy({
+    ...state,
+    ...(compact
+      ? state.lasting !== undefined
+        ? { lasting: state.lasting }
+        : {}
+      : { lasting: true }),
+  });
   const action = !offline && (
     <button className={compact ? undefined : "primary"} disabled={busy} onClick={retry}>
       {busy ? "Checking connection…" : copy.setup ? "Check connection" : "Reconnect now"}

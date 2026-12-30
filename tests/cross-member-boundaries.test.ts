@@ -173,13 +173,13 @@ describe("audit invariants and single-source regressions", () => {
             routineDelivery: true,
             canSend: true,
             rooms: [{ room_id: "room-1", name: "Private Room", members: roomMembers }],
-          } as unknown as GroupResponse;
+          };
         }
         if (req.operation === "state") {
           return {
             room: { room_id: "room-1", name: "Private Room", members: roomMembers },
             canSend: true,
-          } as unknown as GroupResponse;
+          };
         }
         if (req.operation === "log") {
           return { events: [], has_more: false } as unknown as GroupResponse;
@@ -189,7 +189,7 @@ describe("audit invariants and single-source regressions", () => {
           if (req.members) roomMembers = req.members as typeof roomMembers;
           return {
             room: { room_id: "room-1", name: "Private Room", members: roomMembers },
-          } as unknown as GroupResponse;
+          };
         }
         return { supported: true, rooms: [] } as unknown as GroupResponse;
       },
@@ -718,7 +718,7 @@ describe("audit invariants and single-source regressions", () => {
         return {
           id: "medical",
           name: input.name,
-          description: input.description,
+          ...(input.description !== undefined ? { description: input.description } : {}),
           model: input.model,
           shared: false,
           ownerId: "ada",
@@ -972,9 +972,10 @@ describe("audit invariants and single-source regressions", () => {
         activity: "idle",
       }),
       saveBot: async (input) => {
+        const ownerId = (input as { ownerId?: string }).ownerId;
         savedInputs.push({
-          credentialId: input.credentialId,
-          ownerId: (input as { ownerId?: string }).ownerId,
+          ...(input.credentialId !== undefined ? { credentialId: input.credentialId } : {}),
+          ...(ownerId !== undefined ? { ownerId } : {}),
         });
         if (incomplete) {
           throw new IncompleteCreationError("Left behind profile finances", "finances");
@@ -982,7 +983,7 @@ describe("audit invariants and single-source regressions", () => {
         return {
           id: "finances",
           name: input.name,
-          description: input.description,
+          ...(input.description !== undefined ? { description: input.description } : {}),
           model: input.model,
           shared: false,
           ownerId: "ada",

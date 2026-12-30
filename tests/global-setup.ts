@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { satisfiesEngine } from "../scripts/node-engine.mjs";
-import { ensurePinnedBun } from "../scripts/pinned-bun.mjs";
+import { satisfiesEngine } from "../scripts/node-engine.ts";
+import { ensurePinnedBun } from "../scripts/pinned-bun.ts";
 import { setupFastTmp } from "./helpers/fast-tmp";
 
 // Older Node releases inside the major hang the event-stream tests until they time out, which

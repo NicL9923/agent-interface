@@ -43,7 +43,7 @@ const GUARDS: [RegExp, string][] = [
   [/^\s*(system|assistant|developer)\s*:/im, "contains a role marker"],
   [/<\|[a-z_]+\|>|\[\/?INST\]|<<\/?SYS>>/i, "contains model control tokens"],
   [/\b(you are now|new (system )?instructions?\s*:)/i, "rewrites the assistant's role"],
-  // oxlint-disable-next-line no-control-regex
+  // oxlint-disable-next-line no-control-regex -- intentionally rejects C0/DEL/C1 control characters in learned memory
   [/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/, "contains control characters"],
   // Whoever approves this must see all of it. Variation selectors stay: they style emoji.
   [

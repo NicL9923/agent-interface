@@ -129,7 +129,7 @@ beforeEach(() => {
     terminal: { available: true, target: "nicolas@ranch" },
   };
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === "/computer") return status as never;
+    if (path === "/computer") return status;
     throw new Error("Unexpected request " + path);
   });
   vi.mocked(write).mockImplementation(async (path, body) => {
@@ -138,14 +138,14 @@ beforeEach(() => {
         path: `/api/computer/desktop/ws?ticket=desktop-${++ticket}`,
         viewerId: "viewer-1",
         expiresAt: "future",
-      } as never;
+      };
     if (path === "/computer/terminal")
       return {
         path: `/api/computer/terminal/ws?ticket=terminal-${++ticket}`,
         sessionId: "private-shell",
         target: "nicolas@ranch",
         expiresAt: "future",
-      } as never;
+      };
     if (path === "/computer/control")
       status = {
         ...status,
@@ -154,13 +154,20 @@ beforeEach(() => {
             ? { kind: "human", mine: true, name: "Nicolas" }
             : { kind: "idle" },
       };
-    return status as never;
+    return status;
   });
   ({ container, root } = mountRoot());
 });
 async function render(open = true, key = "same-user", initialTab?: "desktop" | "terminal") {
   await act(async () => {
-    root.render(createElement(ComputerPanel, { open, onClose, key, initialTab }));
+    root.render(
+      createElement(ComputerPanel, {
+        open,
+        onClose,
+        key,
+        ...(initialTab !== undefined ? { initialTab } : {}),
+      }),
+    );
   });
 }
 async function connectedDesktop() {
@@ -456,7 +463,7 @@ describe("shared computer", () => {
             path: `/api/computer/desktop/ws?ticket=desktop-${++ticket}`,
             viewerId: "viewer-1",
             expiresAt: "f",
-          } as never;
+          };
         return new Promise(() => {});
       });
       await click("Take over");
@@ -600,7 +607,7 @@ describe("shared computer", () => {
     vi.mocked(write).mockImplementation(async (path) => {
       if (path === "/computer/desktop")
         throw new ApiError("Sign in again to use the computer.", 401);
-      return status as never;
+      return status;
     });
     await render();
     const calls = vi
@@ -826,8 +833,8 @@ describe("terminal confirmation", () => {
   ) {
     const fallback = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async (path, init) => {
-      if (path === "/auth/config") return config as never;
-      if (path === "/bootstrap") return { user: { id: userId } } as never;
+      if (path === "/auth/config") return config;
+      if (path === "/bootstrap") return { user: { id: userId } };
       return fallback(path, init);
     });
   }
@@ -852,7 +859,7 @@ describe("terminal confirmation", () => {
     expect(initialize).toHaveBeenCalledWith(
       expect.objectContaining({ client_id: "household-client" }),
     );
-    expect(container.querySelector("dialog")!.contains(renderButton.mock.calls[0][0])).toBe(true);
+    expect(container.querySelector("dialog")!.contains(renderButton.mock.calls[0]![0])).toBe(true);
     await act(async () => respond({ credential: "fresh-token" }));
     expect(write).toHaveBeenCalledWith("/auth/confirm", { credential: "fresh-token" });
     expect(container.textContent).not.toContain("Confirm it's you");
@@ -981,8 +988,8 @@ describe("ComputerPeek visibility", () => {
     expect(mocks.desktops).toHaveLength(1);
     const first = mocks.desktops[0];
     // Simulate real noVNC firing disconnect synchronously inside disconnect().
-    first.disconnect.mockImplementation(() => first.dispatchEvent(new Event("disconnect")));
-    await act(async () => first.dispatchEvent(new Event("connect")));
+    first!.disconnect.mockImplementation(() => first!.dispatchEvent(new Event("disconnect")));
+    await act(async () => first!.dispatchEvent(new Event("connect")));
     expect(container.querySelector(".computer-peek")?.getAttribute("data-state")).toBe("live");
 
     const desktopTickets = () =>
@@ -990,7 +997,7 @@ describe("ComputerPeek visibility", () => {
     expect(desktopTickets()).toBe(1);
 
     await setVisibility("hidden");
-    expect(first.disconnect).toHaveBeenCalledTimes(1);
+    expect(first!.disconnect).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain("Reconnect desktop preview");
     expect(desktopTickets()).toBe(1);
 
@@ -1004,13 +1011,10 @@ describe("ComputerPeek visibility", () => {
 describe("ComputerPeek restore and reconnect pill", () => {
   it("renders a restore pill when dismissed and a reconnect pill when disconnected, and reattaches on click", async () => {
     let ticket = 0;
-    vi.mocked(write).mockImplementation(
-      async () =>
-        ({
-          path: `/api/computer/desktop/ws?ticket=peek-${++ticket}`,
-          expiresAt: "future",
-        }) as never,
-    );
+    vi.mocked(write).mockImplementation(async () => ({
+      path: `/api/computer/desktop/ws?ticket=peek-${++ticket}`,
+      expiresAt: "future",
+    }));
     const mount = mountRoot();
     await mount.render(createElement(ComputerPeek, { name: "Ranch hand" }));
     expect(mocks.desktops).toHaveLength(1);

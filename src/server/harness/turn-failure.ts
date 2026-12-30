@@ -14,7 +14,7 @@ export interface TurnFailure {
   driver: string;
   model: string;
   /** The account the attempt used, when it used a saved one. */
-  credentialId?: string;
+  credentialId?: string | undefined;
   stage: TurnFailureStage;
   /** Safe to log: redacted and length-capped. It never goes to a client. */
   reason: string;
@@ -25,7 +25,7 @@ const MAX_REASON = 300;
 export interface TurnFailureOptions {
   log: Log;
   redact: (botId: string, text: string) => string;
-  onAuthFailure?: (failure: TurnFailure) => void;
+  onAuthFailure?: ((failure: TurnFailure) => void) | undefined;
 }
 
 export function createTurnFailures({ log, redact, onAuthFailure }: TurnFailureOptions) {

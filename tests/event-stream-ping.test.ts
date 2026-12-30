@@ -41,7 +41,7 @@ beforeEach(async () => {
     headers: { origin, "content-type": "application/json" },
     body: JSON.stringify({ member: "one" }),
   });
-  cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+  cookie = signIn.headers.getSetCookie()[0]!.split(";")[0]!;
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 });
 afterEach(async () => {

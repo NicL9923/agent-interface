@@ -17,7 +17,7 @@ const vectors = JSON.parse(
     fileURLToPath(new URL("../ios/AgentInterfaceTests/Vectors/event-copy.json", import.meta.url)),
     "utf8",
   ),
-) as Record<"outcomes" | "legacy" | "other", EventCase[]>;
+) as Record<"outcomes" | "other", EventCase[]>;
 type EventCase = {
   name: string;
   botName?: string;
@@ -27,15 +27,16 @@ type EventCase = {
 };
 
 describe("event copy vectors", () => {
-  it.each(
-    [...vectors.outcomes, ...vectors.legacy, ...vectors.other].map((item) => [item.name, item]),
-  )("%s", (_, item) => {
-    expect(eventHeadline(item.event)).toBe(item.headline);
-    expect(notificationCopy(item.event, item.botName)).toEqual({
-      title: item.title,
-      body: item.headline,
-    });
-  });
+  it.each([...vectors.outcomes, ...vectors.other].map((item) => [item.name, item]))(
+    "%s",
+    (_, item) => {
+      expect(eventHeadline(item.event)).toBe(item.headline);
+      expect(notificationCopy(item.event, item.botName)).toEqual({
+        title: item.title,
+        body: item.headline,
+      });
+    },
+  );
 
   it("are the titles the turn engine writes for each outcome", () => {
     expect(vectors.outcomes.length).toBeGreaterThan(0);

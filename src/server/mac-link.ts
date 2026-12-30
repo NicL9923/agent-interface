@@ -123,7 +123,7 @@ const errorSchema = z
         message.length > MAX_MESSAGE ? message.slice(0, MAX_MESSAGE - 1) + "…" : message,
       ),
   })
-  .passthrough();
+  .loose();
 const resultSchema = z.union([
   z
     .object({
@@ -599,7 +599,7 @@ export class MacBroker {
           );
       }
     } else if (macs.length === 1) mac = macs[0];
-    else
+    if (!mac)
       return failure(
         "choose_mac",
         "More than one Mac is linked. Pass device with one of these IDs or unique names.",
@@ -612,7 +612,7 @@ export class MacBroker {
         `${mac.name} is offline: asleep, shut down, logged out or without a network. Try again later or tell the user.`,
         { lastSeenAt: mac.lastSeenAt ? new Date(mac.lastSeenAt).toISOString() : null },
       );
-    const action = request.action as Action;
+    const action = request.action;
     const ability = actionAbility[action];
     const grant = link.state.grants.find(
       (candidate) => candidate.assistantId === request.assistantId,
@@ -793,7 +793,12 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
     if (!confirmed || Date.now() - confirmed > CONFIRMATION_WINDOW)
       throw httpError(403, "Sign in again to link this Mac.", { code: "confirmation_required" });
     const body = enrollment.parse(req.body);
-    const enrolled = store.macs.enroll(user.id, body);
+    const enrolled = store.macs.enroll(user.id, {
+      name: body.name,
+      ...(body.model !== undefined ? { model: body.model } : {}),
+      ...(body.osVersion !== undefined ? { osVersion: body.osVersion } : {}),
+      ...(body.appVersion !== undefined ? { appVersion: body.appVersion } : {}),
+    });
     if (!enrolled)
       throw httpError(409, `You already have ${MAX_MACS} linked Macs. Unlink one first.`, {
         code: "mac_limit",
@@ -879,8 +884,8 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
       socket.close(LINK_CLOSE_CODES.unavailable, "Mac links are not turned on");
       return;
     }
-    const match = deviceCredential.exec(req.headers.authorization ?? "")!;
-    const device = store.macs.authenticate(match[1], match[2]);
+    const match = deviceCredential.exec(req.headers.authorization ?? "");
+    const device = match?.[1] && match[2] ? store.macs.authenticate(match[1], match[2]) : undefined;
     if (!device) {
       socket.close(LINK_CLOSE_CODES.unauthorized, "This Mac is not linked");
       return;
@@ -897,7 +902,7 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
   app.delete("/api/mac/link", async (req, reply) => {
     const match = deviceCredential.exec(req.headers.authorization ?? "");
     const device =
-      match && req.headers.origin === undefined && req.headers.cookie === undefined
+      match?.[1] && match[2] && req.headers.origin === undefined && req.headers.cookie === undefined
         ? store.macs.authenticate(match[1], match[2])
         : undefined;
     if (!device)

@@ -57,7 +57,12 @@ async function server() {
   const session = (id: string) => signIn(store, origin, id, { now: T + 30 * day });
   const headers = { one: session("one"), two: session("two"), three: session("three") };
   const call = (who: keyof typeof headers, method: "GET" | "POST", url: string, body?: object) =>
-    app.inject({ method, url: `/api${url}`, headers: headers[who], payload: body });
+    app.inject({
+      method,
+      url: `/api${url}`,
+      headers: headers[who],
+      ...(body !== undefined ? { payload: body } : {}),
+    });
   return { app, store, call, ...delivery(store) };
 }
 
@@ -300,7 +305,12 @@ function tools(store: Store) {
       name,
       args,
       new AbortController().signal,
-    ) as { structuredContent?: any };
+    ) as unknown as {
+      structuredContent: {
+        reminder: { id: string; state: string; for: string; setBy: string; at: string };
+        reminders: { text: string }[];
+      };
+    };
   return { call, ask: (who: string | undefined) => (asking = who) };
 }
 const shared = { botId: "household", ownerId: undefined, shared: true };

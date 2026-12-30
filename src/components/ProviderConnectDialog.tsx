@@ -1,4 +1,4 @@
-import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useInsertionEffect, useRef, useState, type SubmitEvent } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import {
@@ -155,15 +155,19 @@ export function ProviderConnectDialog({
   onConnected,
 }: {
   /** Signed-in user ID used to scope persisted login flows in sessionStorage. */
-  userId?: string;
+  userId?: string | undefined;
   /** Pre-selected harness to connect (e.g. "codex" or "claude-code"). */
-  harness?: NativeHarnessKind;
+  harness?: NativeHarnessKind | undefined;
   /** When re-authenticating an existing signed-out `cli_login` account. */
-  existingAccount?: ProviderAccount;
+  existingAccount?: ProviderAccount | undefined;
   onClose: () => void;
   onConnected: (account: ProviderAccount) => void;
 }) {
   const titleId = useId();
+  const codeFieldId = useId();
+  const envVarId = useId();
+  const labelId = useId();
+  const scopeId = useId();
   const [overview, setOverview] = useState<ProviderAccountsOverview>();
   const [loading, setLoading] = useState(true);
   const [harness, setHarness] = useState<NativeHarnessKind>(
@@ -377,7 +381,7 @@ export function ProviderConnectDialog({
 
   const effectiveScope: ProviderAccountScope =
     selectedOption?.source === "cli_login" || !canManageHousehold ? "personal" : scope;
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedOption || busy) return;
     setBusy(true);
@@ -417,7 +421,7 @@ export function ProviderConnectDialog({
     }
   };
 
-  const sendCode = async (event: FormEvent) => {
+  const sendCode = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!flow || busy || !code.trim()) return;
     setBusy(true);
@@ -579,9 +583,10 @@ export function ProviderConnectDialog({
             )}
             {flow.kind === "paste_code" && flow.status === "pending" && (
               <form className="grid gap-2" onSubmit={(event) => void sendCode(event)}>
-                <label className="grid gap-1.5 text-sm font-semibold">
+                <label htmlFor={codeFieldId} className="grid gap-1.5 text-sm font-semibold">
                   Code from the sign-in page
                   <Input
+                    id={codeFieldId}
                     type="text"
                     required
                     autoComplete="off"
@@ -742,9 +747,10 @@ export function ProviderConnectDialog({
               </label>
             )}
             {selectedOption?.source === "host_env" && (
-              <label>
+              <label htmlFor={envVarId}>
                 Environment variable name
                 <Input
+                  id={envVarId}
                   type="text"
                   required
                   autoComplete="off"
@@ -755,9 +761,10 @@ export function ProviderConnectDialog({
                 />
               </label>
             )}
-            <label>
+            <label htmlFor={labelId}>
               Account label
               <Input
+                id={labelId}
                 type="text"
                 maxLength={MAX_ACCOUNT_LABEL}
                 value={label}
@@ -766,9 +773,10 @@ export function ProviderConnectDialog({
               />
             </label>
             {canManageHousehold && selectedOption?.source !== "cli_login" && (
-              <label>
+              <label htmlFor={scopeId}>
                 Who can use this account
                 <NativeSelect
+                  id={scopeId}
                   value={scope}
                   disabled={busy}
                   onChange={(event) => setScope(event.target.value as ProviderAccountScope)}

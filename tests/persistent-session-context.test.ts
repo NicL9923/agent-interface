@@ -590,7 +590,6 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
     const composed = await composeServerRuntime({
       config: {
         nativeHarness: { workspaceRoot: dir, userIsolation: false },
-        computerDesktop: undefined,
         householdEmails: [],
         localDevAuth: false,
         production: false,
@@ -679,7 +678,7 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
       ["coffee.one", "Nic drinks black coffee."],
       ["coffee.dup", "Nic drinks black coffee!"],
       ["coffee.roast", "Nic prefers dark roast."],
-    ]) {
+    ] as const) {
       const out = store.memory.proposeMemoryEdit(
         bot.id,
         { op: "add", kind: "user", key, content },

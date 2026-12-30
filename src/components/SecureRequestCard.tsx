@@ -23,7 +23,7 @@ type SecureRequestCardProps = {
   ownerId: string;
   title: string;
   detail: string;
-  assistantName?: string;
+  assistantName?: string | undefined;
 };
 
 export function SecureRequestCard(props: SecureRequestCardProps) {
@@ -390,7 +390,7 @@ function ExplicitLoginDetails({
 }: {
   origin: string;
   request: ExplicitLoginRequest;
-  assistantName?: string;
+  assistantName?: string | undefined;
 }) {
   const assistant =
     assistantName && assistantName !== request.profile

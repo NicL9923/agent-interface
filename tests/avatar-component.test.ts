@@ -66,10 +66,10 @@ const body = () => container.querySelector(".avatar-body")!.getAttribute("d")!;
 const drawnEyes = (halfWidth = 5.5, halfHeight = 12.5) =>
   [...container.querySelectorAll("svg g[clip-path] g[fill] > g")]
     .map((eye) => {
-      const [x, y] = /translate\(([-\d.]+) ([-\d.]+)/
+      const [x = 0, y = 0] = /translate\(([-\d.]+) ([-\d.]+)/
         .exec(eye.getAttribute("transform")!)!
         .slice(1);
-      const [sx, sy] = /scale\(([-\d.e]+) ([-\d.e]+)/
+      const [sx = 0, sy = 0] = /scale\(([-\d.e]+) ([-\d.e]+)/
         .exec(eye.firstElementChild!.getAttribute("transform")!)!
         .slice(1);
       return { x: +x, y: +y, reach: halfWidth * +sx, rise: halfHeight * +sy };
@@ -150,8 +150,8 @@ function onBody(shape: AvatarShape, x: number, y: number) {
   const line = flattenOutline(shapes[shape].path);
   let inside = false;
   for (let i = 0, j = line.length - 1; i < line.length; j = i++) {
-    const [ax, ay] = line[i];
-    const [bx, by] = line[j];
+    const [ax, ay] = line[i]!;
+    const [bx, by] = line[j]!;
     if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
   }
   return inside;
@@ -475,8 +475,10 @@ describe("avatar shapes", () => {
     reduceMotion = true;
     await render("idle", shaped("blob", widest));
     const [left, right] = drawnEyes(10, 4.5);
-    expect(right.x - left.x).toBeCloseTo(45, 6);
-    expect(left.reach).toBeCloseTo(12.39, 2);
+    expect(left).toBeDefined();
+    expect(right).toBeDefined();
+    expect(right!.x - left!.x).toBeCloseTo(45, 6);
+    expect(left!.reach).toBeCloseTo(12.39, 2);
   });
 
   it("draws an eye style it does not have as oval eyes instead of none", async () => {
@@ -552,7 +554,7 @@ describe("wisp avatar mode", () => {
       expect(container.querySelector(".avatar-wisp-sparks")).toBeNull();
       const strokes = container.querySelectorAll(".avatar-wisp-front path");
       expect(strokes).toHaveLength(1);
-      expect(strokes[0].getAttribute("d")).toMatch(/^M.* C/);
+      expect(strokes[0]!.getAttribute("d")).toMatch(/^M.* C/);
     },
   );
 
@@ -561,14 +563,14 @@ describe("wisp avatar mode", () => {
     await render("idle", wisp({ strokeStyle: "smooth" }));
     const smoothPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
     expect(smoothPaths).toHaveLength(1);
-    expect(smoothPaths[0].getAttribute("fill")).toBe("none");
-    expect(smoothPaths[0].getAttribute("d")).toMatch(/ C/);
+    expect(smoothPaths[0]!.getAttribute("fill")).toBe("none");
+    expect(smoothPaths[0]!.getAttribute("d")).toMatch(/ C/);
 
     await render("idle", wisp({ strokeStyle: "tapered" }));
     const taperedPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
     expect(taperedPaths).toHaveLength(1);
-    expect(taperedPaths[0].getAttribute("fill")).not.toBe("none");
-    expect(taperedPaths[0].getAttribute("d")?.endsWith("Z")).toBe(true);
+    expect(taperedPaths[0]!.getAttribute("fill")).not.toBe("none");
+    expect(taperedPaths[0]!.getAttribute("d")?.endsWith("Z")).toBe(true);
 
     await render("idle", wisp({ strokeStyle: "sketch" }));
     const sketchPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
@@ -578,7 +580,7 @@ describe("wisp avatar mode", () => {
     await render("idle", wisp({ strokeStyle: "dotted" }));
     const dottedPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
     expect(dottedPaths).toHaveLength(1);
-    expect(dottedPaths[0].getAttribute("stroke-dasharray")).toBe("0.1 8.8");
+    expect(dottedPaths[0]!.getAttribute("stroke-dasharray")).toBe("0.1 8.8");
   });
 
   it("supports solid, soft, ring, and none pebble core styles plus custom inkColor", async () => {
@@ -758,7 +760,7 @@ describe("geometric avatar upgrades", () => {
     await render("idle", shaped("blob", { eyes: "cyclops" }));
     const cyclopsEyes = drawnEyes();
     expect(cyclopsEyes).toHaveLength(1);
-    expect(cyclopsEyes[0].x).toBeCloseTo(50, 5);
+    expect(cyclopsEyes[0]!.x).toBeCloseTo(50, 5);
 
     await render("idle", shaped("blob", { eyes: "none" }));
     expect(drawnEyes()).toHaveLength(0);

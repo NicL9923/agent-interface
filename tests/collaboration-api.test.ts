@@ -60,14 +60,20 @@ async function fixture(privateOwner = "someone-else") {
       ],
     },
   ];
-  const groupRequest = vi.fn(async (input: any): Promise<any> =>
-    input.operation === "list"
-      ? { supported: true, canSend: true, rooms }
-      : input.operation === "state"
-        ? { room: rooms.find((room) => room.room_id === input.roomId) }
-        : input.operation === "log"
-          ? { events: [], cursor: 0, has_more: false, latest_seq: 0 }
-          : { accepted: true },
+  const groupRequest = vi.fn(
+    async (input: {
+      operation: string;
+      roomId?: string;
+      requestId?: string;
+      since?: number;
+    }): Promise<Record<string, unknown>> =>
+      input.operation === "list"
+        ? { supported: true, canSend: true, rooms }
+        : input.operation === "state"
+          ? { room: rooms.find((room) => room.room_id === input.roomId) }
+          : input.operation === "log"
+            ? { events: [], cursor: 0, has_more: false, latest_seq: 0 }
+            : { accepted: true },
   );
   const routineResults = vi.fn(async () => []),
     routineOutput = vi.fn(async () => ({ messages: [], previewOnly: false }));
@@ -97,8 +103,8 @@ it("filters private and peer rooms and checks the full roster on every read and 
   expect((await s.app.inject("/api/groups")).statusCode).toBe(401);
   expect(
     (await s.app.inject({ url: "/api/groups", headers: s.headers }))
-      .json()
-      .rooms.map((room: any) => room.room_id),
+      .json<{ rooms: { room_id: string }[] }>()
+      .rooms.map((room) => room.room_id),
   ).toEqual(["shared"]);
   for (const roomId of ["private", "peer"]) {
     for (const tail of ["", "/log?since=0"])
@@ -129,8 +135,8 @@ it("lets only the owner put a private assistant in a group, which nobody else ca
   const s = await fixture("one");
   expect(
     (await s.app.inject({ url: "/api/groups", headers: s.headers }))
-      .json()
-      .rooms.map((room: any) => room.room_id),
+      .json<{ rooms: { room_id: string }[] }>()
+      .rooms.map((room) => room.room_id),
   ).toEqual(["shared", "private"]);
   expect(
     (
@@ -269,7 +275,7 @@ it("names the household member who sent each group message, and nobody for messa
     actor: { kind: actor, id: actor },
     payload: { text: event_id },
   });
-  s.groupRequest.mockImplementation(async (input: any) =>
+  s.groupRequest.mockImplementation(async (input) =>
     input.operation === "state"
       ? {
           room: {
@@ -302,15 +308,15 @@ it("names the household member who sent each group message, and nobody for messa
     payload: { requestId: crypto.randomUUID(), threadId: "thread", text: "Bring water" },
   });
   expect(response.statusCode).toBe(200);
-  sent = s.groupRequest.mock.calls
-    .map(([input]) => input)
-    .find((input) => input.operation === "send").requestId;
+  sent =
+    s.groupRequest.mock.calls.map(([input]) => input).find((input) => input.operation === "send")
+      ?.requestId ?? "";
   s.store.accounts.user({ id: "one", name: "Nicolas", email: "one@example.invalid" });
   for (const tail of ["", "&state=1"]) {
     const events = (
       await s.app.inject({ url: `/api/groups/shared/log?since=0${tail}`, headers: s.headers })
-    ).json().events;
-    expect(events.map((event: any) => event.sender)).toEqual([
+    ).json<{ events: { sender?: { id: string; name: string } }[] }>().events;
+    expect(events.map((event) => event.sender)).toEqual([
       { id: "one", name: "Nicolas" },
       undefined,
       undefined,
@@ -359,12 +365,12 @@ it("previews each room by its newest message, reading a room again only when it 
     s.groupRequest.mock.calls
       .filter(([input]) => input.operation === "log")
       .map(([input]) => input);
-  s.groupRequest.mockImplementation(async (input: any) =>
+  s.groupRequest.mockImplementation(async (input) =>
     input.operation === "list"
       ? { supported: true, canSend: true, rooms: rooms() }
       : input.operation === "log"
         ? {
-            events: events.filter((item) => item.seq > input.since),
+            events: events.filter((item) => item.seq > (input.since ?? 0)),
             cursor: latestSeq,
             latest_seq: latestSeq,
             has_more: false,
@@ -372,8 +378,10 @@ it("previews each room by its newest message, reading a room again only when it 
         : {},
   );
   // The newest message wins over later notices, and a human message sent elsewhere is not mistaken for this person.
-  const first = (await s.app.inject({ url: "/api/groups", headers: s.headers })).json().rooms;
-  expect(first.map((room: any) => room.latest)).toEqual([
+  const first = (await s.app.inject({ url: "/api/groups", headers: s.headers })).json<{
+    rooms: { latest?: unknown }[];
+  }>().rooms;
+  expect(first.map((room) => room.latest)).toEqual([
     { text: "Thanks!", at: new Date(1_790_000_005_000).toISOString(), author: "Household member" },
     undefined,
   ]);
@@ -398,7 +406,7 @@ it("previews each room by its newest message, reading a room again only when it 
 });
 it("keeps the catalog when a preview cannot be read", async () => {
   const s = await fixture();
-  s.groupRequest.mockImplementation(async (input: any) => {
+  s.groupRequest.mockImplementation(async (input) => {
     if (input.operation === "list")
       return {
         supported: true,
@@ -486,9 +494,9 @@ it("saves a room's purpose, notes and lead for anyone who can open it, with chec
   });
   expect(saves[2]).toMatchObject({ routing: "everyone", leadMemberId: "" });
   // One person's retry is the same save; the key never carries the raw request ID.
-  expect(saves[1].requestId).toBe(saves[2].requestId);
-  expect(saves[1].requestId).toMatch(/^context:[0-9a-f]{64}$/);
-  expect(saves[1].requestId).not.toContain(requestId);
+  expect(saves[1]!.requestId).toBe(saves[2]!.requestId);
+  expect(saves[1]!.requestId).toMatch(/^context:[0-9a-f]{64}$/);
+  expect(saves[1]!.requestId).not.toContain(requestId);
 });
 
 it("supports PATCH and DELETE /api/groups/:roomId", async () => {
@@ -534,7 +542,7 @@ it("supports PATCH and DELETE /api/groups/:roomId", async () => {
     if (req.operation === "archive") {
       return { archived: true as const };
     }
-    return { supported: true, rooms: [], canSend: true } as unknown as GroupResponse;
+    return { supported: true, rooms: [], canSend: true };
   });
   const runtime = fakeRuntime({
     close: async () => {},
@@ -716,7 +724,7 @@ it("rejects reserved handles on PATCH /api/groups/:roomId and uses assistantNotF
     listBots: async () => botsList,
     routines: async () => [],
     groupRequest: async (req: GroupRequest): Promise<GroupResponse> => {
-      if (req.operation === "state") return { room } as unknown as GroupResponse;
+      if (req.operation === "state") return { room };
       if (req.operation === "update") {
         updateCalls.push(req);
         return { room };

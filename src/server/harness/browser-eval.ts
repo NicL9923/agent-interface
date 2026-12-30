@@ -35,7 +35,7 @@ function createShadowDomHelpers(): ShadowDomHelpers {
       const node = item.node;
       if (!node || seenRoots.has(node) || item.depth > MAX_SHADOW_DEPTH) continue;
       seenRoots.add(node);
-      if (typeof node.querySelectorAll !== "function") continue;
+      if (!("querySelectorAll" in node)) continue;
       for (const match of node.querySelectorAll(selector)) {
         if (!seenEls.has(match)) {
           seenEls.add(match);
@@ -46,13 +46,14 @@ function createShadowDomHelpers(): ShadowDomHelpers {
       const childRoots: ShadowRoot[] = [];
       for (let i = 0; i < descendants.length && visitedNodes < MAX_SHADOW_NODES; i++) {
         visitedNodes++;
-        const el = descendants[i]!;
-        if (el.shadowRoot && !seenRoots.has(el.shadowRoot)) {
+        const el = descendants[i];
+        if (el?.shadowRoot && !seenRoots.has(el.shadowRoot)) {
           childRoots.push(el.shadowRoot);
         }
       }
       for (let i = childRoots.length - 1; i >= 0; i--) {
-        stack.push({ node: childRoots[i]!, depth: item.depth + 1 });
+        const childRoot = childRoots[i];
+        if (childRoot) stack.push({ node: childRoot, depth: item.depth + 1 });
       }
     }
     return results;
@@ -102,7 +103,8 @@ function createShadowDomHelpers(): ShadowDomHelpers {
       }
       const children = node.childNodes || [];
       for (let i = children.length - 1; i >= 0; i--) {
-        stack.push({ node: children[i]!, depth: item.depth });
+        const child = children[i];
+        if (child) stack.push({ node: child, depth: item.depth });
       }
       if (node.nodeType === 1 && (node as Element).shadowRoot) {
         stack.push({ node: (node as Element).shadowRoot, depth: item.depth + 1 });

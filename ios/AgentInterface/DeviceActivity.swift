@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 /// What this install tells the server about being in use, as `PUT /api/devices/activity` takes it.

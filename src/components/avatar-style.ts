@@ -208,7 +208,7 @@ export function vibeConfig(vibe?: AvatarVibe): VibeConfig {
     case "still":
       return { tempoScale: 0, amplitude: 0, still: true };
     case "lively":
-    default:
+    case undefined:
       return { tempoScale: 1, amplitude: 1, still: false };
   }
 }

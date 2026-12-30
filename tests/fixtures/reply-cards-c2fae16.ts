@@ -113,7 +113,7 @@ function addresses(card: Fields, name: string) {
   const value = card[name];
   if (!Array.isArray(value) || value.length < 1 || value.length > 20) return null;
   const parsed = value.map(address);
-  return parsed.every(entry => entry !== null) ? parsed as string[] : null;
+  return parsed.every(entry => entry !== null) ? parsed : null;
 }
 function email(card: Fields): EmailCard | null {
   const id = identifier(card.id), name = title(card.title), to = addresses(card, "to"), cc = addresses(card, "cc");
@@ -176,7 +176,8 @@ function form(card: Fields): FormCard | null {
 const parsers: Record<string, (card: Fields) => ReplyCard | null> = { checklist, itinerary, event, email, form };
 function replyCard(value: unknown): ReplyCard | null {
   if (!isFields(value) || typeof value.type !== "string" || !Object.hasOwn(parsers, value.type)) return null;
-  return parsers[value.type](value);
+  const parse = parsers[value.type];
+  return parse ? parse(value) : null;
 }
 function replyDocument(value: unknown): ReplyDocument | null {
   if (!isFields(value) || !only(value, ["version", "cards"]) || value.version !== 1) return null;
@@ -194,7 +195,9 @@ export function replyCardsFromText(text: string): ReplyCard[] {
   const cards: ReplyCard[] = [];
   const ids = new Set<string>();
   for (const match of text.matchAll(/^```agent-ui\s*\n([\s\S]*?)^```\s*$/gm)) {
-    for (const card of parseReplyDocument(match[1])?.cards || []) {
+    const body = match[1];
+    if (body === undefined) continue;
+    for (const card of parseReplyDocument(body)?.cards || []) {
       if (ids.has(card.id)) return []; // Ambiguous IDs cannot target saved state safely.
       ids.add(card.id); cards.push(card);
     }

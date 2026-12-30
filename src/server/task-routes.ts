@@ -12,7 +12,7 @@ import { signedIn } from "./auth.js";
 import { assistantNotFoundError, visibleBots, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { safeError } from "./logging.js";
-import { id } from "./schemas.js";
+import { id, stripUndefined } from "./schemas.js";
 import { followUpAtSchema } from "./store-tasks.js";
 import type { Store } from "./store.js";
 
@@ -73,7 +73,11 @@ export function installTaskRoutes(
       : bots.map((bot) => bot.id);
     if (query.botId && !allowedIds.length) throw assistantNotFoundError();
     const offset = query.offset ?? 0;
-    const page = store.tasks.listForBots(allowedIds, { status: query.status, offset, limit: 101 });
+    const page = store.tasks.listForBots(allowedIds, {
+      ...(query.status !== undefined ? { status: query.status } : {}),
+      offset,
+      limit: 101,
+    });
     const tasks = page
       .slice(0, 100)
       .map((task) => ({ ...task, botName: names.get(task.botId) ?? task.botId }));
@@ -86,7 +90,7 @@ export function installTaskRoutes(
     {
       body: z
         .object({
-          requestId: z.string().uuid().optional(),
+          requestId: z.uuid().optional(),
           botId: id,
           title: z.string().trim().min(1).max(TASK_LIMITS.titleMax),
           notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
@@ -116,9 +120,9 @@ export function installTaskRoutes(
         const task = store.tasks.create({
           botId: bot.id,
           title: body.title,
-          notes: body.notes,
-          status: body.status,
-          followUpAt: body.followUpAt,
+          ...(body.notes !== undefined ? { notes: body.notes } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(body.followUpAt !== undefined ? { followUpAt: body.followUpAt } : {}),
           createdBy: `user:${userId}`,
         });
         if (body.requestId) store.tasks.recordRequest(userId, body.requestId, task.id);
@@ -188,7 +192,7 @@ export function installTaskRoutes(
         : store.transaction(() => {
             const updated = store.tasks.update(
               taskId,
-              resume ? { revision: body.revision, reopen: true } : patch,
+              resume ? { revision: body.revision, reopen: true } : stripUndefined(patch),
               {
                 id: `user:${userId}`,
                 allowComplete: true,

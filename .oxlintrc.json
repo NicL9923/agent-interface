@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["unicorn", "oxc", "typescript", "react", "import"],
+  "plugins": ["unicorn", "oxc", "typescript", "react", "import", "jsx-a11y"],
   "options": {
     "typeAware": true,
     "reportUnusedDisableDirectives": "error"
@@ -31,6 +31,10 @@
     "typescript/await-thenable": "error",
     "typescript/only-throw-error": "error",
     "typescript/prefer-promise-reject-errors": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-deprecated": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "jsx-a11y/prefer-tag-over-role": "off",
     "import/no-cycle": "error",
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
@@ -50,9 +54,14 @@
   },
   "overrides": [
     {
-      "files": ["src/server/harness/**"],
+      "files": ["src/**"],
       "rules": {
-        "typescript/switch-exhaustiveness-check": "error"
+        "typescript/switch-exhaustiveness-check": "error",
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unsafe-call": "error",
+        "typescript/no-unsafe-member-access": "error",
+        "typescript/no-unsafe-return": "error",
+        "typescript/no-unsafe-argument": "error"
       }
     },
     {
@@ -68,7 +77,7 @@
     },
     {
       "files": ["tests/**"],
-      "plugins": ["unicorn", "oxc", "typescript", "react", "import", "vitest"],
+      "plugins": ["unicorn", "oxc", "typescript", "react", "import", "jsx-a11y", "vitest"],
       "rules": {
         "react/jsx-no-constructed-context-values": "off",
         "react/no-array-index-key": "off",
@@ -120,7 +129,7 @@
       }
     },
     {
-      "files": ["src/app/**", "src/components/**", "src/lib/**"],
+      "files": ["src/*.ts", "src/*.tsx", "src/app/**", "src/components/**", "src/lib/**"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -137,9 +146,25 @@
     },
     {
       "files": ["src/server/**"],
-      "excludeFiles": ["src/server/child-process.ts", "src/server/terminal-host.ts"],
       "rules": {
         "no-console": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/app/**", "**/components/**"],
+                "message": "Server code may not import browser UI code from src/app or src/components."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/server/**"],
+      "excludeFiles": ["src/server/child-process.ts", "src/server/terminal-host.ts"],
+      "rules": {
         "no-restricted-imports": [
           "error",
           {

@@ -78,19 +78,18 @@ beforeEach(() => {
   vi.mocked(api)
     .mockReset()
     .mockImplementation(async <T>(path: string) => {
-      if (path === "/bootstrap?roster=lean") return boot as T;
+      if (path === "/bootstrap?roster=lean") return boot;
       // A conversation read carries the reader's draft, as the server's does.
-      if (path.startsWith("/bots/shared/conversation?")) return { ...conversation, draft } as T;
-      if (path === "/bots/shared/draft") return draft as T;
-      if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] } as T;
-      if (path === "/groups") return catalog as T;
+      if (path.startsWith("/bots/shared/conversation?")) return { ...conversation, draft };
+      if (path === "/bots/shared/draft") return draft;
+      if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] };
+      if (path === "/groups") return catalog;
       if (path === "/groups/supper")
         return {
           room,
           driver_status: { working: false, blocked: false, pending_actions: [] },
-        } as T;
-      if (path.startsWith("/groups/supper/log?"))
-        return { events: [], cursor: 0, has_more: false } as T;
+        };
+      if (path.startsWith("/groups/supper/log?")) return { events: [], cursor: 0, has_more: false };
       if (path === "/today?pending=1")
         return {
           generatedAt: "2026-11-10T15:00:00Z",
@@ -100,13 +99,13 @@ beforeEach(() => {
           unavailableBots: [],
           items: [],
           events: [],
-        } as T;
+        };
       if (
         path === "/bots/shared/history/session-one/saved" ||
         path === "/bots/shared/history/session-two/saved"
       )
         return [] as T;
-      if (path === "/reminders") return { you: "one", members: [], reminders: [] } as T;
+      if (path === "/reminders") return { you: "one", members: [], reminders: [] };
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);
     });
@@ -172,10 +171,10 @@ const goOffline = async () => {
 
 /** Opening a chat reports the person there, and leaving one saves their place: both are answered. */
 const servePresence = () =>
-  vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown, method = "POST") => {
+  vi.mocked(write).mockImplementation(async (path: string, body: unknown, method = "POST") => {
     if (method === "PUT" && /^\/bots\/(shared|other)\/(presence|read-position)$/.test(path))
-      return body as T;
-    if (method === "PUT" && path === "/devices/activity") return {} as T;
+      return body;
+    if (method === "PUT" && path === "/devices/activity") return {};
     unexpected.push(`${method} ${path}`);
     throw new Error(`This test serves no ${method} ${path}`);
   });
@@ -247,7 +246,7 @@ describe("live updates and the connection notice", () => {
   });
 
   it("reloads and rebinds the open chat when bootstrap names a new canonical session, which the server announces only on the roster", async () => {
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-one" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-one" }, boot.bots[1]!] };
     await live();
     expect(container.textContent).toContain("Existing canonical answer");
     const first = chat();
@@ -257,7 +256,7 @@ describe("live updates and the connection notice", () => {
       sessionId: "session-two",
       messages: [{ id: "fresh", role: "assistant", text: "Fresh session answer" }],
     };
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-two" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-two" }, boot.bots[1]!] };
     await act(async () => household().emit("roster", "roster"));
     await advance(20);
     expect(container.textContent).toContain("Fresh session answer");
@@ -269,7 +268,7 @@ describe("live updates and the connection notice", () => {
   it("does not rebind for a session named for the first time", async () => {
     await live();
     const first = chat();
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-one" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-one" }, boot.bots[1]!] };
     await act(async () => household().emit("roster", "roster"));
     await advance(20);
     expect(first.readyState, "a session named for the first time is not a new one").toBe(
@@ -281,7 +280,7 @@ describe("live updates and the connection notice", () => {
   // A successful bootstrap read says nothing about the chat's stream, so a new session must not forgive that
   // stream's failures. A roster that names two sessions in turn used to connect again on every change.
   it("keeps the chat stream's retry budget when bootstrap keeps naming a new canonical session", async () => {
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-one" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-one" }, boot.bots[1]!] };
     await live();
     const attempts = () => FakeEventSource.created.filter((url) => url.includes("/bots/")).length;
     const refuse = () =>
@@ -301,7 +300,7 @@ describe("live updates and the connection notice", () => {
           { id: `answer-${sessionId}`, role: "assistant", text: `Answer in ${sessionId}` },
         ],
       };
-      boot = { ...boot, bots: [{ ...boot.bots[0], sessionId }, boot.bots[1]] };
+      boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId }, boot.bots[1]!] };
       await act(async () => household().emit("roster", "roster"));
       await advance(20);
       await refuse();
@@ -383,9 +382,9 @@ describe("live updates and the connection notice", () => {
     const serve = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
       if (path.startsWith("/bots/other/conversation?"))
-        return { ...conversation, botId: "other", draft: null } as T;
-      if (path === "/bots/other/draft") return null as T;
-      if (path === "/bots/other/routine-runs") return { runs: [], unavailable: [] } as T;
+        return { ...conversation, botId: "other", draft: null };
+      if (path === "/bots/other/draft") return null;
+      if (path === "/bots/other/routine-runs") return { runs: [], unavailable: [] };
       return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
     });
     servePresence();
@@ -419,7 +418,7 @@ describe("live updates and the connection notice", () => {
   // session then replaces that stream in one go, and the replacement proving itself is not the stream
   // that was down coming back.
   it("announces no return of live updates when the stream still down is replaced for a new session", async () => {
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-one" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-one" }, boot.bots[1]!] };
     await live();
     const announced = () => container.querySelector("[data-connection-announcer]")!.textContent;
     await act(async () => household().drop());
@@ -437,7 +436,7 @@ describe("live updates and the connection notice", () => {
     await advance(20);
     expect(panels()).toEqual([]);
     conversation = { ...conversation, sessionId: "session-two" };
-    boot = { ...boot, bots: [{ ...boot.bots[0], sessionId: "session-two" }, boot.bots[1]] };
+    boot = { ...boot, bots: [{ ...boot.bots[0]!, sessionId: "session-two" }, boot.bots[1]!] };
     await act(async () => household().emit("roster", "roster"));
     await advance(20);
     const replacement = chat();

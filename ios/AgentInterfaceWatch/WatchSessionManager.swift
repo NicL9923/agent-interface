@@ -141,11 +141,11 @@ import WidgetKit
     statusMessage = nil
     let startEpoch = contextEpoch
     if session.isReachable {
-      session.sendMessage(payload, replyHandler: { reply in
+      session.sendMessage(payload, replyHandler: { [weak self] reply in
         let ok = reply["ok"] as? Bool ?? false
         let message = (reply["message"] as? String) ?? (reply["error"] as? String)
         let snapData = reply[WatchPayload.snapshotKey] as? Data
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
           guard let self else { return }
           self.busy = false
           // Never let a late refresh reply repopulate Watch after an account switch, sign-out, or newer snapshot.
@@ -160,8 +160,8 @@ import WidgetKit
           }
           self.statusMessage = message ?? (ok ? "Sent to iPhone." : "Could not reach WildBots on iPhone.")
         }
-      }, errorHandler: { _ in
-        Task { @MainActor [weak self] in
+      }, errorHandler: { [weak self] _ in
+        Task { @MainActor in
           guard let self else { return }
           WCSession.default.transferUserInfo([WatchPayload.actionKey: data])
           self.busy = false

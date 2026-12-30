@@ -75,7 +75,7 @@ describe("conversation artifacts", () => {
       "Outputs (3)",
     );
     await open();
-    expect(String(fetchFile.mock.calls[0][0])).toBe("/api/bots/ranch/files?before=p9");
+    expect(String(fetchFile.mock.calls[0]![0])).toBe("/api/bots/ranch/files?before=p9");
     expect(container.textContent).toContain("Loading files from earlier in the conversation");
     await act(async () =>
       finish(
@@ -115,16 +115,16 @@ describe("conversation artifacts", () => {
     await open();
     expect(fetchFile).not.toHaveBeenCalled();
     await render(window("one", "p9"));
-    expect(String(fetchFile.mock.calls[0][0])).toBe("/api/bots/ranch/files?before=p9");
+    expect(String(fetchFile.mock.calls[0]![0])).toBe("/api/bots/ranch/files?before=p9");
     // The server replaced the history before the first answer came back.
     await render(window("two", "q4"));
-    expect(String(fetchFile.mock.calls[1][0])).toBe("/api/bots/ranch/files?before=q4");
+    expect(String(fetchFile.mock.calls[1]![0])).toBe("/api/bots/ranch/files?before=q4");
     await act(async () =>
-      answers[0](Response.json({ messages: [{ id: "a1", role: "assistant", files: [old] }] })),
+      answers[0]!(Response.json({ messages: [{ id: "a1", role: "assistant", files: [old] }] })),
     );
     expect(container.textContent).not.toContain("fence-survey.pdf");
     await act(async () =>
-      answers[1](Response.json({ messages: [{ id: "b1", role: "assistant", files: [other] }] })),
+      answers[1]!(Response.json({ messages: [{ id: "b1", role: "assistant", files: [other] }] })),
     );
     expect(
       [...container.querySelectorAll(".artifact-item strong")].map((item) => item.textContent),
@@ -132,7 +132,7 @@ describe("conversation artifacts", () => {
     // The same session with its window start gone also fetches again.
     await render(window("two", "r0"));
     expect(container.textContent).not.toContain("new-plan.pdf");
-    expect(String(fetchFile.mock.calls[2][0])).toBe("/api/bots/ranch/files?before=r0");
+    expect(String(fetchFile.mock.calls[2]![0])).toBe("/api/bots/ranch/files?before=r0");
   });
 
   it("does not fetch when the window already holds every file", async () => {

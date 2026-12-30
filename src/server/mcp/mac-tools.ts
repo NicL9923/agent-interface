@@ -189,7 +189,11 @@ export function createMacMcpTools({ store, relay }: { store: MacStore; relay: Ma
       if (!tool) return toolFailure("unknown_tool", "Unknown Mac tool.");
       const { action, schema } = tool;
       const parsed = schema.safeParse(args === undefined ? {} : args);
-      if (!parsed.success) return toolFailure("invalid_arguments", parsed.error.issues[0].message);
+      if (!parsed.success)
+        return toolFailure(
+          "invalid_arguments",
+          parsed.error.issues[0]?.message ?? "Invalid arguments.",
+        );
       const { device: requested, ...actionArgs } = parsed.data as {
         device?: string;
         [key: string]: unknown;
@@ -221,9 +225,10 @@ export function createMacMcpTools({ store, relay }: { store: MacStore; relay: Ma
           const wanted = requested.toLowerCase();
           const matches = linked.filter((mac) => mac.name.toLowerCase() === wanted);
           if (!matches.length) return macNotFound();
-          if (matches.length === 1) {
-            target = matches[0].id;
-            invokeDevice = matches[0].id;
+          const single = matches[0];
+          if (matches.length === 1 && single) {
+            target = single.id;
+            invokeDevice = single.id;
           } else {
             invokeDevice = requested;
           }

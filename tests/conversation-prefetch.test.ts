@@ -36,7 +36,7 @@ beforeEach(() => {
   clearResponseCache();
   paths = [];
   held = [];
-  respond = (path) => json(path.includes("/conversation") ? page(path.split("/")[3]) : {});
+  respond = (path) => json(path.includes("/conversation") ? page(path.split("/")[3] ?? "") : {});
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) => {
@@ -129,7 +129,7 @@ describe("home rows prefetch the chat they open", () => {
     await event(row("barn"), "pointerenter");
     await event(row("barn"), "pointerenter");
     expect(conversationReads()).toHaveLength(1);
-    held[0](new Response(JSON.stringify(page("barn")), { status: 200 }));
+    held[0]!(new Response(JSON.stringify(page("barn")), { status: 200 }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -193,7 +193,7 @@ describe("opening a chat after a prefetch", () => {
     const container = await open();
     expect(container.textContent).toBe("Hello");
     expect(conversationReads()).toHaveLength(2);
-    held[0](new Response(JSON.stringify(page("barn", "Read on open")), { status: 200 }));
+    held[0]!(new Response(JSON.stringify(page("barn", "Read on open")), { status: 200 }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -206,7 +206,7 @@ describe("opening a chat after a prefetch", () => {
     prefetchFirstPage("barn");
     const container = await open();
     expect(conversationReads()).toHaveLength(1);
-    held[0](new Response(JSON.stringify(page("barn", "Fresh")), { status: 200 }));
+    held[0]!(new Response(JSON.stringify(page("barn", "Fresh")), { status: 200 }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -222,16 +222,16 @@ describe("opening a chat after a prefetch", () => {
     clearResponseCache();
     const container = await open();
     expect(conversationReads()).toHaveLength(2);
-    held[0](
+    held[0]!(
       new Response(JSON.stringify(page("barn", "Last account's private draft")), { status: 200 }),
     );
-    held[1](new Response(JSON.stringify(page("barn", "Mine")), { status: 200 }));
+    held[1]!(new Response(JSON.stringify(page("barn", "Mine")), { status: 200 }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(container.textContent).toBe("Mine");
     expect(
-      cachedResponse<{ messages: { text: string }[] }>(firstPage("barn"))?.messages[0].text,
+      cachedResponse<{ messages: { text: string }[] }>(firstPage("barn"))?.messages[0]?.text,
     ).toBe("Mine");
     // The old read's end leaves the new account free to prefetch at once.
     prefetchFirstPage("barn");
@@ -260,7 +260,7 @@ describe("opening a chat after a prefetch", () => {
     expect(container.textContent).toBe("");
     expect(conversationReads()).toHaveLength(1);
     await act(async () => {
-      [...FakeEventSource.streams][0].connect();
+      [...FakeEventSource.streams][0]!.connect();
       await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(conversationReads()).toHaveLength(2);
@@ -288,7 +288,7 @@ describe("opening a chat after a prefetch", () => {
     });
     expect(conversationReads()).toHaveLength(1);
     await act(async () => {
-      held[0](new Response(JSON.stringify({ ...page("barn"), messages: [] }), { status: 200 }));
+      held[0]!(new Response(JSON.stringify({ ...page("barn"), messages: [] }), { status: 200 }));
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(conversationReads()).toEqual([
@@ -296,7 +296,7 @@ describe("opening a chat after a prefetch", () => {
       "/api/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
     ]);
     await act(async () => {
-      held[1](new Response(JSON.stringify(page("barn", "First reply")), { status: 200 }));
+      held[1]!(new Response(JSON.stringify(page("barn", "First reply")), { status: 200 }));
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(container.textContent).toBe("First reply");
@@ -316,7 +316,7 @@ describe("opening a chat after a prefetch", () => {
       prefetchLinkedPage("barn");
       const end = () =>
         act(async () => {
-          held[0](new Response(JSON.stringify(page("barn", "Linked")), { status: 200 }));
+          held[0]!(new Response(JSON.stringify(page("barn", "Linked")), { status: 200 }));
           await vi.advanceTimersByTimeAsync(0);
         });
       if (finished) await end();
@@ -329,7 +329,7 @@ describe("opening a chat after a prefetch", () => {
       expect(second.textContent).toBe("Linked");
       expect(conversationReads()).toHaveLength(2);
       await act(async () => {
-        held[1](new Response(JSON.stringify(page("barn", "Read again")), { status: 200 }));
+        held[1]!(new Response(JSON.stringify(page("barn", "Read again")), { status: 200 }));
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(second.textContent).toBe("Read again");
@@ -397,12 +397,12 @@ describe("opening a chat after a prefetch", () => {
       body.enqueue(new TextEncoder().encode(JSON.stringify(page("barn", text))));
       body.close();
     };
-    end(bodies[1], "Newer");
-    end(bodies[0], "Older");
-    expect((await newer).messages[0].text).toBe("Newer");
+    end(bodies[1]!, "Newer");
+    end(bodies[0]!, "Older");
+    expect((await newer).messages[0]!.text).toBe("Newer");
     await vi.advanceTimersByTimeAsync(0);
     expect(
-      cachedResponse<{ messages: { text: string }[] }>(firstPage("barn"))?.messages[0].text,
+      cachedResponse<{ messages: { text: string }[] }>(firstPage("barn"))?.messages[0]?.text,
     ).toBe("Newer");
   });
 

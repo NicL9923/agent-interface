@@ -128,7 +128,8 @@ export const shapes: Record<AvatarShape, ShapeArt> = { ...classic, ...shapeArt }
 export function shapeLabel(shape: AvatarShape) {
   if (shape === "tars") return "TARS";
   const words = shape.replace("-", " ");
-  return words[0].toUpperCase() + words.slice(1);
+  const first = words[0];
+  return first ? first.toUpperCase() + words.slice(1) : words;
 }
 /** The shape picker's sections, in order, with their headings. */
 export const shapeGroups: { id: AvatarShapeGroup; label: string }[] = [

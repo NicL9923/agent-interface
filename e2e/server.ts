@@ -389,7 +389,8 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     let step = 0;
     const next = () => {
       if (running !== turn) return;
-      steps[step++]!();
+      const fn = steps[step++];
+      if (fn) fn();
       if (step < steps.length) schedule(next, 200);
     };
     schedule(next, 300);
@@ -661,7 +662,8 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     if (req.method === "POST" && req.url?.startsWith("/activity")) {
       const query = new URL(req.url, "http://localhost").searchParams,
         at = bots.findIndex((bot) => bot.id === query.get("bot"));
-      if (at >= 0) bots[at] = { ...bots[at]!, activity: query.get("state") as Bot["activity"] };
+      const existing = at >= 0 ? bots[at] : undefined;
+      if (existing) bots[at] = { ...existing, activity: query.get("state") as Bot["activity"] };
     }
     if (req.method === "POST" && req.url?.startsWith("/admission-delay"))
       admissionDelay = Number(new URL(req.url, "http://localhost").searchParams.get("ms")) || 0;

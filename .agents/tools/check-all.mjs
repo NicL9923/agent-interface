@@ -32,20 +32,31 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { FAST_CHECKS } from "../../scripts/check-parallel.mjs";
-import { ensurePinnedBun } from "../../scripts/pinned-bun.mjs";
+import { FAST_CHECKS } from "../../scripts/check-parallel.ts";
+import { ensurePinnedBun } from "../../scripts/pinned-bun.ts";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const FAST_CHECK_NAMES = {
   typecheck: "typecheck",
   lint: "lint",
   "format:check": "format",
+  knip: "knip",
   "check:docs": "docs",
   test: "test",
   "build:client": "build",
 };
-export const FAST_PARALLEL = new Set(["typecheck", "lint", "format", "docs", "build"]);
-export const CHECKS = ["typecheck", "lint", "format", "docs", "build", "bun", "test", "e2e"];
+export const FAST_PARALLEL = new Set(["typecheck", "lint", "format", "knip", "docs", "build"]);
+export const CHECKS = [
+  "typecheck",
+  "lint",
+  "format",
+  "knip",
+  "docs",
+  "build",
+  "bun",
+  "test",
+  "e2e",
+];
 for (const script of FAST_CHECKS) {
   const mapped = FAST_CHECK_NAMES[script];
   if (!mapped || !CHECKS.includes(mapped)) {
@@ -390,7 +401,7 @@ export function checkInstall(root) {
 
 export function checkNode(root, env = process.env) {
   const script =
-    "import { readFileSync } from 'node:fs'; import { satisfiesEngine } from './scripts/node-engine.mjs';" +
+    "import { readFileSync } from 'node:fs'; import { satisfiesEngine } from './scripts/node-engine.ts';" +
     "const range = JSON.parse(readFileSync('package.json', 'utf8')).engines.node;" +
     "console.log(JSON.stringify({ ok: satisfiesEngine(process.version, range), version: process.version, range }));";
   const result = spawnSync("node", ["--input-type=module", "-e", script], {
@@ -405,7 +416,7 @@ export function checkNode(root, env = process.env) {
   }
   if (result.status !== 0) {
     throw new Refusal(
-      `node could not read scripts/node-engine.mjs: ${(result.stderr ?? "").trim().slice(-300)}`,
+      `node could not read scripts/node-engine.ts: ${(result.stderr ?? "").trim().slice(-300)}`,
     );
   }
   const info = JSON.parse(result.stdout);
@@ -498,7 +509,7 @@ export function findPodman(env = process.env) {
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
 }
 
-/** The pinned Bun (see scripts/pinned-bun.mjs), downloaded on first use, or why it cannot be had. */
+/** The pinned Bun (see scripts/pinned-bun.ts), downloaded on first use, or why it cannot be had. */
 export async function resolveBun(root, env = process.env) {
   try {
     return { bin: await ensurePinnedBun({ root, env }) };
@@ -514,7 +525,7 @@ export async function resolveBun(root, env = process.env) {
 export const CONTAINER_PIDS_LIMIT = 16_384;
 
 export const CONTAINER_NODE_CHECK =
-  "import { readFileSync } from 'node:fs'; import { satisfiesEngine } from './scripts/node-engine.mjs';" +
+  "import { readFileSync } from 'node:fs'; import { satisfiesEngine } from './scripts/node-engine.ts';" +
   "const range = JSON.parse(readFileSync('package.json', 'utf8')).engines.node;" +
   "if (!satisfiesEngine(process.version, range)) {" +
   " console.error(`Container node ${process.version} is outside package.json engines.node (${range}).`);" +
@@ -844,6 +855,7 @@ export async function runBattery(
     typecheck: ["pnpm", "run", "typecheck"],
     lint: ["pnpm", "run", "lint"],
     format: ["pnpm", "run", "format:check"],
+    knip: ["pnpm", "run", "knip"],
     docs: ["pnpm", "run", "check:docs"],
     test: ["pnpm", "test"],
     build: ["pnpm", "run", skipBuildTypecheck ? "build:client" : "build"],

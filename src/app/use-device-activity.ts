@@ -1,4 +1,3 @@
-import { useRef } from "react";
 import { request } from "../client-api";
 import { deviceHeartbeatMs, deviceIdleMs } from "../shared/device-activity";
 import { deviceId } from "./device-id";
@@ -42,22 +41,26 @@ function report(current: () => Report, generation: number) {
  * replaced by then; the server stops counting the device as in use once its reports stop.
  */
 export function useDeviceActivity(userId: string | undefined) {
-  const genRef = useRef<number | null>(null);
   useActiveWindow({
     enabled: !!userId,
     heartbeatMs: deviceHeartbeatMs,
     idleMs: deviceIdleMs,
-    deps: [userId],
-    onUpdate: ({ active, wasActive, sample }) => {
-      if (!wasActive && active) genRef.current = accountGeneration();
-      const generation = genRef.current ?? accountGeneration();
-      report(() => {
-        const now = sample();
-        return now.active ? { state: "active", idleMs: now.idleMs } : { state: "inactive" };
-      }, generation);
-    },
-    onLeave: () => {
-      report(() => ({ state: "inactive" }), genRef.current ?? accountGeneration());
+    resetKey: userId,
+    session: () => {
+      let generation: number | null = null;
+      return {
+        onUpdate: ({ active, wasActive, sample }) => {
+          if (!wasActive && active) generation = accountGeneration();
+          const current = generation ?? accountGeneration();
+          report(() => {
+            const now = sample();
+            return now.active ? { state: "active", idleMs: now.idleMs } : { state: "inactive" };
+          }, current);
+        },
+        onLeave: () => {
+          report(() => ({ state: "inactive" }), generation ?? accountGeneration());
+        },
+      };
     },
   });
 }

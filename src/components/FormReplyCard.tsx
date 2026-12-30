@@ -196,7 +196,9 @@ export function FormReplyCard({
         }
       : null,
   );
-  const [problems, setProblems] = useState<Record<string, string>>(() => Object.create(null));
+  const [problems, setProblems] = useState<Record<string, string>>(
+    () => Object.create(null) as Record<string, string>,
+  );
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const formId = useId();
@@ -422,7 +424,7 @@ export function FormReplyCard({
     if (status === "editing") save({ attempt, answers: next, state: "editing" });
     if (fieldEntry(problems, field.id))
       setProblems((current) => {
-        const rest: Record<string, string> = Object.create(null);
+        const rest = Object.create(null) as Record<string, string>;
         for (const [id, problem] of Object.entries(current))
           if (id !== field.id) rest[id] = problem;
         return rest;
@@ -451,7 +453,7 @@ export function FormReplyCard({
     setAttempt(attempt + 1);
     setElsewhere(false);
     setStatus("editing");
-    setProblems(Object.create(null));
+    setProblems(Object.create(null) as Record<string, string>);
     setError("");
     setCopiedAnswers("idle");
     save({ attempt: attempt + 1, answers: nextAnswers, state: "editing" }, { from: attempt });
@@ -661,7 +663,7 @@ function FieldInput({
   id: string;
   field: FormField;
   value: FormValue | undefined;
-  problem?: string;
+  problem?: string | undefined;
   disabled: boolean;
   onChange: (value: FormValue) => void;
 }) {
@@ -754,6 +756,7 @@ function FieldInput({
           <Input
             type="checkbox"
             role="switch"
+            aria-checked={value === true}
             className="m-0 h-[18px] w-[18px] shrink-0 p-0 accent-brand"
             {...shared}
             checked={value === true}

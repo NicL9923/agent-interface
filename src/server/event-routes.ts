@@ -94,7 +94,7 @@ export function installEventRoutes(
   };
   app.addHook("onResponse", async (req, reply) => {
     if (req.method === "GET" || reply.statusCode >= 400) return;
-    const path = routePattern(req);
+    const path = routePattern(req) ?? "";
     if (changesRoster(path)) evaluateRoster();
     // Rooms change with group writes, and with assistant changes such as sharing or deletion, which change who may open them.
     if (changesRoster(path) || path.startsWith("/api/groups")) catalogs?.changed();

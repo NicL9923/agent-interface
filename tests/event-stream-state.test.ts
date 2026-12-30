@@ -34,7 +34,7 @@ beforeEach(async () => {
     headers: { origin, "content-type": "application/json" },
     body: JSON.stringify({ member: "one" }),
   });
-  cookie = signIn.headers.getSetCookie()[0].split(";")[0];
+  cookie = signIn.headers.getSetCookie()[0]!.split(";")[0]!;
 });
 
 afterEach(async () => {
@@ -86,7 +86,7 @@ describe("SSE ?state=1 opt-in initial state hints", () => {
     expect(modern.got.text).toContain("event: ping\ndata: 10\n\n");
     const match = modern.got.text.match(/event: state\ndata: (.+)\n\n/);
     expect(match).not.toBeNull();
-    const parsed = JSON.parse(match![1]) as { rosterDigest?: string };
+    const parsed = JSON.parse(match![1]!) as { rosterDigest?: string };
     expect(parsed.rosterDigest).toMatch(/^[0-9a-f]{16}$/);
     await modern.stop();
   });
@@ -111,7 +111,7 @@ describe("SSE ?state=1 opt-in initial state hints", () => {
     await modern.until(() => modern.got.text.includes("event: turn\n"));
     const match = modern.got.text.match(/event: turn\ndata: (.+)\n\n/);
     expect(match).not.toBeNull();
-    const turn = JSON.parse(match![1]) as { botId: string; message: { text: string } };
+    const turn = JSON.parse(match![1]!) as { botId: string; message: { text: string } };
     expect(turn.botId).toBe("ranch");
     expect(turn.message.text).toBe("Checking now...");
     await modern.stop();

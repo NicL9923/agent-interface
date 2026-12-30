@@ -64,9 +64,7 @@ export function runCli(
 /** Compares dotted numeric version strings (ignoring any pre-release or build suffix). */
 export function compareVersions(left: string, right: string): number {
   const parts = (value: string) =>
-    value
-      .replace(/^v/i, "")
-      .split(/[-+]/, 1)[0]!
+    (value.replace(/^v/i, "").split(/[-+]/, 1)[0] ?? "")
       .split(".")
       .map((part) => Number.parseInt(part, 10) || 0);
   const a = parts(left);
@@ -131,7 +129,11 @@ export async function probeCliVersion(
     messages = {},
   } = options;
 
-  const result = await runCli(command, args, { env, timeoutMs, maxBytes });
+  const result = await runCli(command, args, {
+    env,
+    timeoutMs,
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+  });
   if (result.kind === "missing") {
     return {
       available: false,

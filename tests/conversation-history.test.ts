@@ -20,16 +20,16 @@ describe("conversation history window", () => {
   it("opens on the latest page, starting at a prompt", () => {
     const messages = history(HISTORY_PAGE_TURNS + 5);
     const page = historyWindow(messages, { turns: HISTORY_PAGE_TURNS });
-    expect(page.messages[0].id).toBe("p5");
+    expect(page.messages[0]!.id).toBe("p5");
     expect(page.messages).toHaveLength(HISTORY_PAGE_TURNS * 3);
     expect(page.earlier).toBe(15);
   });
 
   it("keeps a loaded window in place as turns arrive and extends it by whole turns", () => {
     const messages = history(30);
-    expect(historyWindow(messages, { start: "p25" }).messages[0].id).toBe("p25");
+    expect(historyWindow(messages, { start: "p25" }).messages[0]!.id).toBe("p25");
     const extended = historyWindow(messages, { start: "p25", turns: 3 });
-    expect(extended.messages[0].id).toBe("p22");
+    expect(extended.messages[0]!.id).toBe("p22");
     expect(extended.earlier).toBe(66);
   });
 
@@ -42,7 +42,7 @@ describe("conversation history window", () => {
 
   it("falls back to the latest page when the loaded start left the history", () => {
     const page = historyWindow(history(40), { start: "session-inflight" });
-    expect(page.messages[0].id).toBe("p20");
+    expect(page.messages[0]!.id).toBe("p20");
     expect(page.earlier).toBe(60);
   });
 });
@@ -102,7 +102,7 @@ describe("an earlier page in front of the view", () => {
       "sid-inflight",
     ]);
     expect(shown).toMatchObject({ earlier: 0, earlierFiles: 0 });
-    expect(shown.files!.map((item) => item.id)).toEqual(["f0", "f1", "f2"]);
+    expect(shown.files.map((item) => item.id)).toEqual(["f0", "f1", "f2"]);
     // Everything else stays as the view's reads left it: an earlier page carries no running turn.
     expect(shown).toMatchObject({
       version: "b:1:9",

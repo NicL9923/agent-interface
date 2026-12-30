@@ -134,7 +134,7 @@ class Kept<T> {
     // The older answer stays, for stale reads while this runs.
     this.entries.set(key, {
       pending,
-      value: entry?.value,
+      ...(entry?.value !== undefined ? { value: entry.value } : {}),
       ...(entry?.held ? { held: entry.held } : {}),
     });
     return pending;
@@ -247,7 +247,7 @@ export async function installAccountUsageRoutes(
                 unavailableReason: probed.unavailableReason ?? null,
                 bankedResets: probed.bankedResets ?? 0,
                 identity: null,
-                transient: probed.transient,
+                ...(probed.transient !== undefined ? { transient: probed.transient } : {}),
               };
             },
             (value) => (value.transient ? USAGE_REFRESH_MS : USAGE_KEPT_MS),

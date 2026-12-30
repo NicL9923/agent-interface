@@ -1,4 +1,4 @@
-// node scripts/pinned-bun.mjs exec run --no-env-file --no-install .agents/tools/read-performance.mjs
+// node scripts/pinned-bun.ts exec run --no-env-file --no-install .agents/tools/read-performance.mjs
 // Run on the same host and runtime for both revisions. Timings are diagnostic, never CI thresholds.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync } from "node:fs";

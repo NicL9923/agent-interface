@@ -650,7 +650,7 @@ describe("durable native scheduler", () => {
     );
     for (const routine of [once, tryOnce]) {
       const [run] = repository.listRuns(routine.id);
-      repository.recordCompletion(run.id, start + 1100, "done", false);
+      repository.recordCompletion(run!.id, start + 1100, "done", false);
       expect(repository.get(routine.id)).toMatchObject({
         revision: routine.revision + 1,
         enabled: false,
@@ -772,7 +772,7 @@ describe("durable native scheduler", () => {
     expect(alert).toMatchObject({ status: "completed", delivered: true });
     expect(onDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ id: routine.id }),
-      expect.objectContaining({ id: alert.id }),
+      expect.objectContaining({ id: alert!.id }),
       "HEARTBEAT_OK. The gate is open.",
       expect.any(AbortSignal),
     );
@@ -995,7 +995,7 @@ describe("durable native scheduler", () => {
         });
         expect(restarted.listRuns(routine.id)).toMatchObject([
           {
-            id: claimed.run.id,
+            id: claimed!.run.id,
             status: "interrupted",
             finishedAt: start + 1000,
             error: "Scheduler restarted during execution.",
@@ -1009,7 +1009,7 @@ describe("durable native scheduler", () => {
         });
         expect(restarted.recoverInterruptedRuns(start + 2000)).toEqual([]);
         expect(
-          restarted.recordCompletion(claimed.run.id, start + 2000, "late", true),
+          restarted.recordCompletion(claimed!.run.id, start + 2000, "late", true),
         ).toBeUndefined();
         expect(executeRun).not.toHaveBeenCalled();
       } finally {
@@ -1090,7 +1090,8 @@ describe("durable native scheduler", () => {
       const { bots, record } = bot();
       bots.upsertManagedBot({ ...record, archivedAt: start });
       expect(() => create("archived", group)).toThrow("Routine assistant not found.");
-      bots.upsertManagedBot({ ...record, archivedAt: undefined });
+      const { archivedAt: _archived, ...restored } = record;
+      bots.upsertManagedBot(restored);
       expect(() =>
         database.db
           .prepare("UPDATE managed_bots SET credential_id = NULL WHERE id = ?")
@@ -1162,7 +1163,8 @@ describe("durable native scheduler", () => {
         delivered: false,
       });
       expect(onDeliver).not.toHaveBeenCalled();
-      bots.upsertManagedBot({ ...record, archivedAt: undefined });
+      const { archivedAt: _archived, ...restored } = record;
+      bots.upsertManagedBot(restored);
       await expect(scheduler.runNow(routine.id)).resolves.toMatchObject({
         status: "completed",
         delivered: true,

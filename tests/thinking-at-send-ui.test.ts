@@ -87,29 +87,29 @@ beforeEach(() => {
     activity: { state: "idle" },
   };
   bots = bootstrap.bots;
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
-    if (path === "/bootstrap?roster=lean") return { ...bootstrap, bots } as T;
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === "/bootstrap?roster=lean") return { ...bootstrap, bots };
     if (bots.some((bot) => bot.id === "corral")) {
-      if (path === "/bots/corral/draft") return { text: "", attachments: [], revision: 0 } as T;
+      if (path === "/bots/corral/draft") return { text: "", attachments: [], revision: 0 };
       if (path.startsWith("/bots/corral/conversation?"))
         return {
           botId: "corral",
           messages: [],
           files: [],
           activity: { state: "idle" },
-        } as T;
-      if (path === "/bots/corral/routine-runs") return { runs: [], unavailable: [] } as T;
+        };
+      if (path === "/bots/corral/routine-runs") return { runs: [], unavailable: [] };
     }
     if (path === "/bots/shared/draft")
-      return { text: "Feed the horses", attachments: [], revision: 0 } as T;
+      return { text: "Feed the horses", attachments: [], revision: 0 };
     if (path.startsWith("/bots/shared/conversation?")) {
       if (readFails) throw new ApiError("Can't reach the app right now.", 503);
-      return conversation as T;
+      return conversation;
     }
     if (path.startsWith("/submissions/"))
-      return (await lookup(decodeURIComponent(path.slice("/submissions/".length)))) as T;
-    if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] } as T;
-    if (path === "/groups") return { supported: true, canSend: true, rooms: [] } as T;
+      return await lookup(decodeURIComponent(path.slice("/submissions/".length)));
+    if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] };
+    if (path === "/groups") return { supported: true, canSend: true, rooms: [] };
     unexpected.push(`GET ${path}`);
     throw new Error(`This test serves no GET ${path}`);
   });
@@ -120,7 +120,7 @@ beforeEach(() => {
       (/^\/bots\/(shared|corral)\/(presence|read-position)$/.test(path) ||
         path === "/devices/activity")
     )
-      return {} as T;
+      return {};
     if (path === "/bots/shared/messages")
       return await new Promise<T>((resolve, reject) => {
         const request = body as { requestId: string; text: string };

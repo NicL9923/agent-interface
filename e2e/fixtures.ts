@@ -1,5 +1,5 @@
 // The one module in e2e/ that imports values from Playwright's test package; .oxlintrc.json refuses it elsewhere.
-// oxlint-disable-next-line no-restricted-imports
+// oxlint-disable-next-line no-restricted-imports -- Single e2e module allowed to import values from @playwright/test.
 import {
   test as base,
   expect,

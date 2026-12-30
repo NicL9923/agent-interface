@@ -90,10 +90,10 @@ beforeEach(() => {
   });
   vi.mocked(write)
     .mockReset()
-    .mockImplementation(async <T>(path: string, _value: unknown, method?: string) => {
-      if (path.endsWith("/status")) return { registered } as T;
+    .mockImplementation(async (path: string, _value: unknown, method?: string) => {
+      if (path.endsWith("/status")) return { registered };
       registered = method !== "DELETE";
-      return { ok: true } as T;
+      return { ok: true };
     });
   ({ container, root } = mountRoot());
 });
@@ -103,10 +103,10 @@ it("asks an older server, which refuses the device ID, again without it instead 
   subscription = fakeSubscription();
   registered = true;
   // The status route before device IDs is strict: an extra field is a 400.
-  vi.mocked(write).mockImplementation(async <T>(path: string, value: unknown) => {
+  vi.mocked(write).mockImplementation(async (path: string, value: unknown) => {
     if (path.endsWith("/status") && Object.hasOwn(value as object, "deviceId"))
       throw new ApiError("Invalid request", 400);
-    return { registered } as T;
+    return { registered };
   });
   await render();
   expect(toggle().checked).toBe(true);

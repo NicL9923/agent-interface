@@ -24,7 +24,7 @@ type SingleSubmissionInput = {
   receipt?: SubmissionReceipt | null;
   sending?: boolean;
   conversation?: SavedConversation | null;
-  sender?: { id: string; name: string };
+  sender?: { id: string; name: string } | undefined;
   now?: number;
 };
 
@@ -536,7 +536,7 @@ describe("the assistant thinking before the server reports the turn", () => {
 
   it("falls back to the copy's read without a started turn or a version that compares", () => {
     const after = (receipt: SubmissionReceipt, version: string) => {
-      const kept = step(step(sending, { receipt })!, {
+      const kept = step(step(sending, { receipt }), {
         receipt,
         conversation: settled("failed", "b:0:5"),
         now: 2000,
@@ -708,7 +708,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
 
   it("keeps a chat's newest sends and leaves another chat's alone", () => {
     let sends = recorded("elsewhere", "other-chat");
-    sends = [{ ...sends[0], botId: "other" }];
+    sends = [{ ...sends[0]!, botId: "other" }];
     for (let index = 0; index < OWN_SENDS_KEPT + 1; index++)
       sends = recorded(`send ${index}`, `req-${index}`, {}, sends);
     expect(sends).toHaveLength(OWN_SENDS_KEPT + 1);
@@ -820,14 +820,14 @@ describe("the person's own sends, kept after their echo leaves", () => {
         conversation: null,
       })!;
       expect(echo.after).toBeUndefined();
-      return recordedFrom(echo, accept({ messageId: undefined, turn: "queued", ...receipt }));
+      return recordedFrom(echo, accept({ turn: "queued", ...receipt }));
     };
     const saved = (rows: Message[]) =>
       conversation([{ id: "a", role: "assistant", text: "Hi" }, ...rows], "working");
 
     it("claims no row by its words, so an older member's same words keep their label", () => {
       const sends = restored();
-      expect(sends[0].after).toBeUndefined();
+      expect(sends[0]!.after).toBeUndefined();
       expect(
         ownSentRows(sends, saved([user("older", "Thanks"), user("queued", "Thanks")])),
       ).toEqual(new Set());

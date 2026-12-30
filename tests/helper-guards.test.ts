@@ -82,13 +82,13 @@ describe("web calls to mapped routes", () => {
   // Multipart uploads and the keepalive draft save build their path with routeUrl() instead.
   const routes = [
     ...readFileSync("src/shared/api.ts", "utf8").matchAll(/^\s*"[A-Z]+ (\/[^"]*)":/gm),
-  ].map(([, path]) => path);
+  ].map(([, path]) => path ?? "");
   const pattern = (path: string) =>
     path
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       .replace(/:[A-Za-z]+/g, "(?:\\$\\{[^}]*\\}|[^/`\"'?$]+)");
   const call = new RegExp(
-    String.raw`\b(?:api|write|useResource)\s*(?:<[^>]*>+)?\(\s*[\`"'](?:${[...new Set(routes)].map(pattern).join("|")})[\`"'?]`,
+    String.raw`\b(?:api|write|useResource)\s*(?:<[^>]*>+)?\(\s*[\`"'](?:${[...new Set(routes)].map((route) => pattern(route)).join("|")})[\`"'?]`,
     "g",
   );
 

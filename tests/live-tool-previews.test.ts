@@ -195,7 +195,7 @@ describe("tool results while a turn runs", () => {
       query: { messageId: event.messages.find((m) => m.toolCall?.id === "c1")!.id },
       headers: s.headers,
     });
-    expect([whole.statusCode, (whole.json() as ToolCall).result]).toEqual([200, output(1)]);
+    expect([whole.statusCode, whole.json<ToolCall>().result]).toEqual([200, output(1)]);
 
     const read = async (query: string) =>
       (
@@ -203,7 +203,7 @@ describe("tool results while a turn runs", () => {
           url: `/api/bots/${s.bot.id}/conversation?${query}`,
           headers: s.headers,
         })
-      ).json() as Conversation;
+      ).json<Conversation>();
     const previewed = await read("compactTools=1&livePreviews=1");
     expect(previewed.toolCalls![0]).toMatchObject({ compacted: true });
     expect(previewed.toolCalls![2]!.arguments).toBe("x".repeat(900));

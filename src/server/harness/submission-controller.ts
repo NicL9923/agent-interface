@@ -49,7 +49,7 @@ export interface SubmissionControllerOptions {
   turnEngine: TurnEngine;
   nativeVault: NativeVaultService;
   nativeRoutines: NativeRoutinesService;
-  resolvedComputer?: NativeComputerService;
+  resolvedComputer?: NativeComputerService | undefined;
   startScheduler: boolean;
   assertOpen: () => void;
   getBot: (botId: string) => ManagedBotRecord | undefined;
@@ -290,7 +290,7 @@ export function createSubmissionController({
       senderName: senderName(input.senderId),
       text: input.text,
       files: attachments,
-      expectedVersion,
+      ...(expectedVersion !== undefined ? { expectedVersion } : {}),
     });
     if (!store.submissions.submission(input.requestId))
       store.submissions.intent(recordedInput(input));

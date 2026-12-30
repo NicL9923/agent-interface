@@ -9,4 +9,5 @@ export function mockOf<T extends object, K extends keyof T>(
 }
 
 /** A mock whose implementations may be async: `ReturnType<typeof vi.fn>` also admits constructors, which the promise lint reads as void-returning. */
+// oxlint-disable-next-line typescript/no-explicit-any -- Intentional permissive signature for async mock helpers.
 export type AnyMock = MockedFunction<(...args: any[]) => any>;

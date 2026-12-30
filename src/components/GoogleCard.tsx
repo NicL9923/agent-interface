@@ -1,5 +1,5 @@
 /** Each person's own Google connection, and the one-time household setup for administrators. */
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -73,6 +73,9 @@ function SetupSteps({ setup }: { setup: GoogleSetup }) {
 }
 
 export function GoogleCard() {
+  const clientIdFieldId = useId();
+  const clientSecretFieldId = useId();
+  const keepSetupButton = useRef<HTMLButtonElement>(null);
   const status = useResource<GoogleStatus>(routeUrl("GET /google", {}), {
     load: (_, signal) => request("GET /google", { signal }),
     wake: true,
@@ -80,6 +83,9 @@ export function GoogleCard() {
   const action = useAction();
   const [setupOpen, setSetupOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
+  useEffect(() => {
+    if (removing) keepSetupButton.current?.focus();
+  }, [removing]);
   const [client, setClient] = useState({ clientId: "", clientSecret: "" });
   const google = status.data;
   const { busy } = action;
@@ -206,9 +212,10 @@ export function GoogleCard() {
                   );
                 }}
               >
-                <label>
+                <label htmlFor={clientIdFieldId}>
                   Client ID
                   <Input
+                    id={clientIdFieldId}
                     required
                     autoComplete="off"
                     spellCheck={false}
@@ -216,9 +223,10 @@ export function GoogleCard() {
                     onChange={(e) => setClient({ ...client, clientId: e.target.value })}
                   />
                 </label>
-                <label>
+                <label htmlFor={clientSecretFieldId}>
                   Client secret
                   <Input
+                    id={clientSecretFieldId}
                     required
                     type="password"
                     autoComplete="off"
@@ -250,7 +258,11 @@ export function GoogleCard() {
                       >
                         Remove setup
                       </Button>
-                      <Button autoFocus disabled={busy} onClick={() => setRemoving(false)}>
+                      <Button
+                        ref={keepSetupButton}
+                        disabled={busy}
+                        onClick={() => setRemoving(false)}
+                      >
                         Keep it
                       </Button>
                     </div>

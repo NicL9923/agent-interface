@@ -255,6 +255,6 @@ export function agentEnvelope(
       message.text,
     );
   return match
-    ? { name: (match[1] || match[3]).trim(), handle: match[2] || "", text: match[4] }
+    ? { name: (match[1] || match[3] || "").trim(), handle: match[2] || "", text: match[4] ?? "" }
     : null;
 }

@@ -178,7 +178,7 @@ function GroupRoomViewInner({
           ];
           const who =
             names.length === 1
-              ? names[0]!
+              ? (names[0] ?? "")
               : names.length === 2
                 ? `${names[0]} and ${names[1]}`
                 : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -543,6 +543,7 @@ function GroupRoomViewInner({
   const stepFind = (delta: number) => {
     if (!findMatches.length) return;
     const next = findMatches[(findIndex + delta + findMatches.length) % findMatches.length];
+    if (!next) return;
     setFindSelectedId(next.event_id);
     jumpToEvent(next.event_id, true);
   };
@@ -603,6 +604,7 @@ function GroupRoomViewInner({
         <>
           <div className="transcript-frame relative flex min-h-0 flex-1 flex-col" ref={frame}>
             {finding && state && (
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape closes the find bar from any control inside it
               <div
                 className="find-bar group-find-bar absolute top-2.5 right-[max(16px,calc((100%-860px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
                 role="search"
@@ -680,6 +682,7 @@ function GroupRoomViewInner({
               role="region"
               aria-label="Group conversation"
               data-focus-next="#group-message"
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region must be keyboard-focusable (WCAG 2.1.1)
               tabIndex={0}
               data-find-highlights={finding && state ? "" : undefined}
             >

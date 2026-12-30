@@ -157,7 +157,7 @@ directory with `immutable` cache headers (regular files directly inside that dir
 symlinks resolving outside are refused; everything else gets an uncached 404). Missing, pruned,
 or malformed files simply disable grace (malformed files log a warning).
 
-The build writes `.br` and `.gz` variants beside client bundles over 1 KB (`scripts/build-worker.mjs`),
+The build writes `.br` and `.gz` variants beside client bundles over 1 KB (`scripts/build-worker.ts`),
 served via `@fastify/static` `preCompressed: true`; the app gzips API replies. Caddy passes through
 encoded responses. Verify with `curl -sI -H 'Accept-Encoding: gzip, br' https://APP_ORIGIN/assets/NAME.js`.
 SSE sends `Content-Encoding: identity`.
@@ -417,7 +417,7 @@ is safe to repeat, and `check` tries each account.
    APP_BASE=$HOME/.local/share/agent-interface
    sudo install -D -m 644 -t /usr/local/lib/agent-interface \
      $APP_BASE/current/.agents/tools/user-isolation.mjs \
-     $APP_BASE/current/.agents/tools/assistant-account.mjs \
+     $APP_BASE/current/.agents/tools/assistant-account.ts \
      $APP_BASE/current/.agents/tools/metadata-egress-floor.mjs
    ISOLATE() {
      sudo node /usr/local/lib/agent-interface/user-isolation.mjs "$1" \

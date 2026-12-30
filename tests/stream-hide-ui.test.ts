@@ -31,19 +31,18 @@ const HOUSEHOLD = "/api/events?ping=10";
 const ROOM = "/api/events?group=room&ping=10";
 let unexpected: string[];
 let visibility: DocumentVisibilityState;
-const boot = (): Bootstrap =>
-  ({
-    user: { id: "one", name: "One", email: "one@example.test" },
-    household: [],
-    preferences: { ...structuredClone(defaultPreferences), startPage: "assistant" },
-    bots: [
-      { id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" },
-      { id: "other", name: "Other", shared: true, model: "test", activity: "idle" },
-    ],
-    capabilities: allCapabilities(),
-    connection: { connected: true },
-    csrfToken: "csrf-one",
-  }) as Bootstrap;
+const boot = (): Bootstrap => ({
+  user: { id: "one", name: "One", email: "one@example.test" },
+  household: [],
+  preferences: { ...structuredClone(defaultPreferences), startPage: "assistant" },
+  bots: [
+    { id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" },
+    { id: "other", name: "Other", shared: true, model: "test", activity: "idle" },
+  ],
+  capabilities: allCapabilities(),
+  connection: { connected: true },
+  csrfToken: "csrf-one",
+});
 const conversation = (botId: string): Conversation => ({
   botId,
   messages: [{ id: "one", role: "assistant", text: "Howdy" }],
@@ -92,9 +91,9 @@ beforeEach(() => {
   unexpected = [];
   vi.mocked(api)
     .mockReset()
-    .mockImplementation(async <T>(path: string) => {
+    .mockImplementation(async (path: string) => {
       const read = reads.find(([prefix]) => path.startsWith(prefix));
-      if (read) return read[1]() as T;
+      if (read) return read[1]();
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);
     });

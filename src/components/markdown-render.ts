@@ -11,9 +11,9 @@ export { escapeHtml };
 
 export interface RenderOptions {
   /** Single line breaks inside prose render as `<br>`, as in a person's chat message. */
-  breaks?: boolean;
+  breaks?: boolean | undefined;
   /** Typesets TeX once the math module has loaded; null or a failure leaves the TeX source. */
-  tex?: ((source: string, display: boolean) => string | null) | null;
+  tex?: ((source: string, display: boolean) => string | null) | null | undefined;
 }
 
 /**
@@ -289,7 +289,9 @@ export function someInBlock(
       return block.items.some((item) =>
         item.some((child) => someInBlock(child, blockTest, inlineTest)),
       );
-    default:
+    case "code":
+    case "math":
+    case "thematicBreak":
       return false;
   }
 }

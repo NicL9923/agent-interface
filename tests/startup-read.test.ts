@@ -106,7 +106,7 @@ describe("the read boot.js starts", () => {
     signedInAs("one");
     answers.push(async () => json(bootstrap));
     runBoot();
-    const signal = calls[0].init.signal!;
+    const signal = calls[0]!.init.signal!;
     if (next === null) localStorage.removeItem(authEpochKey);
     else localStorage.setItem(authEpochKey, next);
     answers.push(async () => json({ user: { id: "two" }, bots: [] }));
@@ -120,7 +120,7 @@ describe("the read boot.js starts", () => {
     answers.push(async () => json(bootstrap));
     runBoot();
     settleAccount({ signedOut: true, user: "one" });
-    expect(calls[0].init.signal!.aborted).toBe(true);
+    expect(calls[0]!.init.signal!.aborted).toBe(true);
     expect(window.__wildbotsStartup).toBeUndefined();
   });
 

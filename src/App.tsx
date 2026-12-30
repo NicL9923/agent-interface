@@ -645,7 +645,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       if (detail?.botId) {
         pendingExchange.current =
           detail.snippet || detail.createdAt
-            ? { botId: detail.botId, snippet: detail.snippet, createdAt: detail.createdAt }
+            ? {
+                botId: detail.botId,
+                ...(detail.snippet !== undefined ? { snippet: detail.snippet } : {}),
+                ...(detail.createdAt !== undefined ? { createdAt: detail.createdAt } : {}),
+              }
             : null;
         setPanel(null);
         selectBot(detail.botId);
@@ -683,6 +687,13 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // Home is memoized, so its group props keep one identity until something they show changes.
   const homeGroups = useMemo<HomeGroups>(() => {
     const choosable = boot?.bots.filter((bot) => !isReservedGroupHandle(bot.id)).length ?? 0;
+    const hint = pendingCreate
+      ? undefined
+      : !catalog?.canSend
+        ? (catalog?.reason ?? "Group chats are unavailable right now.")
+        : boot && !boot.connection.connected
+          ? "Reconnect to WildBots to make a group chat."
+          : undefined;
     return {
       rooms,
       roomId,
@@ -691,13 +702,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       onCreate: newGroup,
       canCreate:
         !!pendingCreate || (catalog?.supported === true && choosable >= GROUP_LIMITS.minMembers),
-      hint: pendingCreate
-        ? undefined
-        : !catalog?.canSend
-          ? (catalog?.reason ?? "Group chats are unavailable right now.")
-          : boot && !boot.connection.connected
-            ? "Reconnect to WildBots to make a group chat."
-            : undefined,
+      ...(hint !== undefined ? { hint } : {}),
     };
   }, [rooms, roomId, pendingCreate, selectRoom, newGroup, catalog, boot]);
   const [overlay, setOverlay] = useState<"palette" | "shortcuts" | "stop" | null>(null);
@@ -963,6 +968,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     palette: () => {
       if (!boot) return false;
       setOverlay((current) => (current === "palette" ? null : "palette"));
+      return undefined;
     },
     pinned: ({ digit }) => {
       if (!boot) return false;
@@ -972,6 +978,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       setOverlay(null);
       setPanel(null);
       selectBot(bot.id);
+      return undefined;
     },
     focusComposer: () => {
       if (!boot || (mobile && railOpen)) return false;
@@ -985,6 +992,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       const input = document.getElementById(id);
       if (!(input instanceof HTMLTextAreaElement) || input.disabled) return false;
       input.focus();
+      return undefined;
     },
     jumpLatest: () => {
       if (!boot || (mobile && railOpen)) return false;
@@ -1004,6 +1012,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       window.dispatchEvent(
         new CustomEvent("wildbots:artifacts", { detail: { botId: liveBot.id } }),
       );
+      return undefined;
     },
     prevTurn: () => stepTurn(-1),
     nextTurn: () => stepTurn(1),
@@ -1011,10 +1020,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       if (!canStop) return false;
       setStopQuestion({ run: shownRun, renewed: false });
       setOverlay("stop");
+      return undefined;
     },
     help: () => {
       if (!boot) return false;
       setOverlay("shortcuts");
+      return undefined;
     },
     undo: () => toast.undo(),
   });
@@ -1093,10 +1104,13 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         voiceHost={setVoiceHost}
         boot={boot}
         botId={botId}
-        shownBotId={shownBotId}
-        openBotId={openPage?.botId ?? shownBotId}
-        openReasonText={openReason?.text}
-        openReasonNeeds={openReason?.needs}
+        {...(shownBotId !== undefined ? { shownBotId } : {})}
+        {...(() => {
+          const openBotId = openPage?.botId ?? shownBotId;
+          return openBotId !== undefined ? { openBotId } : {};
+        })()}
+        {...(openReason?.text !== undefined ? { openReasonText: openReason.text } : {})}
+        {...(openReason?.needs !== undefined ? { openReasonNeeds: openReason.needs } : {})}
         readThrough={readThrough}
         groups={homeGroups}
         view={view}
@@ -1140,22 +1154,22 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           view={view}
           automationsOpen={automationsOpen}
           boot={boot}
-          selected={selected}
-          room={rooms.find((room) => room.room_id === roomId)}
+          {...(selected !== undefined ? { selected } : {})}
+          {...(rooms.find((room) => room.room_id === roomId) !== undefined
+            ? { room: rooms.find((room) => room.room_id === roomId)! }
+            : {})}
           modelLocked={connectionLost || sending}
           onModelSaved={refreshSession}
           avatarState={avatarState}
           railOpen={railOpen}
           onOpenRail={back}
-          backLabel={
-            origin === "find"
-              ? "Back to results"
-              : origin === "today"
-                ? "Back to Today"
-                : origin === "outputs"
-                  ? "Back to Outputs"
-                  : undefined
-          }
+          {...(origin === "find"
+            ? { backLabel: "Back to results" }
+            : origin === "today"
+              ? { backLabel: "Back to Today" }
+              : origin === "outputs"
+                ? { backLabel: "Back to Outputs" }
+                : {})}
           onDetails={showDetails}
         />
         {!chatOnScreen &&
@@ -1177,8 +1191,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               <DiscoveryPanel
                 key={boot.user.id}
                 bootstrap={boot}
-                search={findQuery}
-                tabRequest={findTabRequest}
+                {...(findQuery !== undefined ? { search: findQuery } : {})}
+                {...(findTabRequest !== undefined ? { tabRequest: findTabRequest } : {})}
                 onTabChange={setFindTab}
                 onOpenMessage={(id, messageId) => openFromList("find", id, messageId)}
                 onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
@@ -1200,7 +1214,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               bootstrap={boot}
               roomId={roomId}
               canSend={catalog?.canSend ?? false}
-              reason={catalog?.reason}
+              {...(catalog?.reason !== undefined ? { reason: catalog.reason } : {})}
               onChanged={reloadGroups}
               onArchived={() => {
                 reloadGroups();
@@ -1247,7 +1261,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                   setView("outputs");
                 }}
                 onBrainDump={openBrainDump}
-                focusReminderId={focusReminderId}
+                {...(focusReminderId !== undefined ? { focusReminderId } : {})}
                 onReminderFocused={onReminderFocused}
               />
             </Loading>
@@ -1257,7 +1271,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           <>
             <Conversation
               boot={boot}
-              selected={selected}
+              {...(selected !== undefined ? { selected } : {})}
               botId={botId}
               conversation={transcript}
               canonical={conversation}
@@ -1285,7 +1299,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               onScroll={scrolled}
               onRoutineResults={openRoutineRun}
               onHideRoutineRuns={hideRoutineRuns}
-              readThroughAt={readThrough[botId]}
+              {...(readThrough[botId] !== undefined ? { readThroughAt: readThrough[botId] } : {})}
               computerOpen={panel?.kind === "computer"}
               reviewed={reviewed}
               onDraft={addToDraft}
@@ -1318,7 +1332,10 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 sending={sending}
                 retry={retrySend}
                 discard={discardSend}
-                waiting={waitingPlaceholder(ownConversation, boot.user.id)}
+                {...(() => {
+                  const waiting = waitingPlaceholder(ownConversation, boot.user.id);
+                  return waiting !== undefined ? { waiting } : {};
+                })()}
                 send={sendMessage}
                 reviewed={reviewed}
                 setReviewed={setReviewed}
@@ -1396,7 +1413,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             }
             conversation={conversation}
             connectionLost={connectionLost}
-            startNewSection={panel.newSection}
+            {...(panel.newSection !== undefined ? { startNewSection: panel.newSection } : {})}
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
             onFind={findInChat}
@@ -1417,7 +1434,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             key={`${boot.user.id}:${panel.botId}:${panel.routineId}`}
             botId={panel.botId}
             routineId={panel.routineId}
-            resultId={panel.resultId}
+            {...(panel.resultId !== undefined ? { resultId: panel.resultId } : {})}
             onClose={() => closePanels("routine")}
           />
         </Loading>
@@ -1435,10 +1452,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <Loading>
           <ComputerPanel
             key={`computer:${boot.user.id}`}
-            initialTab={panel?.kind === "computer" ? panel.tab : undefined}
+            {...(panel?.kind === "computer" && panel.tab !== undefined
+              ? { initialTab: panel.tab }
+              : {})}
             open={panel?.kind === "computer"}
-            take={panel?.kind === "computer" ? panel.take : undefined}
-            terminal={panel?.kind === "computer" ? panel.terminal : undefined}
+            {...(panel?.kind === "computer" && panel.take !== undefined
+              ? { take: panel.take }
+              : {})}
+            {...(panel?.kind === "computer" && panel.terminal !== undefined
+              ? { terminal: panel.terminal }
+              : {})}
             onClose={() => closePanels("computer")}
           />
         </Loading>
@@ -1446,7 +1469,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       {panel?.kind === "preferences" && (
         <Loading>
           <PreferencesDialog
-            destination={panel.destination}
+            {...(panel.destination !== undefined ? { destination: panel.destination } : {})}
             boot={boot}
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
@@ -1471,7 +1494,10 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <Loading>
           <IntegrationsDialog
             bots={boot.bots}
-            initialBotId={panel.botId ?? (botId || boot.bots[0]?.id)}
+            {...(() => {
+              const initialBotId = panel.botId ?? (botId || boot.bots[0]?.id);
+              return initialBotId !== undefined ? { initialBotId } : {};
+            })()}
             accountScope={boot.user.id}
             onClose={() => closePanels("integrations")}
           />
@@ -1537,15 +1563,15 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               setPanel(null);
               selectRoom(id);
             }}
-            onNewGroup={
-              homeGroups.canCreate
-                ? () => {
+            {...(homeGroups.canCreate
+              ? {
+                  onNewGroup: () => {
                     setPanel(null);
                     newGroup();
-                  }
-                : undefined
-            }
-            shownBotId={shownBotId}
+                  },
+                }
+              : {})}
+            {...(shownBotId !== undefined ? { shownBotId } : {})}
             readThrough={readThrough}
             connectionLost={appShown}
             onClose={closeOverlay}
@@ -1566,7 +1592,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onNewBot={newBot}
             onTheme={setTheme}
             onShortcuts={showShortcuts}
-            onFind={selected && view === "conversation" ? () => findInChat(selected.id) : undefined}
+            {...(selected && view === "conversation"
+              ? { onFind: () => findInChat(selected.id) }
+              : {})}
             onAsk={askMain}
             onBrainDump={openBrainDump}
             onNewChannel={openChannelCreate}
@@ -1589,7 +1617,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             boot={boot}
             applyPreferences={session.applyPreferences}
             onCreate={createPersonal}
-            selectedId={setupBot}
+            {...(setupBot !== undefined ? { selectedId: setupBot } : {})}
             onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}
             onClose={() => {
               setChoosingMain(false);
@@ -1608,13 +1636,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           key={`${stopQuestion.run}`}
           name={liveBot.name}
           renewed={stopQuestion.renewed}
-          unavailable={
-            connectionLost
-              ? connectionShown
-                ? WAITING_FOR_CONNECTION
-                : CHECKING_CONNECTION
-              : undefined
-          }
+          {...(connectionLost
+            ? {
+                unavailable: connectionShown ? WAITING_FOR_CONNECTION : CHECKING_CONNECTION,
+              }
+            : {})}
           onStop={confirmStop}
           onClose={closeOverlay}
         />

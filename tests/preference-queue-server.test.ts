@@ -47,7 +47,7 @@ async function tab() {
       payload: JSON.stringify(patch),
     });
     if (response.statusCode !== 200) throw new Error(response.json().error);
-    return response.json() as Preferences;
+    return response.json<Preferences>();
   };
   const waiting: {
     patch: PreferencesPatch;

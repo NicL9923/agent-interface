@@ -29,7 +29,7 @@ import { id, messageIdSchema } from "./schemas.js";
 import type { Store } from "./store.js";
 import { nameRequesters } from "./vault.js";
 
-const iso = z.string().datetime({ offset: true });
+const iso = z.iso.datetime({ offset: true });
 
 /** The runtime may change history without a roster preview change, as another client can. A recap is read again after this long. */
 const RECAP_MS = 5 * 60_000;
@@ -46,7 +46,7 @@ const settled = (activity: { state: ActivityState; runId?: string }) =>
   !activity.runId && !ACTIVE_ACTIVITY_STATES.has(activity.state);
 
 type Recap = {
-  latest?: Pick<Message, "id" | "text" | "createdAt" | "files">;
+  latest?: Pick<Message, "id" | "text" | "createdAt" | "files"> | undefined;
   files: FileRef[];
   eventFiles: [string, FileRef[]][];
 };
@@ -87,8 +87,8 @@ function summarize(
     latest: latest && {
       id: latest.id,
       text: latest.text,
-      createdAt: latest.createdAt,
-      files: latest.files,
+      ...(latest.createdAt !== undefined ? { createdAt: latest.createdAt } : {}),
+      ...(latest.files !== undefined ? { files: latest.files } : {}),
     },
     files: uniqueFiles(files),
     eventFiles,
@@ -346,7 +346,7 @@ export function installTodayRoutes(
         .map((event) => ({
           ...event,
           ...(event.body ? { body: markdownPlain(event.body) } : {}),
-          ...(eventFiles.has(event.id) ? { files: eventFiles.get(event.id) } : {}),
+          ...(eventFiles.get(event.id) !== undefined ? { files: eventFiles.get(event.id)! } : {}),
         }))
         .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt)),
       unavailableBots: items.filter((item) => item.error || item.pending).map((item) => item.botId),

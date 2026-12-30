@@ -111,7 +111,7 @@ it("checks the same Brain dump receipt after reopening without asking twice", as
     requestId: (body as { requestId: string }).requestId,
   }));
   await click("Triage with Sage");
-  const id = (vi.mocked(write).mock.calls[0][1] as { requestId: string }).requestId;
+  const id = (vi.mocked(write).mock.calls[0]![1] as { requestId: string }).requestId;
   expect(onSubmitted).not.toHaveBeenCalled();
   await render(createElement("div"));
   await capture();

@@ -9,7 +9,7 @@
 # Bun is looked up at APP_BASE/runtime/bun-vX.Y.Z/bun, with X.Y.Z from this release's .bun-version.
 # WILDBOTS_RUNTIME_DIR overrides APP_BASE/runtime.
 set -eu
-RELEASE="$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P)"
+RELEASE="$(CDPATH='' cd -P -- "$(dirname -- "$0")/.." && pwd -P)"
 RUNTIME="${WILDBOTS_RUNTIME_DIR:-$(dirname "$(dirname "$RELEASE")")/runtime}"
 VERSION="$(tr -d '[:space:]' < "$RELEASE/.bun-version")"
 BUN="$RUNTIME/bun-v$VERSION/bun"

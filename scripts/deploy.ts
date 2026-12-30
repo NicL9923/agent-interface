@@ -51,6 +51,9 @@ export function resolveCommit(ref: string, repo: string): ResolvedCommit {
     { cwd: repo, encoding: "utf8" },
   ).trimEnd();
   const [sha, date, subject] = output.split("\0");
+  if (!sha || !date || subject === undefined) {
+    throw new Error(`Unexpected git show output for ${ref}: ${output}`);
+  }
   return { sha, short: sha.slice(0, 8), date, subject };
 }
 

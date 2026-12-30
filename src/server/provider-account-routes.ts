@@ -15,6 +15,7 @@ import {
   API_KEY_MIN_LENGTH,
   ENV_VAR_NAME_PATTERN,
 } from "./provider-methods.js";
+import { stripUndefined } from "./schemas.js";
 
 const accountId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
 const flowId = z.object({
@@ -75,10 +76,10 @@ export function installProviderAccountRoutes(
     return service().listOverview(actor(req), { refresh: refresh === "1" });
   });
   apiRoute(app, "POST /provider-accounts", { body: createBody }, async (req, body) =>
-    service().createAccount(actor(req), body),
+    service().createAccount(actor(req), stripUndefined(body)),
   );
   apiRoute(app, "PATCH /provider-accounts/:id", { body: updateBody }, async (req, body) =>
-    service().updateAccount(actor(req), accountId.parse(req.params).id, body),
+    service().updateAccount(actor(req), accountId.parse(req.params).id, stripUndefined(body)),
   );
   apiRoute(app, "DELETE /provider-accounts/:id", {}, async (req) => {
     await service().deleteAccount(actor(req), accountId.parse(req.params).id);

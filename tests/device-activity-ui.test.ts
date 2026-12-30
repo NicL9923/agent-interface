@@ -32,7 +32,7 @@ const reports = () =>
     return idleMs === undefined ? state : `${state} ${idleMs}`;
   });
 async function render(userId?: string) {
-  await act(async () => root.render(createElement(Shell, { userId })));
+  await act(async () => root.render(createElement(Shell, userId !== undefined ? { userId } : {})));
 }
 beforeEach(() => {
   vi.useFakeTimers();

@@ -10,8 +10,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
-import { precachePlan } from "../scripts/precache-plan.mjs";
-import { collectClientFiles, precompressClient } from "../scripts/build-worker.mjs";
+import { precachePlan } from "../scripts/precache-plan.ts";
+import { collectClientFiles, precompressClient } from "../scripts/build-worker.ts";
 
 const manifest = {
   "index.html": {

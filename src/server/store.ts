@@ -36,10 +36,7 @@ export type {
   LiveActivityRegistration,
   LiveActivityStartRegistration,
 } from "./store-devices.js";
-export type { RejectionReason } from "./store-submissions.js";
-export type { FileReferenceUpgrade } from "./store-files.js";
-export type { TurnUsageRecord, UsageSummary as TurnUsageSummary } from "./store-usage.js";
-export { maxDeliveryAttempts, presenceTtl, type ChatPresence } from "./store-notifications.js";
+export { maxDeliveryAttempts, presenceTtl } from "./store-notifications.js";
 
 /** How far back a checkpoint that had to be dropped is rebuilt from. */
 const REBUILT_MESSAGES = 100;
@@ -82,8 +79,8 @@ export class Store {
   readonly reminders: ReminderRepository;
   readonly lists: ListRepository;
   private secretRepository?: SecretRepository;
-  private readonly headnetVault?: HeadnetVaultClient;
-  constructor(path: string, options: { headnetVault?: HeadnetVaultClient } = {}) {
+  private readonly headnetVault?: HeadnetVaultClient | undefined;
+  constructor(path: string, options: { headnetVault?: HeadnetVaultClient | undefined } = {}) {
     this.headnetVault = options.headnetVault;
     this.database = new StoreDatabase(path);
     this.db = this.database.db;

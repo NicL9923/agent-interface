@@ -22,7 +22,9 @@ type Message = {
 function message(data: Buffer): Message | "more" | undefined {
   const sized = (header: number, length: () => number, kind: Message["kind"]) =>
     data.length < header ? ("more" as const) : { length: length(), kind };
-  switch (data[0]) {
+  const tag = data[0];
+  if (tag === undefined) return undefined;
+  switch (tag) {
     case 0: // SetPixelFormat
       return { length: 20, kind: "watch" };
     case 2: // SetEncodings

@@ -2,16 +2,15 @@ import { z } from "zod";
 import { CHECKPOINT_RULES } from "./harness/session-context.js";
 import { formatMemoryMarkdown } from "./memory-prompt.js";
 import { asOneEntry, cleanSpeakerName } from "./speaker.js";
+import { stripUndefined } from "./schemas.js";
 import {
   MEMORY_LIMITS,
   type LearningSettings,
   type MemoryEntry,
-  type MemoryOp,
   type MemorySkillsRepository,
   type ProposalOrigin,
   type Revision,
   type Skill,
-  type SkillOp,
 } from "./store-memory.js";
 
 /** A model call that answers a prompt with text: the bot's own model, for a short background run. */
@@ -326,12 +325,12 @@ function submitOps(
         const { reason: _, requested: _asked, ...change } = parsed.data as ParsedMemoryOp;
         const refused = context.allowMemory(parsed.data as ParsedMemoryOp);
         if (refused) return report.rejected.push({ op, reason: refused });
-        return record(op, repo.proposeMemoryEdit(botId, change as MemoryOp, meta));
+        return record(op, repo.proposeMemoryEdit(botId, change, meta));
       }
       const { reason: _, requested: _asked, ...change } = parsed.data as ParsedSkillOp;
       const refused = context.allowSkill(parsed.data as ParsedSkillOp);
       if (refused) return report.rejected.push({ op, reason: refused });
-      record(op, repo.proposeSkillEdit(botId, change as SkillOp, meta));
+      record(op, repo.proposeSkillEdit(botId, stripUndefined(change), meta));
     });
   return report;
 }
@@ -582,7 +581,7 @@ const withoutUndefined = (value: Record<string, unknown>) =>
 export function createMemoryMcpTools(repo: MemorySkillsRepository): MemoryMcpTool[] {
   const parse = <S extends z.ZodType>(schema: S, args: unknown) => {
     const parsed = schema.safeParse(args ?? {});
-    return parsed.success ? { data: parsed.data as z.output<S> } : { error: parsed.error };
+    return parsed.success ? { data: parsed.data } : { error: parsed.error };
   };
   const invalid = (error: z.ZodError) =>
     text(
@@ -631,7 +630,7 @@ export function createMemoryMcpTools(repo: MemorySkillsRepository): MemoryMcpToo
           );
         const { reason, ...change } = op.data;
         return outcomeText(
-          repo.proposeMemoryEdit(botId, change as MemoryOp, {
+          repo.proposeMemoryEdit(botId, change, {
             origin: "bot",
             reason,
             sourceTaskId: taskId ?? null,
@@ -682,7 +681,7 @@ export function createMemoryMcpTools(repo: MemorySkillsRepository): MemoryMcpToo
           );
         const { reason, ...change } = op.data;
         return outcomeText(
-          repo.proposeSkillEdit(botId, change as SkillOp, {
+          repo.proposeSkillEdit(botId, stripUndefined(change), {
             origin: "bot",
             reason,
             sourceTaskId: taskId ?? null,

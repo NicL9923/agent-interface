@@ -55,7 +55,11 @@ type Source = {
 function reply(row: Source): Message | undefined {
   if (row.role !== "assistant" || row.interim || !row.text) return;
   try {
-    const origin = row.origin_json === null ? undefined : JSON.parse(row.origin_json);
+    const rawOrigin: unknown = row.origin_json === null ? undefined : JSON.parse(row.origin_json);
+    const origin =
+      rawOrigin && typeof rawOrigin === "object"
+        ? (rawOrigin as Record<string, unknown>)
+        : undefined;
     const toolCall =
       row.tool_call_json === null ? undefined : toolCallFromRow(row.tool_call_json, row.text);
     if (row.origin_json !== null && origin?.visibility !== "conversation") return;
@@ -76,10 +80,12 @@ function reply(row: Source): Message | undefined {
       id: row.message_id,
       role: row.role,
       text: row.text,
-      createdAt: row.created_at ?? undefined,
-      origin,
-      toolCall,
-      toolName: row.tool_name ?? undefined,
+      ...(row.created_at !== null ? { createdAt: row.created_at } : {}),
+      ...(origin !== undefined
+        ? { origin: origin as unknown as NonNullable<Message["origin"]> }
+        : {}),
+      ...(toolCall !== undefined ? { toolCall } : {}),
+      ...(row.tool_name !== null ? { toolName: row.tool_name } : {}),
     };
   } catch {
     return;
@@ -264,13 +270,14 @@ export class ReviewRepository {
         const source = sources.get(p.seq);
         const card = source?.proposals[p.position];
         if (source && card?.id === p.card_id) return { message: source.message, card };
+        return undefined;
       };
       // Link to the nearest visible match, including cards within the same reply.
       // Reusing a draft ID in a later message does not revise an earlier one.
       const linked = (p: Pointer, direction: "previous" | "next") => {
         const before = direction === "previous";
         const name = before ? p.revises : p.draft;
-        if (!name) return;
+        if (!name) return undefined;
         const query = before
           ? "draft=? AND (seq,position)<(?,?) ORDER BY seq DESC,position DESC"
           : "revises=? AND (seq,position)>(?,?) ORDER BY seq,position";
@@ -283,6 +290,7 @@ export class ReviewRepository {
           const card = read(pointer)?.card;
           if (card?.type === "email") return { pointer, card };
         }
+        return undefined;
       };
       for (const row of rows) {
         const current = read(row);

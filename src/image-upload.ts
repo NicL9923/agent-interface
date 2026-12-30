@@ -18,7 +18,7 @@ export type ImageKind = "jpeg" | "webp" | "png" | "gif" | "heic";
 
 /** The image format a file claims, by type, or by extension when the system names no type, as Windows does for HEIC. */
 export function imageKind(file: Pick<File, "type" | "name">): ImageKind | undefined {
-  const mime = file.type.split(";", 1)[0]!.trim().toLowerCase();
+  const mime = (file.type.split(";", 1)[0] ?? "").trim().toLowerCase();
   if (mime === "image/jpeg") return "jpeg";
   if (mime === "image/webp") return "webp";
   if (mime === "image/png") return "png";

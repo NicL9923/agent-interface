@@ -139,8 +139,8 @@ it("sends the badge with every push and with the read-elsewhere clear", async ()
       "cursor",
     );
     await worker.tick();
-    expect(JSON.parse(web[0])).toMatchObject({ tag: "reply", badge: 2 });
-    expect(JSON.parse(native[0])).toMatchObject({ tag: "reply", badge: 2 });
+    expect(JSON.parse(web[0]!)).toMatchObject({ tag: "reply", badge: 2 });
+    expect(JSON.parse(native[0]!)).toMatchObject({ tag: "reply", badge: 2 });
     store.notifications.chatPresence("one", "shared", "desk", "left");
     await worker.tick();
     expect(clears).toEqual([1]);

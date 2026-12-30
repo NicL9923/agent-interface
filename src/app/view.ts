@@ -13,15 +13,26 @@ export type Panel =
         | { kind: "following" }
         | { kind: "accounts" }
         | { kind: "section"; id: string }
-        | { kind: "signout" };
+        | { kind: "signout" }
+        | undefined;
     }
   | { kind: "usage" }
-  | { kind: "integrations"; botId?: string }
+  | { kind: "integrations"; botId?: string | undefined }
   /** take asks the desktop to take control once it connects; each request is a new number. */
-  | { kind: "computer"; tab?: "desktop" | "terminal"; take?: number; terminal?: TerminalOpening }
-  | { kind: "settings"; bot: Bot | "new"; initialTab?: SettingsTab; fromMain?: boolean }
-  | { kind: "details"; botId: string; newSection?: boolean }
-  | { kind: "routine"; botId: string; routineId: string; resultId?: string }
+  | {
+      kind: "computer";
+      tab?: "desktop" | "terminal" | undefined;
+      take?: number | undefined;
+      terminal?: TerminalOpening | undefined;
+    }
+  | {
+      kind: "settings";
+      bot: Bot | "new";
+      initialTab?: SettingsTab | undefined;
+      fromMain?: boolean | undefined;
+    }
+  | { kind: "details"; botId: string; newSection?: boolean | undefined }
+  | { kind: "routine"; botId: string; routineId: string; resultId?: string | undefined }
   | { kind: "braindump" }
   | { kind: "channel-create" };
 const views: View[] = ["today", "find", "outputs", "lists"];

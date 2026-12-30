@@ -33,7 +33,7 @@ import {
   syncPath,
   vaultKey,
 } from "./backup-lib.mjs";
-import { encryptStream, fingerprint, generateBackupKeys, readPublicKey } from "./bundle-crypto.mjs";
+import { encryptStream, fingerprint, generateBackupKeys, readPublicKey } from "./bundle-crypto.ts";
 
 const usage =
   "Usage: node .agents/tools/offhost-backup.mjs keygen DIRECTORY\n" +

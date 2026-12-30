@@ -86,11 +86,11 @@ type FlowRecord = {
   starterId: string;
   harness: NativeHarnessKind;
   expiresAt: number;
-  cancel?: () => Promise<void>;
+  cancel?: (() => Promise<void>) | undefined;
   /** Hands a pasted sign-in code to the waiting CLI. Cleared once used. */
-  submit?: (code: string) => void;
+  submit?: ((code: string) => void) | undefined;
   /** When a host-command flow last asked the CLI whether sign-in finished. */
-  checkedAt?: number;
+  checkedAt?: number | undefined;
 };
 
 const DEFAULT_FLOW_TTL_MS = 15 * 60_000;
@@ -162,8 +162,11 @@ export function createProviderAccounts({
   >();
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
 
-  const harnessOf = (credential: CredentialRecord): NativeHarnessKind =>
-    credential.allowedHarnesses[0];
+  const harnessOf = (credential: CredentialRecord): NativeHarnessKind => {
+    const first = credential.allowedHarnesses[0];
+    if (!first) throw new InvalidInput(`Credential ${credential.id} has no allowed harness.`);
+    return first;
+  };
   const driverOf = (credential: CredentialRecord) => drivers[harnessOf(credential)];
   /** The record names who connected it, but this sign-in belongs to the household's admins. */
   const sharedSignIn = (credential: CredentialRecord) =>
@@ -315,7 +318,12 @@ export function createProviderAccounts({
       ...(accounts ? { loginAccount: (id) => store.managedBots.loginAccount(id) } : {}),
     });
     const osUser = holderOf(credential);
-    return { cacheKey: credential.id, env, unsetEnv: unset, ...(osUser ? { osUser } : {}) };
+    return {
+      cacheKey: credential.id,
+      ...(env !== undefined ? { env } : {}),
+      unsetEnv: unset,
+      ...(osUser ? { osUser } : {}),
+    };
   }
 
   function changed(credential: CredentialRecord) {
@@ -343,8 +351,8 @@ export function createProviderAccounts({
         credential.id,
         {
           lastState: status.state,
-          lastDetail: status.detail,
-          accountLabel: status.accountLabel,
+          ...(status.detail !== undefined ? { lastDetail: status.detail } : {}),
+          ...(status.accountLabel !== undefined ? { accountLabel: status.accountLabel } : {}),
         },
         now(),
       ) ?? credential;
@@ -393,10 +401,10 @@ export function createProviderAccounts({
       const [catalog] = await driver.listModels(ctx);
       if (catalog?.authenticated) return { state: "connected" };
       // A catalog that could not load for any other reason says nothing about the sign-in.
-      return isAuthenticationFailure(catalog?.warning) ||
-        /authentication required/i.test(catalog?.warning ?? "")
-        ? { state: "signed_out", detail: catalog?.warning }
-        : { state: "unavailable", detail: catalog?.warning };
+      const warning = catalog?.warning;
+      return isAuthenticationFailure(warning) || /authentication required/i.test(warning ?? "")
+        ? { state: "signed_out", ...(warning !== undefined ? { detail: warning } : {}) }
+        : { state: "unavailable", ...(warning !== undefined ? { detail: warning } : {}) };
     } catch (error) {
       return {
         state: "unavailable",
@@ -834,8 +842,8 @@ export function createProviderAccounts({
           harness,
           vendor: credential.vendor,
           source,
-          env: ctx.env,
-          unsetEnv: ctx.unsetEnv,
+          ...(ctx.env !== undefined ? { env: ctx.env } : {}),
+          ...(ctx.unsetEnv !== undefined ? { unsetEnv: ctx.unsetEnv } : {}),
           ...(ctx.osUser ? { osUser: ctx.osUser } : {}),
         };
       } catch {
@@ -948,10 +956,11 @@ export function createProviderAccounts({
       const status = await vetKey(driver, key, vendor);
       const scope = providerKeyScope(base);
       const credential = store.transaction(() => {
+        const keyHint = keyHintOf(key);
         const saved = store.managedBots.upsertCredential({
           ...base,
           kind: "api_key",
-          keyHint: keyHintOf(key),
+          ...(keyHint !== undefined ? { keyHint } : {}),
         });
         store.secrets.setSecret(scope, providerKeySecretName(id), key, actor.userId);
         return saved;
@@ -974,10 +983,11 @@ export function createProviderAccounts({
       const status = key && driver ? await vetKey(driver, key, credential.vendor) : undefined;
       credential = store.transaction(() => {
         const current = managedAccount(id, actor);
+        const keyHint = key ? keyHintOf(key) : undefined;
         const saved = store.managedBots.upsertCredential({
           ...current,
           ...(label ? { label } : {}),
-          ...(key ? { keyHint: keyHintOf(key) } : {}),
+          ...(keyHint !== undefined ? { keyHint } : {}),
           updatedAt: now(),
         });
         if (key)

@@ -10,7 +10,7 @@ import { quietLog, type FailureTracker, type Log } from "./logging.js";
 import { checkIsolation, probeAccount, type AccountProbe } from "./isolation.js";
 import type { EventLoopMonitor } from "./request-log.js";
 import { findChromeBinary, type SandboxProbe } from "./harness/chrome-sandbox.js";
-import { backupName, isCompletedBackupName } from "../../.agents/tools/backup-name.mjs";
+import { isCompletedBackupName } from "../../.agents/tools/backup-name.ts";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "unconfigured";
 export interface Check {
@@ -37,7 +37,6 @@ export type TerminalHealth = {
   isAvailable(): Promise<boolean>;
   getReason(): Promise<string | undefined>;
 };
-export { backupName };
 const minute = 60_000,
   hour = 60 * minute;
 // Only these make the app unready. Push, backup and disk problems alert but never fail readiness.
@@ -158,7 +157,7 @@ export class HealthMonitor {
   private sandboxChecked?: { at: number; check: Check };
   private isolationChecked?: { at: number; check: Check };
   private incidents = new Map<Name, { since: number; alerted: boolean }>();
-  private pending?: Promise<Readiness>;
+  private pending?: Promise<Readiness> | undefined;
   private timer?: ReturnType<typeof setInterval>;
   constructor(
     private deps: {

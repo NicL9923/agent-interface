@@ -91,7 +91,8 @@ it("never shows the model in Simple", async () => {
   expect(mount.container.textContent).not.toMatch(/Claude|opus|anthropic/i);
 });
 it("falls back to the model identifier when the server sent no display name", async () => {
-  await render("advanced", { ...bot, modelName: undefined, provider: undefined });
+  const { modelName: _m, provider: _p, ...minimalBot } = bot;
+  await render("advanced", minimalBot);
   expect(chip()?.textContent).toBe("claude-opus-5-5");
   expect(chip()?.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon")).toBe(
     "generic",

@@ -45,21 +45,21 @@ export function OfflineDictationSetup() {
 }
 
 export interface VoiceControlsProps {
-  avatar?: AvatarConfig;
-  name?: string;
+  avatar?: AvatarConfig | undefined;
+  name?: string | undefined;
   botId: string;
-  disabled?: boolean;
+  disabled?: boolean | undefined;
   /** Offline recordings stay on this device until the person explicitly retries. */
-  connectionLost?: boolean;
+  connectionLost?: boolean | undefined;
   /**
    * The app's dictation, which outlives this chat's controls: a recording keeps going when the person
    * opens another chat, and its transcript lands in this chat's draft through `deliver`. Without it,
    * the controls keep their own, and a recording ends with them.
    */
-  dictation?: Dictation;
+  dictation?: Dictation | undefined;
   /** Receives the transcript when the controls keep their own dictation. */
-  onTranscript?: (text: string) => void;
-  onStateChange?: (state: VoiceState) => void;
+  onTranscript?: ((text: string) => void) | undefined;
+  onStateChange?: ((state: VoiceState) => void) | undefined;
   /** A control shown beside Record voice, such as live Talk. */
   extra?: ReactNode;
 }

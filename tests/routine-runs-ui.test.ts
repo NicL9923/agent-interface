@@ -113,17 +113,15 @@ beforeEach(() => {
     }),
     run("s1", "supply", "Feed order", "2026-10-06T11:00:00Z", {
       status: "running",
-      finishedAt: undefined,
     }),
   ];
   const saved = preferenceServer(() => preferences);
   vi.mocked(write)
     .mockReset()
-    .mockImplementation(
-      async (path: string, body: unknown) =>
-        (path === "/preferences" ? saved(body) : { id: "saved" }) as never,
+    .mockImplementation(async (path: string, body: unknown) =>
+      path === "/preferences" ? saved(body) : { id: "saved" },
     );
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
+  vi.mocked(api).mockImplementation(async (path: string) => {
     const result =
       path === "/bootstrap?roster=lean"
         ? boot()
@@ -148,7 +146,7 @@ beforeEach(() => {
                 : path === "/routines" || path === "/bots/shared/routines/cert/results"
                   ? []
                   : null;
-    return result as T;
+    return result;
   });
   ({ container, root } = mountRoot());
 });
@@ -180,8 +178,8 @@ describe("routine runs in the conversation", () => {
     expect(summary("c2").textContent).toContain("Skipped");
     expect(summary("c2").textContent).toContain("Quiet hours");
     await act(async () => summary("c2").click());
-    expect(cards()[0].textContent).toContain("Quiet hours");
-    expect(cards()[0].querySelector('time[datetime="2026-10-07T09:30:00Z"]')).not.toBeNull();
+    expect(cards()[0]!.textContent).toContain("Quiet hours");
+    expect(cards()[0]!.querySelector('time[datetime="2026-10-07T09:30:00Z"]')).not.toBeNull();
   });
   it("says a missed run did not run, and why, without opening it", async () => {
     runs = [
@@ -226,7 +224,10 @@ describe("routine runs in the conversation", () => {
       ["routine-run", "run-running"],
     ]);
     // Collapsed: the name, a visible word for runs that need a look, a spoken one otherwise, and one line of output.
-    const [failed, valid, running] = cards();
+    const allCards = cards();
+    const failed = allCards[0]!;
+    const valid = allCards[1]!;
+    const running = allCards[2]!;
     expect(failed.querySelector(".routine-run-state")!.textContent).toBe("Failed");
     expect(failed.querySelector(".routine-run-preview")!.textContent).toBe(
       "Certificate expires in 2 days.",
@@ -319,9 +320,9 @@ describe("routine runs in the conversation", () => {
       finish = resolve;
     });
     const requests: string[] = [];
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
       requests.push(path);
-      return (requests.length === 1 ? pending : { runs }) as T;
+      return requests.length === 1 ? pending : { runs };
     });
     function Feed({ messages, complete }: { messages: Message[]; complete: boolean }) {
       const shown = useRoutineRuns({

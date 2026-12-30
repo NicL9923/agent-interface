@@ -122,7 +122,7 @@ it("shows each person only the rooms they can open, and keeps the hidden ones on
   const response = await write({ ...rows[0], roomIds: ["mine"] }, "abc123");
   expect(response.statusCode).toBe(200);
   // local-one dropped "team", added "mine", and never saw "secret", which stays.
-  expect(save.mock.calls[0][0].roomIds).toEqual(["secret", "mine"]);
+  expect(save.mock.calls[0]![0].roomIds).toEqual(["secret", "mine"]);
   // The other member sees "team" and their own assistant's "secret".
   const other = await localLogin(created.app, origin, "two");
   expect(
@@ -204,7 +204,7 @@ it("refuses to share the last personal member of a room a personal routine posts
     200,
   );
   expect(save.mock.calls.at(-1)![0].roomIds).toEqual(["den"]);
-  rows = [{ ...rows[0], roomIds: ["den"] }];
+  rows = [{ ...rows[0]!, roomIds: ["den"] }];
   const refused = await share("keeper", true);
   expect(refused.statusCode).toBe(409);
   expect(refused.json().code).toBe("routine_rooms");
@@ -338,13 +338,13 @@ it("merges a routine save with the rooms it has when its turn comes, not when it
   await vi.waitFor(() => expect(slowRead).toBeUndefined());
   // Save B, by local-two, removes "lodge". Then local-one makes the assistant personal, which is safe now.
   expect((await write({ ...base, roomIds: ["team"] }, "abc123", "two")).statusCode).toBe(200);
-  expect(rows[0].roomIds).toEqual(["team"]);
+  expect(rows[0]!.roomIds).toEqual(["team"]);
   expect((await share("shared", false)).statusCode).toBe(200);
   release();
   const saved = await a;
   expect(saved.statusCode).toBe(200);
   // A does not bring back "lodge", which local-two could open but no longer see the assistant behind.
-  expect(rows[0].roomIds).toEqual(["team", "mine"]);
+  expect(rows[0]!.roomIds).toEqual(["team", "mine"]);
 });
 
 it("refuses a save whose rooms, including ones the saver cannot see, would expose the routine", async () => {
@@ -478,7 +478,7 @@ describe("routes that name only a routine ID, when two assistants hold jobs with
         }),
       ),
     );
-    expect([first.statusCode, second.statusCode].sort((a, b) => a - b)).toEqual([200, 404]);
+    expect([first!.statusCode, second!.statusCode].sort((a, b) => a - b)).toEqual([200, 404]);
     expect(deleteRoutine).toHaveBeenCalledTimes(1);
     expect(rows.map((row) => row.botId)).toEqual(["diary"]);
     deleteRoutine.mockImplementation(async () => {});

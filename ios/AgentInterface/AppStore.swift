@@ -215,7 +215,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// The transcript grouped into turns, computed once per change instead of on every render.
   private(set) var turns: [ConversationTurn] = []
   /// Each reply's file chips and each revised email draft's changes, computed with the turns.
-  internal(set) var replyFiles: [String: [Artifact]] = [:]
+  var replyFiles: [String: [Artifact]] = [:]
   private(set) var draftRevisions: [String: DraftRevision] = [:]
   /// The open assistant's sent messages, shown in the transcript at once while Send keeps spinning
   /// until the runtime answers, and each kept until the runtime's own copy arrives, as on the web.
@@ -467,8 +467,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     }
   }
   /// The household's loss and the open chat's, as the screen shows them; see `AppStore+Outage.swift`.
-  internal(set) var appOutage = Outage()
-  internal(set) var chatOutage = Outage()
+  var appOutage = Outage()
+  var chatOutage = Outage()
   /// Whether a bootstrap in this session has answered, and whether one found the runtime connected. A loss
   /// before the runtime was ever reached is the state, not a blip, so it shows at once.
   @ObservationIgnored var bootstrapAnswered = false
@@ -734,9 +734,9 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// the loss is on screen. During a loss's grace period it is still what the runtime last said, and the
   /// gates read `connected`. Stored, so a streamed reply patch that leaves it unchanged renders
   /// nothing that reads it, such as the composer.
-  internal(set) var activity: ActivityState = .disconnected
+  var activity: ActivityState = .disconnected
   /// The open assistant's activity as home lists it, which only the household's own loss changes.
-  internal(set) var listedActivity: ActivityState = .idle
+  var listedActivity: ActivityState = .idle
   /// Set while several inputs of the connection's state change as one, so the outages never see the
   /// state between them; see `refreshBootstrap`.
   @ObservationIgnored var activityHeld = false

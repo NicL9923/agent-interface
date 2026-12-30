@@ -78,8 +78,8 @@ extension BotSettingsView {
     guard let choice = acceptedConfirmation else { return }
     acceptedConfirmation = nil
     switch choice {
-    case .model: bot == nil ? saveBot(confirmed: true) : saveChanges(confirmed: true)
-    case .personal: bot == nil ? saveBot(personal: true) : saveChanges(personal: true)
+    case .model: if bot == nil { saveBot(confirmed: true) } else { saveChanges(confirmed: true) }
+    case .personal: if bot == nil { saveBot(personal: true) } else { saveChanges(personal: true) }
     case .shareMain, .shareLeftover: saveChanges(mainCleared: true)
     case .discard: closeSheet()
     case .leaveMemory:

@@ -105,7 +105,7 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
       if (path === "/mac/devices")
         return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
       if (path === "/bots/shared/history/sess-live/saved")
-        return (pending ?? Promise.resolve([...savedStore])) as never;
+        return pending ?? Promise.resolve([...savedStore]);
       return unconfiguredClientApi(init?.method ?? "GET", path);
     });
     vi.mocked(write).mockImplementation((path: string, body?: unknown, method = "POST") => {
@@ -267,12 +267,12 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
         attempt++;
         if (attempt === 1) throw new Error("Connection dropped");
         if (attempt === 2) throw new ApiError("Sign in again", 401);
-        if (attempt === 3) return { requestId, status: "uncertain" } as never;
+        if (attempt === 3) return { requestId, status: "uncertain" };
         if (attempt === 4) throw new ApiError("Review the interruption first", 409);
-        if (attempt === 5) return { requestId, status: "rejected", message: "Refused" } as never;
-        return { requestId, status: "accepted" } as never;
+        if (attempt === 5) return { requestId, status: "rejected", message: "Refused" };
+        return { requestId, status: "accepted" };
       }
-      return {} as never;
+      return {};
     });
 
     history.replaceState(null, "", "/?bot=shared");

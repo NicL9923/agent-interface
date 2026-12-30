@@ -241,7 +241,7 @@ if (!settings.clientId && !document.getElementById('one')) {
         id: payload.sub,
         email: payload.email.toLowerCase(),
         name: payload.name ?? "Household member",
-        picture: payload.picture,
+        ...(payload.picture !== undefined ? { picture: payload.picture } : {}),
       };
       confirmedAt = payload.iat ? Math.min(payload.iat * 1000, Date.now()) : undefined;
     }

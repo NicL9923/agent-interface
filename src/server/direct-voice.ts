@@ -291,7 +291,7 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
 
     async transcribeVoice(_botId, input) {
       configured();
-      const mime = input.mime.split(";", 1)[0]!.trim().toLowerCase();
+      const mime = (input.mime.split(";", 1)[0] ?? "").trim().toLowerCase();
       if (!VOICE_MIMES.has(mime))
         throw httpError(415, "Choose a WebM, Ogg, WAV, MP4, AAC, MP3 or FLAC audio recording.");
       if (!input.data.length) throw httpError(400, "This audio recording is empty.");

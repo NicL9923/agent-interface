@@ -280,7 +280,7 @@ export function createGoogleConnections(
       const session = await openMcpSession(spec.url, { Authorization: `Bearer ${token}` }, fetch, {
         timeoutMs: 30_000,
         allowPrivate: false,
-        signal,
+        ...(signal !== undefined ? { signal } : {}),
       });
       signal?.throwIfAborted();
       return session.request("tools/call", { name: tool, arguments: args }, signal);
@@ -451,7 +451,7 @@ export function createGoogleConnections(
       account: email,
       connectedAt: new Date(nowMs()).toISOString(),
       accessToken: body.access_token,
-      refreshToken,
+      ...(refreshToken !== undefined ? { refreshToken } : {}),
       expiresAt: nowMs() + Number(body.expires_in ?? 3600) * 1000,
       ...(typeof body.refresh_token_expires_in === "number"
         ? { refreshExpiresAt: nowMs() + body.refresh_token_expires_in * 1000 }
@@ -491,7 +491,11 @@ export function createGoogleConnections(
         url.searchParams.set("error", "access_denied");
       } else {
         const key = random();
-        flow.binding = { kind: "app", code: query.code, key: sha256(key) };
+        flow.binding = {
+          kind: "app",
+          ...(query.code !== undefined ? { code: query.code } : {}),
+          key: sha256(key),
+        };
         url.searchParams.set("flow", flow.id);
         url.searchParams.set("key", key);
       }

@@ -649,18 +649,18 @@ it("sends a quiet device's badge as a priority-5 alert push holding only the bad
     { ...apns(), privateKeyFile: keyFile },
     async (_origin, headers, body) => {
       requests.push({ headers, body });
-      return { statusCode: status, reason: status === 200 ? undefined : "Unregistered" };
+      return { statusCode: status, ...(status === 200 ? {} : { reason: "Unregistered" }) };
     },
   )!;
   const device = { deviceId: phone, token: "ab".repeat(32), environment: "sandbox" as const };
   try {
     await sender.badge(device, 3);
-    expect(requests[0].headers).toMatchObject({
+    expect(requests[0]!.headers).toMatchObject({
       "apns-push-type": "alert",
       "apns-priority": "5",
       ":path": `/3/device/${"ab".repeat(32)}`,
     });
-    expect(JSON.parse(requests[0].body)).toEqual({ aps: { badge: 3 } });
+    expect(JSON.parse(requests[0]!.body)).toEqual({ aps: { badge: 3 } });
     // A count that is not a whole number never reaches Apple.
     await expect(sender.badge(device, -1)).rejects.toThrow("whole number");
     await expect(sender.badge({ ...device, environment: "production" }, 1)).rejects.toThrow(

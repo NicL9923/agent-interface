@@ -79,7 +79,7 @@ struct ShareCaptureView: View {
     return try await api.upload(botId: targetBotId, name: name, mime: mime, data: data)
   }
 
-  static func laterRetentionCopy(createdAt: Date, now: Date = Date()) -> String {
+  nonisolated static func laterRetentionCopy(createdAt: Date, now: Date = Date()) -> String {
     let remaining = ShareInbox.lifetime - now.timeIntervalSince(createdAt)
     if remaining <= 0 {
       return "Saved drafts expire 7 days after sharing and are removed if you switch accounts. This draft is due to expire."

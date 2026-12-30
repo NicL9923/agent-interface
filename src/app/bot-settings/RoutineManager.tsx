@@ -394,11 +394,15 @@ export function RoutineManager({
               userId={bootstrap.user.id}
               disabled={busy || !supported}
               onRun={() => void reload()}
-              onOpenResults={onOpenRoutine ? () => onOpenRoutine(botId, routine.id) : undefined}
+              {...(onOpenRoutine ? { onOpenResults: () => onOpenRoutine(botId, routine.id) } : {})}
             />
             {editPreferences && (
-              <label className="checkbox-label routine-chat-toggle mt-1 mb-3 items-start [&_input[type='checkbox']]:mt-[3px] [&_small]:text-xs [&_span]:grid [&_span]:gap-0.5">
+              <label
+                htmlFor={`${editorId}-runs-${routine.id}`}
+                className="checkbox-label routine-chat-toggle mt-1 mb-3 items-start [&_input[type='checkbox']]:mt-[3px] [&_small]:text-xs [&_span]:grid [&_span]:gap-0.5"
+              >
                 <Input
+                  id={`${editorId}-runs-${routine.id}`}
                   type="checkbox"
                   checked={!runsHidden(preferences, botId, routine.id)}
                   onChange={(event) => {
@@ -518,13 +522,17 @@ export function RoutineManager({
                   ),
                 ),
               ],
-              roomIds: roomsShown
-                ? [
-                    ...new Set(
-                      form.roomIds!.filter((id) => roomChoices.some((room) => room.room_id === id)),
-                    ),
-                  ]
-                : undefined,
+              ...(roomsShown
+                ? {
+                    roomIds: [
+                      ...new Set(
+                        form.roomIds!.filter((id) =>
+                          roomChoices.some((room) => room.room_id === id),
+                        ),
+                      ),
+                    ],
+                  }
+                : {}),
             };
             const savedId = editing;
             let saved: Routine;
@@ -570,16 +578,23 @@ export function RoutineManager({
               // Keep newer typing intact while associating the form with the saved routine.
               if (!savedId) setEditing(saved.id);
               setBaseline(saved);
-              setFormState((current) => ({ ...current, revision: saved.revision }));
+              setFormState((current) => {
+                if (saved.revision !== undefined) {
+                  return { ...current, revision: saved.revision };
+                }
+                const { revision: _, ...rest } = current;
+                return rest;
+              });
               actions.setNotice("Saved earlier changes. Your newer edits are still unsaved.");
             }
           });
         }}
       >
         <h3 id={`${editorId}-heading`}>{editing ? "Edit routine" : "New routine"}</h3>
-        <label>
+        <label htmlFor={`${editorId}-name`}>
           Name
           <Input
+            id={`${editorId}-name`}
             ref={nameInput}
             required
             maxLength={ROUTINE_LIMITS.name}
@@ -587,9 +602,10 @@ export function RoutineManager({
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </label>
-        <label>
+        <label htmlFor={`${editorId}-prompt`}>
           Instructions
           <Textarea
+            id={`${editorId}-prompt`}
             required={!form.noAgent && !form.script?.trim() && !form.skills?.length}
             aria-invalid={form.prompt.length > ROUTINE_LIMITS.prompt || undefined}
             aria-describedby={
@@ -620,9 +636,10 @@ export function RoutineManager({
           schedule={form.schedule}
           onChange={(schedule) => changeSchedule({ schedule })}
         />
-        <label>
+        <label htmlFor={`${editorId}-timezone`}>
           Timezone (optional)
           <Input
+            id={`${editorId}-timezone`}
             value={form.timezone ?? ""}
             onChange={(event) => changeSchedule({ timezone: event.target.value.trim() || null })}
             placeholder="Server default"
@@ -653,7 +670,7 @@ export function RoutineManager({
           key={`${editorSession.id}-${schedulePreviewKey(form)}`}
           botId={botId}
           schedule={form.schedule}
-          timezone={form.timezone}
+          {...(form.timezone !== undefined ? { timezone: form.timezone } : {})}
           enabled={form.enabled}
           autoPreview
           onReady={setPreviewedSchedule}

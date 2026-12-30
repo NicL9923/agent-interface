@@ -212,7 +212,7 @@ describe("a link that names a chat", () => {
     const tagged = new Response(JSON.stringify(page("ranch", "The north gate is latched.")), {
       headers: { "Content-Type": "application/json", ETag: 'W/"first"' },
     });
-    await act(async () => conversationReplies.ranch[0].answer(tagged));
+    await act(async () => conversationReplies.ranch![0]!.answer(tagged));
     await answerBootstrap(bootstrap);
     // The stream opens after the first read finished, so the chat reads once more.
     await advance(2_000);
@@ -226,7 +226,7 @@ describe("a link that names a chat", () => {
       .mock.calls.findLast(([url]) => (url as string).includes("start="))!;
     expect(new Headers(init?.headers).get("If-None-Match")).toBe('W/"first"');
     await act(async () =>
-      conversationReplies.ranch.at(-1)!.answer(new Response(null, { status: 304 })),
+      conversationReplies.ranch!.at(-1)!.answer(new Response(null, { status: 304 })),
     );
     expect(transcript()).toContain("The north gate is latched.");
   });
@@ -401,7 +401,7 @@ describe("a link that names a chat", () => {
     saveHint({ until: NOW + 60_000, user: "one", bots: ["home", "ranch"] });
     await open("/?bot=ranch");
     await answerChat("ranch", refused(404, "Assistant not found", "assistant_not_found"));
-    await answerBootstrap({ ...bootstrap, bots: [bootstrap.bots[0]] });
+    await answerBootstrap({ ...bootstrap, bots: [bootstrap.bots[0]!] });
     // The app's existing notice, and the main assistant opens instead.
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "That assistant is no longer available to you.",

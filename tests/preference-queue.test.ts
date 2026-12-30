@@ -29,7 +29,7 @@ it("sends one save at a time, builds each edit on the last, and shows each answe
   const queue = preferenceQueue({
     send: (value) => {
       sent.push(value);
-      return replies[sent.length - 1].promise;
+      return replies[sent.length - 1]!.promise;
     },
     apply: (value) => applied.push(value),
     failed: vi.fn(),
@@ -39,10 +39,10 @@ it("sends one save at a time, builds each edit on the last, and shows each answe
   const second = queue.edit((value) => ({ ...value, favorites: [...value.favorites, "b"] }), base);
   await Promise.resolve();
   expect(sent.map((value) => value.favorites)).toEqual([["a"]]);
-  replies[0].resolve({ ...base, favorites: ["a"] });
+  replies[0]!.resolve({ ...base, favorites: ["a"] });
   await first;
   expect(sent.map((value) => value.favorites)).toEqual([["a"], ["a", "b"]]);
-  replies[1].resolve({ ...base, favorites: ["a", "b"] });
+  replies[1]!.resolve({ ...base, favorites: ["a", "b"] });
   await second;
   // Each tap shows at once, and the first answer shows with the save still waiting laid over it, so the second
   // pin never leaves the screen.
@@ -124,7 +124,7 @@ it("never carries one account's queued preferences into another account's edit",
   );
   // The first account's save never goes out; the second account's is the first one sent.
   await vi.waitFor(() => expect(sent).toHaveLength(1));
-  reply.resolve(theirs.save(sent[0]));
+  reply.resolve(theirs.save(sent[0]!));
   await edit;
   expect(sent).toEqual([{ favorites: ["second account pin"] }]);
   // The first account's pin showed while it was signed in. Nothing shown since holds it.
@@ -166,7 +166,7 @@ it("sends a chat style choice changed back while the first change is still savin
   const queue = preferenceQueue({
     send: (value) => {
       sent.push(value);
-      return replies[sent.length - 1].promise;
+      return replies[sent.length - 1]!.promise;
     },
     apply: vi.fn(),
     failed: vi.fn(),
@@ -178,11 +178,11 @@ it("sends a chat style choice changed back while the first change is still savin
   const second = queue.edit((value) => ({ ...value, chatStyle: "bubbles" }), held);
   await Promise.resolve();
   expect(sent[0]).toMatchObject({ chatStyle: "classic" });
-  replies[0].resolve({ ...held, chatStyle: "classic" });
+  replies[0]!.resolve({ ...held, chatStyle: "classic" });
   await first;
   expect(sent[1]).toMatchObject({ chatStyle: "bubbles" });
   expect(sent[1]).not.toHaveProperty("ownBubble");
-  replies[1].resolve(held);
+  replies[1]!.resolve(held);
   await second;
 });
 
@@ -217,7 +217,7 @@ it("sends a choice the person picks though a save still waiting holds that value
   const queue = preferenceQueue({
     send: (value) => {
       sent.push(value);
-      return replies[sent.length - 1].promise;
+      return replies[sent.length - 1]!.promise;
     },
     apply: (value) => {
       screen = value;
@@ -227,14 +227,14 @@ it("sends a choice the person picks though a save still waiting holds that value
   });
   const first = queue.edit((value) => ({ ...value, theme: "dark" }), screen);
   const second = queue.edit((value) => ({ ...value, startPage: "today" }), screen);
-  replies[0].resolve({ ...held, theme: "dark", chatStyle: "classic" });
+  replies[0]!.resolve({ ...held, theme: "dark", chatStyle: "classic" });
   await first;
   expect(screen.chatStyle).toBe("classic");
   const third = queue.edit((value) => ({ ...value, chatStyle: "bubbles" }), screen, ["chatStyle"]);
-  replies[1].resolve({ ...screen, startPage: "today" });
+  replies[1]!.resolve({ ...screen, startPage: "today" });
   await second;
   expect(sent[2]).toMatchObject({ chatStyle: "bubbles" });
-  replies[2].resolve({ ...screen, chatStyle: "bubbles" });
+  replies[2]!.resolve({ ...screen, chatStyle: "bubbles" });
   await third;
   expect(screen.chatStyle).toBe("bubbles");
 });
@@ -300,7 +300,11 @@ it("sends a key an object field set to undefined as null", () => {
   } as Preferences;
   const next = {
     ...held,
-    notifications: { ...held.notifications!, quietStart: undefined, quietEnd: undefined },
+    notifications: {
+      ...held.notifications!,
+      quietStart: undefined,
+      quietEnd: undefined,
+    } as unknown as NonNullable<Preferences["notifications"]>,
   };
   expect(patchFor(next, ["notifications"])).toEqual({
     notifications: { timezone: "UTC", batchMinutes: 0, quietStart: null, quietEnd: null },

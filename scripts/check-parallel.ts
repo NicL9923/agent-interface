@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 
-// All six checks own their prerequisites. None consumes another check's output;
+// All seven checks own their prerequisites. None consumes another check's output;
 // running typecheck alongside build:client avoids running tsrs --noEmit twice.
 export const FAST_CHECKS = [
   "lint",
@@ -13,16 +13,28 @@ export const FAST_CHECKS = [
   "build:client",
   "test",
   "check:docs",
+  "knip",
 ];
 
-const formatSeconds = (ms) => `${(ms / 1000).toFixed(2)}s`;
+interface CheckResult {
+  name: string;
+  ok: boolean;
+  reason: string;
+  durationMs: number;
+  output: string;
+}
+
+const formatSeconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`;
 const VITEST_SUMMARY_LINE = /^\s*(?:Test Files|Tests|Snapshots|Start at|Duration|Errors)\s+/;
 
-export function parseSelectedChecks(argv, allChecks = FAST_CHECKS) {
-  const skipped = new Set();
+export function parseSelectedChecks(
+  argv: readonly string[],
+  allChecks: readonly string[] = FAST_CHECKS,
+): string[] {
+  const skipped = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    let rawValue;
+    const arg = argv[i] ?? "";
+    let rawValue: string | undefined;
     if (arg === "--skip") {
       rawValue = argv[++i];
     } else if (arg.startsWith("--skip=")) {
@@ -43,26 +55,28 @@ export function parseSelectedChecks(argv, allChecks = FAST_CHECKS) {
   return selected;
 }
 
-export function extractVitestSummary(output) {
+export function extractVitestSummary(output: string): string[] {
   if (!output) return [];
   const lines = stripVTControlCharacters(output).replace(/\r/g, "\n").split("\n");
   let start = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^\s*Test Files\s+/.test(lines[i])) {
+    const line = lines[i];
+    if (line !== undefined && /^\s*Test Files\s+/.test(line)) {
       start = i;
       break;
     }
   }
   if (start === -1) return [];
-  const summary = [];
+  const summary: string[] = [];
   for (let i = start; i < lines.length; i++) {
-    if (!VITEST_SUMMARY_LINE.test(lines[i])) break;
-    summary.push(lines[i].trimEnd());
+    const line = lines[i];
+    if (line === undefined || !VITEST_SUMMARY_LINE.test(line)) break;
+    summary.push(line.trimEnd());
   }
   return summary;
 }
 
-export function formatParallelSummary(results) {
+export function formatParallelSummary(results: readonly CheckResult[]): string {
   const nameWidth = Math.max("Check".length, ...results.map((r) => r.name.length));
   const durationWidth = Math.max(
     "Duration".length,
@@ -87,19 +101,31 @@ export async function runParallelChecks({
   checks = FAST_CHECKS,
   spawnImpl = spawn,
   now = () => performance.now(),
-  writeStdout = (text) => process.stdout.write(text),
-  writeStderr = (text) => process.stderr.write(text),
+  writeStdout = (text: string) => {
+    process.stdout.write(text);
+  },
+  writeStderr = (text: string) => {
+    process.stderr.write(text);
+  },
   outputGraceMs = 5_000,
-} = {}) {
+}: {
+  checks?: readonly string[] | undefined;
+  spawnImpl?: typeof spawn | undefined;
+  now?: (() => number) | undefined;
+  writeStdout?: ((text: string) => void) | undefined;
+  writeStderr?: ((text: string) => void) | undefined;
+  /** How long to wait for output a check's leftover processes still hold open. */
+  outputGraceMs?: number | undefined;
+} = {}): Promise<number> {
   const results = await Promise.all(
     checks.map(
       (name) =>
-        new Promise((resolveRun) => {
+        new Promise<CheckResult>((resolveRun) => {
           const startedAt = now();
           let output = "";
           let settled = false;
-          let grace;
-          const finish = (outcome) => {
+          let grace: ReturnType<typeof setTimeout> | undefined;
+          const finish = (outcome: { ok: boolean; reason: string }): void => {
             if (settled) return;
             settled = true;
             clearTimeout(grace);
@@ -110,20 +136,20 @@ export async function runParallelChecks({
               ...outcome,
             });
           };
-          const child = spawnImpl("pnpm", ["run", name], {
+          const child: ChildProcess = spawnImpl("pnpm", ["run", name], {
             stdio: ["ignore", "pipe", "pipe"],
             shell: false,
           });
-          child.stdout?.on("data", (chunk) => {
+          child.stdout?.on("data", (chunk: Buffer | string) => {
             output += chunk.toString();
           });
-          child.stderr?.on("data", (chunk) => {
+          child.stderr?.on("data", (chunk: Buffer | string) => {
             output += chunk.toString();
           });
-          child.on("error", (error) => {
+          child.on("error", (error: Error) => {
             finish({ ok: false, reason: error.message });
           });
-          const report = (code, signal) => {
+          const report = (code: number | null, signal: NodeJS.Signals | null): void => {
             if (code === 0) finish({ ok: true, reason: "exit 0" });
             else finish({ ok: false, reason: signal ? `signal ${signal}` : `exit ${code}` });
           };

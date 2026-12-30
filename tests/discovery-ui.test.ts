@@ -338,7 +338,7 @@ it("searches as the person types, after a pause, and drops answers for older wor
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(api).toHaveBeenCalledExactlyOnceWith("/search?q=ga", { signal: expect.any(AbortSignal) });
   await typeInto(input, "gate");
-  expect(vi.mocked(api).mock.calls[0][1]?.signal?.aborted).toBe(true);
+  expect(vi.mocked(api).mock.calls[0]![1]?.signal?.aborted).toBe(true);
   // Enter searches at once; the pause that follows does not search the same words again.
   await act(async () =>
     container
@@ -499,15 +499,15 @@ it("labels each search destination, uses the current assistant name and shows op
     ),
   );
   const rows = [...container.querySelectorAll<HTMLButtonElement>(".discovery-results .today-row")];
-  expect(rows[0].textContent).toContain("Ranch hand · Current chat");
-  expect(rows[0].querySelector("time")?.getAttribute("datetime")).toBe(updatedAt);
-  expect(rows[1].textContent).toContain("Past conversation");
-  expect(rows[1].querySelector("time")).toBeNull();
-  expect(rows[2].textContent).toContain("Routine output");
+  expect(rows[0]!.textContent).toContain("Ranch hand · Current chat");
+  expect(rows[0]!.querySelector("time")?.getAttribute("datetime")).toBe(updatedAt);
+  expect(rows[1]!.textContent).toContain("Past conversation");
+  expect(rows[1]!.querySelector("time")).toBeNull();
+  expect(rows[2]!.textContent).toContain("Routine output");
   expect(container.textContent).not.toContain("Old bot label");
-  await act(async () => rows[0].click());
+  await act(async () => rows[0]!.click());
   expect(onOpenMessage).toHaveBeenCalledWith("ranch", "live");
-  await act(async () => rows[2].click());
+  await act(async () => rows[2]!.click());
   expect(onRoutine).toHaveBeenCalledWith("ranch", "r1", "run-one");
 });
 it("shows history context and speaker names, saves in place once, and preserves identifier underscores", async () => {
@@ -684,10 +684,10 @@ it("distinguishes saved replies, dates and exact message pointers from full conv
   );
   await click("Saved items", container.querySelector(".view-tabs")!);
   const rows = [...container.querySelectorAll(".saved-row")];
-  expect(rows[0].textContent).toContain("Ranch hand · Reply · Saved");
-  expect(rows[1].textContent).toContain("Conversation · Saved");
-  expect(rows[0].querySelector("time")?.getAttribute("datetime")).toBe(createdAt);
-  await act(async () => rows[0].querySelector<HTMLButtonElement>(".today-row")!.click());
+  expect(rows[0]!.textContent).toContain("Ranch hand · Reply · Saved");
+  expect(rows[1]!.textContent).toContain("Conversation · Saved");
+  expect(rows[0]!.querySelector("time")?.getAttribute("datetime")).toBe(createdAt);
+  await act(async () => rows[0]!.querySelector<HTMLButtonElement>(".today-row")!.click());
   expect(api).toHaveBeenCalledWith("/bots/ranch/history/history?offset=200&messageId=a");
   expect(container.querySelector(".history-heading h2")?.textContent).toBe("Gate reply");
   expect(container.querySelector("#history-a .history-save")?.textContent).toBe("Saved");
@@ -789,10 +789,10 @@ it("explains deliberate pause and preserves unknown and partial usage in the com
   expect(container.textContent).toContain("Last result: Delivery failed");
   expect(container.textContent).not.toContain("delivery_failed");
   const rows = [...container.querySelectorAll(".usage-table tbody tr")];
-  expect(rows[0].textContent).toContain("Unknown");
-  expect(rows[0].textContent).not.toContain("(partial)");
-  expect(rows[1].textContent).toContain("$1.23 (partial)");
-  expect(rows[1].textContent).toContain("Unknown");
+  expect(rows[0]!.textContent).toContain("Unknown");
+  expect(rows[0]!.textContent).not.toContain("(partial)");
+  expect(rows[1]!.textContent).toContain("$1.23 (partial)");
+  expect(rows[1]!.textContent).toContain("Unknown");
   const cards = [...container.querySelectorAll(".usage-stack article")].map(
     (card) => card.textContent,
   );

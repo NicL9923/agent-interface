@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { satisfiesEngine } from "../scripts/node-engine.mjs";
+import { satisfiesEngine } from "../scripts/node-engine.ts";
 import { quietConsoleErrors, takeActWarnings } from "./act-guard";
 import { setupFastTmp } from "./helpers/fast-tmp";
 import { waitForUi } from "./ui-harness";
@@ -90,7 +90,7 @@ describe("act warning guard", () => {
     const cleanupBlocks = (source: string): string[] => {
       const blocks: string[] = [];
       for (const match of source.matchAll(/\b(?:finally|afterEach|afterAll)\b/g)) {
-        const rest = source.slice(match.index! + match[0].length);
+        const rest = source.slice(match.index + match[0].length);
         const open = rest.indexOf("{");
         if (open < 0 || open > 40) continue;
         blocks.push(extractBlock(rest, open));
@@ -122,20 +122,20 @@ describe("act warning guard", () => {
       const hasPageLifetime =
         /\btrackPageLifetime\s*\(/.test(code) && /\b(?:afterAll|afterEach)\s*\(/.test(code);
       for (const match of code.matchAll(/Object\.defineProperty\(\s*([^,]+?)\s*,\s*([^,)]+)/g)) {
-        const target = match[1].trim();
-        const keyExpr = match[2].trim();
+        const target = match[1]!.trim();
+        const keyExpr = match[2]!.trim();
         if (!isTarget(target)) continue;
         let keys: string[];
         const literal = keyExpr.match(/^["']([^"']+)["']$/);
         if (literal) {
-          keys = [literal[1]];
+          keys = [literal[1]!];
         } else {
-          const before = code.slice(Math.max(0, match.index! - 400), match.index!);
+          const before = code.slice(Math.max(0, match.index - 400), match.index);
           const loopMatch = new RegExp(
             `for\\s*\\(\\s*const\\s*\\[\\s*${escapeRegExp(keyExpr)}\\b[^\\]]*\\]\\s*of\\s*(\\[[\\s\\S]*?\\])\\s*(?:as\\s+const)?\\s*\\)\\s*\\{?\\s*$`,
           ).exec(before);
           keys = loopMatch
-            ? [...loopMatch[1].matchAll(/\[\s*["']([^"']+)["']/g)].map((entry) => entry[1])
+            ? [...loopMatch[1]!.matchAll(/\[\s*["']([^"']+)["']/g)].map((entry) => entry[1]!)
             : [keyExpr];
         }
         for (const key of keys) {
@@ -394,7 +394,8 @@ describe("waitForUi", () => {
     } finally {
       realClearTimeout(timer);
       vi.useRealTimers();
-      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean | undefined }).IS_REACT_ACT_ENVIRONMENT =
+        prevAct;
     }
   });
 });

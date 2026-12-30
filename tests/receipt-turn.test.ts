@@ -61,7 +61,7 @@ async function installation(overrides: Partial<Runtime> = {}) {
   const check = async (requestId: string) =>
     (
       await result.app.inject({ url: `/api/submissions/${requestId}`, headers })
-    ).json() as SubmissionReceipt;
+    ).json<SubmissionReceipt>();
   return { ...result, submit, send, check, headers };
 }
 

@@ -17,8 +17,16 @@ type Capture = { text: string; requestId?: string; checking?: boolean; interrupt
 
 function readCapture(key: string): Capture {
   try {
-    const value: Capture | null = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    if (value && typeof value.text === "string") return value;
+    const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (value && typeof value === "object" && "text" in value && typeof value.text === "string") {
+      const record = value as Record<string, unknown>;
+      return {
+        text: value.text,
+        ...(typeof record.requestId === "string" ? { requestId: record.requestId } : {}),
+        ...(typeof record.checking === "boolean" ? { checking: record.checking } : {}),
+        ...(typeof record.interrupted === "boolean" ? { interrupted: record.interrupted } : {}),
+      };
+    }
   } catch {
     // Storage may be unavailable.
   }
@@ -76,7 +84,7 @@ export function BrainDumpDialog({
     }
   }, [capture, text, key]);
 
-  async function submit(event?: React.FormEvent) {
+  async function submit(event?: React.SubmitEvent<HTMLFormElement>) {
     event?.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || blocked || text.length > MAX_BRAIN_DUMP_TEXT) return;
@@ -85,7 +93,7 @@ export function BrainDumpDialog({
     try {
       const requestId = !interrupted && capture.requestId ? capture.requestId : crypto.randomUUID();
       // Preserve the ID even when the network loses a successful response.
-      setCapture({ text, requestId, checking });
+      setCapture(checking ? { text, requestId, checking } : { text, requestId });
       const receipt = checking
         ? await request("GET /submissions/:id", { params: { id: requestId } })
         : await request("POST /bots/:id/messages", {

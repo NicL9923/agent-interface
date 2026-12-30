@@ -95,7 +95,7 @@ public final class FolderHandle: @unchecked Sendable {
 }
 
 /// A requested path split into the granted folder that contains it and the components below it.
-public struct ResolvedPath: Equatable {
+public struct ResolvedPath: Equatable, Sendable {
   public var folder: String
   public var relative: [String]
   public var absolute: String { ([folder] + relative).joined(separator: "/") }
@@ -275,9 +275,10 @@ public enum SafeFiles {
     do {
       defer { close(tempFd) }
       try content.withUnsafeBytes { buffer in
+        guard let base = buffer.baseAddress else { return }
         var written = 0
         while written < buffer.count {
-          let result = write(tempFd, buffer.baseAddress! + written, buffer.count - written)
+          let result = write(tempFd, base + written, buffer.count - written)
           if result < 0 {
             if errno == EINTR { continue }
             throw posixError(errno, display: path.display)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { takesLostFocus } from "../app/keep-focus";
 import { listFailure } from "../app/list-failure";
@@ -428,10 +428,15 @@ function Row({
   onRemove: () => void;
 }) {
   const checked = saving ?? !!item.checked;
+  const checkboxId = useId();
   return (
     <li className="m-0 flex items-start gap-2 border-b border-line" data-item={item.id}>
-      <label className="m-0 flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-row items-start gap-3 py-2.5">
+      <label
+        htmlFor={checkboxId}
+        className="m-0 flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-row items-start gap-3 py-2.5"
+      >
         <Input
+          id={checkboxId}
           // Ticking moves the row to the other half of the list. Focus goes with it.
           ref={takesLostFocus}
           type="checkbox"
@@ -524,6 +529,11 @@ function NewList({
   onCancel: () => void;
 }) {
   const [name, setName] = useState("");
+  const nameId = useId();
+  const nameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    nameInput.current?.focus();
+  }, []);
   return (
     <form
       className="mb-4 flex flex-wrap items-end gap-2"
@@ -532,11 +542,12 @@ function NewList({
         if (name.trim()) onCreate(name.trim());
       }}
     >
-      <label className="m-0 grid min-w-[min(100%,12rem)] flex-1 gap-1 text-sm">
+      <label htmlFor={nameId} className="m-0 grid min-w-[min(100%,12rem)] flex-1 gap-1 text-sm">
         List name
         <Input
+          ref={nameInput}
+          id={nameId}
           className="min-h-[44px]"
-          autoFocus
           maxLength={LIST_LIMITS.nameMax}
           value={name}
           onChange={(event) => setName(event.target.value)}

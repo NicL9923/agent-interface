@@ -102,7 +102,7 @@ describe("avatar editor", () => {
       ["Objects", "Watering can", "watering-can"],
       ["Creatures", "TARS", "tars"],
       ["Creatures", "Rocky", "rocky"],
-    ]) {
+    ] as const) {
       await clickButton(tab);
       await choose(label);
       expect(current).toMatchObject({ mode: "geometric", shape, color: "#FF309B", eyes: "visor" });
@@ -178,8 +178,8 @@ describe("avatar editor", () => {
   it("names each eye tuning slider even though the label contains an output", () => {
     for (const range of container.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
       expect(range.labels?.length).toBe(1);
-      expect(range.labels![0].control).toBe(range);
-      expect(range.labels![0].textContent).toMatch(/Eye (width|height|spacing)/);
+      expect(range.labels![0]!.control).toBe(range);
+      expect(range.labels![0]!.textContent).toMatch(/Eye (width|height|spacing)/);
     }
   });
 
@@ -192,32 +192,32 @@ describe("avatar editor", () => {
       "Creatures",
       "Seasonal",
     ]);
-    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
 
     const panelFor = (tab: HTMLButtonElement) =>
       container.querySelector<HTMLElement>(`#${CSS.escape(tab.getAttribute("aria-controls")!)}`)!;
-    expect(panelFor(tabs[0]).hidden).toBe(false);
-    expect(panelFor(tabs[1]).hidden).toBe(true);
+    expect(panelFor(tabs[0]!).hidden).toBe(false);
+    expect(panelFor(tabs[1]!).hidden).toBe(true);
 
     // Click tab switches visible panel
-    await act(async () => tabs[2].click());
-    expect(tabs[2].getAttribute("aria-selected")).toBe("true");
-    expect(panelFor(tabs[2]).hidden).toBe(false);
-    expect(panelFor(tabs[0]).hidden).toBe(true);
+    await act(async () => tabs[2]!.click());
+    expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+    expect(panelFor(tabs[2]!).hidden).toBe(false);
+    expect(panelFor(tabs[0]!).hidden).toBe(true);
 
     // Keyboard ArrowRight advances tab to Seasonal and wraps back to Classic
     await act(async () => {
-      tabs[2].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      tabs[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
-    expect(tabs[3].getAttribute("aria-selected")).toBe("true");
-    expect(panelFor(tabs[3]).hidden).toBe(false);
+    expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
+    expect(panelFor(tabs[3]!).hidden).toBe(false);
 
     // Selecting a preset whose shape lives in Objects automatically syncs the tab to Objects
     const spaceRanger = avatarPresets.find((preset) => preset.id === "space-ranger")!;
     await clickButton(spaceRanger.name);
     expect(current).toEqual(spaceRanger.avatar);
-    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
-    expect(panelFor(tabs[1]).hidden).toBe(false);
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(panelFor(tabs[1]!).hidden).toBe(false);
   });
 
   it("applies presets across Character and Wisp modes and supports Surprise me", async () => {
@@ -455,12 +455,12 @@ describe("avatar editor", () => {
     });
     const selects = Array.from(container.querySelectorAll<HTMLSelectElement>("select"));
     expect(selects).toHaveLength(2);
-    expect(selects[1].labels?.[0]?.textContent).toContain("Tool prop");
+    expect(selects[1]!.labels?.[0]?.textContent).toContain("Tool prop");
     await act(async () => {
-      selects[1].value = "computer";
-      selects[1].dispatchEvent(new Event("change", { bubbles: true }));
+      selects[1]!.value = "computer";
+      selects[1]!.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(selects[1].value).toBe("computer");
+    expect(selects[1]!.value).toBe("computer");
     expect(container.querySelector('.avatar-stage [data-prop="computer"]')).toBeTruthy();
     expect(current).toBe(before);
 
@@ -477,7 +477,7 @@ describe("avatar editor", () => {
     const panelFor = (tab: HTMLButtonElement) =>
       container.querySelector<HTMLElement>(`#${CSS.escape(tab.getAttribute("aria-controls")!)}`)!;
 
-    expect(panelFor(tabs[0]).querySelectorAll(".avatar-wrap").length).toBe(
+    expect(panelFor(tabs[0]!).querySelectorAll(".avatar-wrap").length).toBe(
       avatarShapeGroups.classic.length,
     );
     for (const tab of tabs.slice(1)) {
@@ -487,10 +487,10 @@ describe("avatar editor", () => {
     }
 
     await act(async () => {
-      tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      tabs[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
-    expect(panelFor(tabs[0]).querySelectorAll(".avatar-wrap")).toHaveLength(0);
-    expect(panelFor(tabs[1]).querySelectorAll(".avatar-wrap").length).toBe(
+    expect(panelFor(tabs[0]!).querySelectorAll(".avatar-wrap")).toHaveLength(0);
+    expect(panelFor(tabs[1]!).querySelectorAll(".avatar-wrap").length).toBe(
       avatarShapeGroups.objects.length,
     );
   });

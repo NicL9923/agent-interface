@@ -39,7 +39,7 @@ import {
   sameDraft,
   saveDraftLocal,
 } from "./storage";
-import type { AttachState, Draft, LocalUpload, Pending, UploadPhase } from "./storage";
+import type { Draft, LocalUpload, Pending, UploadPhase } from "./storage";
 
 type Epoch = RefObject<number>;
 /** Dispatched on window by the open chat's event stream when the person's draft gets a new revision. */
@@ -454,10 +454,10 @@ export function useDraft({
   attachReadyTimeoutMs = DRAFT_READY_TIMEOUT_MS,
 }: {
   botId: string;
-  userId?: string;
+  userId?: string | undefined;
   identityEpoch: Epoch;
   setError: (update: string | ((previous: string) => string)) => void;
-  attachReadyTimeoutMs?: number;
+  attachReadyTimeoutMs?: number | undefined;
 }) {
   const scopeKey = botId && userId ? `${userId}:${botId}` : "";
   const cachedDraft = useMemo(
@@ -1144,7 +1144,7 @@ export function useDraft({
   };
 }
 
-export type { AttachState, UploadPhase };
+export type { UploadPhase };
 
 /**
  * Saves the open draft: on this device at once, and to the server once edits settle. It watches the
@@ -1166,12 +1166,12 @@ export function useDraftPersistence({
   setDraft: SetDraft;
   draftReady: boolean;
   botId: string;
-  userId?: string;
+  userId?: string | undefined;
   identityEpoch: Epoch;
   offline: boolean;
   appUnavailable: boolean;
   pending: Pending | null;
-  setError?: (update: string | ((previous: string) => string)) => void;
+  setError?: ((update: string | ((previous: string) => string)) => void) | undefined;
 }) {
   // Updated in insertion effect so useEffect cleanups always see where the person is going.
   const open = useRef({ botId, userId });
@@ -1204,9 +1204,11 @@ export function useDraftPersistence({
         const resolvedLocal = Boolean(
           previous && (previous.otherDraft || previous.dirty) && !draft.dirty && !draft.otherDraft,
         );
-        const savedLocally = saveDraftLocal(key, draft, {
-          ...(resolvedLocal ? { ifMatches: previous } : {}),
-        });
+        const savedLocally = saveDraftLocal(
+          key,
+          draft,
+          resolvedLocal && previous ? { ifMatches: previous } : {},
+        );
         if (!savedLocally && (draft.dirty || draft.otherDraft)) {
           setErrorRef.current?.(DRAFT_STORAGE_WARNING);
         } else if (savedLocally) {

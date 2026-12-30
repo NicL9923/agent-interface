@@ -80,7 +80,7 @@ export function patchFor(value: Preferences, fields: readonly PreferenceField[])
       patch[field] = Object.fromEntries([...keys].map((key) => [key, next[key] ?? null]));
     } else patch[field] = next;
   }
-  return patch as PreferencesPatch;
+  return patch;
 }
 
 /** How an edit ended: see `edit`. */

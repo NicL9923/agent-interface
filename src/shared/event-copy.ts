@@ -9,9 +9,6 @@ const outcomeTitles: Partial<Record<RuntimeEvent["kind"], string>> = {
   failed: "Reply failed",
   interrupted: "Reply interrupted",
 };
-// Events stored before the native runtime keep these titles until the 30-day event retention drops
-// them. Safe to remove after 2026-12-26.
-const legacyTitles = new Set(["Hermes completed", "Hermes failed", "Hermes interrupted"]);
 
 /** The title the turn engine gives a turn's outcome. Notifications and Today read it as generic. */
 export function outcomeTitle(kind: Outcome, botName: string) {
@@ -25,7 +22,6 @@ export function outcomeTitle(kind: Outcome, botName: string) {
  */
 function generic({ kind, title, routineId }: Pick<RuntimeEvent, "kind" | "title" | "routineId">) {
   if (routineId) return false;
-  if (legacyTitles.has(title)) return true;
   if (kind === "completed") return title.length > replied.length && title.endsWith(replied);
   return outcomeTitles[kind] === title;
 }
@@ -72,7 +68,8 @@ export function eventHeadline(
         : "Couldn't finish. Open the chat to see what happened.";
     case "interrupted":
       return body || "Stopped before finishing. Review it before retrying.";
-    default:
+    case "activity":
+    case "completed":
       return body || "Finished. Open the chat for the reply.";
   }
 }
@@ -91,7 +88,7 @@ function fallbackName(event: Pick<RuntimeEvent, "kind" | "title" | "routineId">)
   if (event.kind === "approval") return "Assistant";
   if (!generic(event)) return excerpt(withoutBotTag(event.title), 60);
   // A reply's title names the assistant as it was called then.
-  return event.kind === "completed" && !legacyTitles.has(event.title)
+  return event.kind === "completed"
     ? excerpt(event.title.slice(0, -replied.length), 60)
     : "Assistant";
 }

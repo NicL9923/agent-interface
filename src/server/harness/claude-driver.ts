@@ -449,7 +449,7 @@ interface ActiveTurn {
   id: string;
   interrupted: boolean;
   text: string;
-  contextTokens?: number;
+  contextTokens?: number | undefined;
   /** Identifies this turn's message in the CLI's echo. */
   readonly messageId: string;
   /** The CLI has taken this turn's message up. */
@@ -458,7 +458,7 @@ interface ActiveTurn {
   replies: string[];
   usageReported: boolean;
   /** The CLI has replied and only background tasks keep the turn open. */
-  waiting?: { timer: NodeJS.Timeout; since: number };
+  waiting?: { timer: NodeJS.Timeout; since: number } | undefined;
 }
 
 type Frame = Record<string, unknown>;

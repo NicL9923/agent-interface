@@ -41,7 +41,7 @@ it("moves the earlier recipients, kept by routine ID alone, to every assistant h
     ["dup", "carol"],
     ["solo", "carol"],
     ["gone", "bob"],
-  ])
+  ] as const)
     store.db.prepare("INSERT INTO routine_recipients VALUES(?,?)").run(routine, user);
   // Before the move, the earlier record still reaches whoever holds the ID.
   expect(store.routines.getRoutineRecipients("shared", "dup")).toEqual(["bob", "carol"]);
@@ -49,7 +49,7 @@ it("moves the earlier recipients, kept by routine ID alone, to every assistant h
     { id: "dup", botId: "shared" },
     { id: "dup", botId: "private" },
     { id: "solo", botId: "shared" },
-  ]);
+  ] as const);
   // Two assistants hold "dup" and nobody can tell which was meant, so both keep its recipients.
   expect(store.routines.getRoutineRecipients("shared", "dup")).toEqual(["bob", "carol"]);
   expect(store.routines.getRoutineRecipients("private", "dup")).toEqual(["bob", "carol"]);

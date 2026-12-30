@@ -142,7 +142,7 @@ describe("direct OpenAI voice", () => {
     });
     const [request] = openai.requests;
     expect(request!.headers.authorization).toBe(`Bearer ${KEY}`);
-    const body = JSON.parse(request!.body.toString()) as Record<string, any>;
+    const body = JSON.parse(request!.body.toString()) as Record<string, unknown>;
     expect(body.expires_after).toEqual({ anchor: "created_at", seconds: 300 });
     expect(body.session).toMatchObject({
       type: "realtime",

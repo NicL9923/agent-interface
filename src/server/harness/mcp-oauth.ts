@@ -25,8 +25,6 @@ import {
 } from "./mcp-server-store.js";
 
 export {
-  MCP_PREFIX,
-  parseStoredOAuth,
   type ScopedMcpServer,
   type StoredMcpOAuth,
   type StoredMcpServer,
@@ -72,7 +70,8 @@ export function parseWwwAuthenticate(header: string | null): {
   const regex = /([a-zA-Z0-9_-]+)=(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s,]+))/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(header)) !== null) {
-    const key = match[1]!.toLowerCase();
+    const key = match[1]?.toLowerCase();
+    if (!key) continue;
     const val = (match[2] ?? match[3] ?? "").replace(/\\(.)/g, "$1");
     if (key === "resource_metadata" && val) result.resourceMetadata = val;
     if (key === "scope" && val) result.scope = val;
@@ -318,11 +317,11 @@ export async function discoverMcpOAuth(
     (existingOAuth?.issuer ?? "").replace(/\/+$/, "") === issuer &&
     existingOAuth?.tokenEndpoint === tokenEndpoint &&
     existingOAuth?.resource === resource;
-  let clientId = staticClient?.clientId ?? (canReuseClient ? existingOAuth!.clientId : undefined);
+  let clientId = staticClient?.clientId ?? (canReuseClient ? existingOAuth?.clientId : undefined);
   let clientSecret = staticClient
     ? staticClient.clientSecret
     : canReuseClient
-      ? existingOAuth!.clientSecret
+      ? existingOAuth?.clientSecret
       : undefined;
 
   if (!clientId) {
@@ -604,7 +603,10 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       input.browserKey &&
       createHash("sha256").update(input.browserKey).digest("base64url") === signInReturn.keyHash
     )
-      return handleCallback({ botId: flow.botId, callbackUrl: input.callbackUrl });
+      return handleCallback({
+        botId: flow.botId,
+        ...(input.callbackUrl !== undefined ? { callbackUrl: input.callbackUrl } : {}),
+      });
     return {
       kind: "instructions",
       status: "pending",

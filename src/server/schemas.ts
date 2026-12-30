@@ -75,7 +75,7 @@ export const avatar = z.discriminatedUnion("mode", [
   // sent is stored as its shape; any other is refused like every other bad avatar.
   z
     .object({ mode: z.literal("mascot"), family: z.enum(legacyMascotFamilies), ...face })
-    .transform(mascotShape),
+    .transform((value) => mascotShape(stripUndefined(value) as Parameters<typeof mascotShape>[0])),
   z.object({
     mode: z.literal("wisp"),
     variant: z.enum(wispVariants),
@@ -227,10 +227,62 @@ export const queueReorderBody = z.union([
   z.strictObject({ toEnd: z.literal(true) }),
 ]);
 
+export type ExactOptional<T> = T extends readonly unknown[]
+  ? { [K in keyof T]: ExactOptional<T[K]> }
+  : T extends (...args: never[]) => unknown
+    ? T
+    : T extends object
+      ? string extends keyof T
+        ? { [K in keyof T]: ExactOptional<T[K]> }
+        : {
+            [K in keyof T as Record<string, never> extends Pick<T, K> ? never : K]: ExactOptional<
+              T[K]
+            >;
+          } & {
+            [K in keyof T as Record<string, never> extends Pick<T, K> ? K : never]?: Exclude<
+              ExactOptional<T[K]>,
+              undefined
+            >;
+          }
+      : T;
+
+/** Recursively strips keys whose value is `undefined`, matching `exactOptionalPropertyTypes` contracts. */
+export function stripUndefined<T extends Record<string, unknown>>(value: T): ExactOptional<T> {
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
+    out[key] = Array.isArray(entry)
+      ? entry.map((item: unknown) =>
+          item && typeof item === "object" && !Array.isArray(item)
+            ? stripUndefined(item as Record<string, unknown>)
+            : item,
+        )
+      : entry && typeof entry === "object"
+        ? stripUndefined(entry as Record<string, unknown>)
+        : entry;
+  }
+  return out as ExactOptional<T>;
+}
+
 type Keys<T> = T extends unknown ? keyof T : never;
+type RelaxOptional<T> = T extends readonly unknown[]
+  ? { [K in keyof T]: RelaxOptional<T[K]> }
+  : T extends (...args: never[]) => unknown
+    ? T
+    : T extends object
+      ? {
+          [K in keyof T as Record<string, never> extends Pick<T, K> ? never : K]: RelaxOptional<
+            T[K]
+          >;
+        } & {
+          [K in keyof T as Record<string, never> extends Pick<T, K> ? K : never]?:
+            | RelaxOptional<T[K]>
+            | undefined;
+        }
+      : T;
 /** True when each type is assignable to the other and every union member has the same field names. */
-type Same<A, B> = [A] extends [B]
-  ? [B] extends [A]
+type Same<A, B> = [RelaxOptional<A>] extends [RelaxOptional<B>]
+  ? [RelaxOptional<B>] extends [RelaxOptional<A>]
     ? [Exclude<Keys<A>, Keys<B>> | Exclude<Keys<B>, Keys<A>>] extends [never]
       ? true
       : false

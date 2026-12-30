@@ -59,11 +59,11 @@ public enum JSONValue: Hashable, Sendable {
       out += "]"
     case .object(let fields):
       out += "{"
-      for (index, key) in fields.keys.sorted().enumerated() {
+      for (index, entry) in fields.sorted(by: { $0.key < $1.key }).enumerated() {
         if index > 0 { out += "," }
-        JSONValue.writeString(key, into: &out)
+        JSONValue.writeString(entry.key, into: &out)
         out += ":"
-        fields[key]!.write(into: &out)
+        entry.value.write(into: &out)
       }
       out += "}"
     }

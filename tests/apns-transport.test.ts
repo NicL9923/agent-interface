@@ -61,10 +61,10 @@ it("times out a Live Activity stream without aborting an in-flight alert", async
     );
     await vi.advanceTimersByTimeAsync(10000);
     expect((await activity).message).toContain("timed out");
-    expect(streams[0].close).toHaveBeenCalledOnce();
+    expect(streams[0]!.close).toHaveBeenCalledOnce();
     expect(session.destroy).not.toHaveBeenCalled();
-    streams[1].emit("response", { ":status": 200 });
-    streams[1].emit("end");
+    streams[1]!.emit("response", { ":status": 200 });
+    streams[1]!.emit("end");
     await expect(alert).resolves.toBeUndefined();
   } finally {
     sender.close();

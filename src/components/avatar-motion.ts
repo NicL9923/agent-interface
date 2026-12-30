@@ -84,11 +84,11 @@ export interface Gesture {
 }
 export interface MotionPlan {
   /** The current or next gesture in this state. */
-  gesture?: Gesture;
+  gesture?: Gesture | undefined;
   /** The gesture before it, whose expression may still be easing out. */
-  previous?: Gesture;
+  previous?: Gesture | undefined;
   /** When the state-change boop starts, if it plays at all. */
-  boop?: number;
+  boop?: number | undefined;
   /** This bot's own offset and pace for its continuous loops, so bots never move in step. */
   phase: number;
   tempo: number;
@@ -216,8 +216,8 @@ export function blinkAt(t: number) {
   return openness;
 }
 
-function wander(t: number, span = WANDER_SPAN) {
-  const target = (segment: number) =>
+function wander(t: number, span = WANDER_SPAN): [number, number] {
+  const target = (segment: number): [number, number] =>
     hash(segment + 13) < 0.35
       ? [0, 0]
       : [hash(segment) * 2 - 1, (hash(segment + 31) * 2 - 1) * 0.5];
@@ -310,10 +310,10 @@ export function ringOffset(name: string) {
  */
 function idleGesture(pose: Pose, t: number, gesture?: Gesture) {
   const g = into(gesture, t);
-  if (g < 0) return pose;
-  const side = gesture!.side;
+  if (g < 0 || !gesture) return pose;
+  const side = gesture.side;
   const e = span(g, 0, 0.25) * (1 - span(g, 1.05, 1.4));
-  switch (gesture!.kind) {
+  switch (gesture.kind) {
     case "tilt": // A curious tilt toward one side, eyes a little wider.
       pose.roll += side * 13 * e;
       pose.gazeX += (side * 0.6 - pose.gazeX) * e;
@@ -348,7 +348,17 @@ function idleGesture(pose: Pose, t: number, gesture?: Gesture) {
       pose.ticks = g < 0.36 ? 0 : popIn((g - 0.36) / 0.3) * (1 - span(g, 0.95, 1.3));
       pose.tickSide = side;
       pose.blink = 1;
+      break;
     }
+    case "boop":
+    case "cheer":
+    case "idea":
+    case "nudge":
+    case "shake":
+    case "spin":
+    case "tumble":
+    case "twirl":
+      break;
   }
   return pose;
 }
@@ -546,6 +556,9 @@ export function avatarPose(
       pose.blink = 1;
       break;
     }
+    case "disconnected":
+    case "interrupted":
+      break;
   }
   return pose;
 }
@@ -596,7 +609,7 @@ export function expressionFor(
       return { open: 0.7, tilt: 0, happy: 0, dot: 0 };
     case "interrupted":
       return { open: 0.5, tilt: 0, happy: 0, dot: 0 };
-    default:
+    case "idle":
       return { open: 1, tilt: 0, happy: 0, dot: 0 };
   }
 }

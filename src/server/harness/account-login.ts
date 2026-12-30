@@ -10,9 +10,9 @@ export interface AccountCommand {
   command: string;
   args: readonly string[];
   osUser: string;
-  env?: Record<string, string>;
+  env?: Record<string, string> | undefined;
   /** Makes a headless CLI keep its token in a file rather than a desktop keyring. */
-  headlessFileStorage?: boolean;
+  headlessFileStorage?: boolean | undefined;
 }
 
 export interface AccountCommandResult {
@@ -24,7 +24,7 @@ const OUTPUT_LIMIT = 32 * 1024;
 const COMMAND_TIMEOUT_MS = 15_000;
 const PROMPT_TIMEOUT_MS = 30_000;
 const LOGIN_TTL_MS = 15 * 60_000;
-// eslint-disable-next-line no-control-regex
+// oxlint-disable-next-line no-control-regex -- strips ANSI CSI terminal escape sequences from CLI output
 const TERMINAL_CODES = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 function start({ command, args, osUser, env, headlessFileStorage }: AccountCommand) {
@@ -83,8 +83,8 @@ export interface PasteCodeLogin extends AccountCommand {
   signInUrl: (url: URL) => boolean;
   /** Asks the CLI whether the account is signed in now. */
   status: () => Promise<HarnessAuthStatus>;
-  promptTimeoutMs?: number;
-  ttlMs?: number;
+  promptTimeoutMs?: number | undefined;
+  ttlMs?: number | undefined;
 }
 
 function findUrl(output: string, accepts: (url: URL) => boolean): string | undefined {

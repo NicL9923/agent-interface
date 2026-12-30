@@ -64,7 +64,7 @@ function runtimeDouble() {
       messages: [],
       activity: {
         state: activity as "idle",
-        runId: activity === "working" ? "run" : undefined,
+        ...(activity === "working" ? { runId: "run" } : {}),
       },
       files: [],
     }),
@@ -122,18 +122,19 @@ describe("default roster detail fallback", () => {
     enabledSkills: ["research"],
     enabledMcpServers: ["calendar"],
   };
-  const row = (id: string): Bot => ({
-    id,
-    name: id,
-    model: "test",
-    shared: true,
-    activity: "idle",
-    // The runtime's lean rows include undefined configuration keys before serialization.
-    instructions: undefined,
-    enabledTools: undefined,
-    enabledSkills: undefined,
-    enabledMcpServers: undefined,
-  });
+  const row = (id: string): Bot =>
+    ({
+      id,
+      name: id,
+      model: "test",
+      shared: true,
+      activity: "idle",
+      // The runtime's lean rows include undefined configuration keys before serialization.
+      instructions: undefined,
+      enabledTools: undefined,
+      enabledSkills: undefined,
+      enabledMcpServers: undefined,
+    }) as unknown as Bot;
   it("batches lean roster presentation and keeps each viewer's sharing fresh across a cached snapshot", async () => {
     const { runtime } = runtimeDouble();
     const avatar: Avatar = {
@@ -156,7 +157,7 @@ describe("default roster detail fallback", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const headers = await login(app);
-      const ownerId = store.accounts.users()[0].id;
+      const ownerId = store.accounts.users()[0]!.id;
       store.presentations.saveVoice("voice-only", "coral");
       store.presentations.savePresentation("mine", { shared: false, ownerId });
       store.presentations.savePresentation("private", { shared: false, ownerId: "another" });
@@ -520,7 +521,7 @@ describe("authentication and household state", () => {
       };
       const theirs = bots(await app.inject({ url, headers: two }));
       expect(theirs.map((bot) => bot.id)).toEqual(["shared"]);
-      expect(theirs[0].lastMessage).toEqual(lastMessage);
+      expect(theirs[0]!.lastMessage).toEqual(lastMessage);
       expect(
         bots(await app.inject({ url, headers: one })).find((bot) => bot.id === "mine")?.lastMessage,
       ).toEqual(lastMessage);
@@ -694,8 +695,8 @@ describe("authentication and household state", () => {
     // The runtime's cut, as historyWindow makes it.
     const cut = (window: NonNullable<ConversationOptions["window"]>) => {
       const { earlier } = historyWindow(messages, {
-        start: window.before ?? window.start,
-        turns: window.turns,
+        ...((window.before ?? window.start) ? { start: window.before ?? window.start } : {}),
+        ...(window.turns !== undefined ? { turns: window.turns } : {}),
       });
       // A page before a message ends there, and says so, even when it reaches the first turn.
       const end = window.before
@@ -712,10 +713,10 @@ describe("authentication and household state", () => {
         }
       });
       // A start inside a turn keeps the prompt its replies answer.
-      if (messages[earlier].role !== "user" && prompt !== undefined) kept.add(prompt);
+      if (messages[earlier]!.role !== "user" && prompt !== undefined) kept.add(prompt);
       return {
         earlier,
-        context: [...kept].sort((a, b) => a - b).map((index) => messages[index]),
+        context: [...kept].sort((a, b) => a - b).map((index) => messages[index]!),
         end: end < 0 ? messages.length : end,
         ...(end >= 0 ? { before: window.before } : {}),
       };
@@ -1056,7 +1057,7 @@ it("invalidates an active session when its identity is removed from the allowlis
     payload: { credential: "test" },
   });
   const headers = {
-    cookie: result.cookies[0].name + "=" + result.cookies[0].value,
+    cookie: result.cookies[0]!.name + "=" + result.cookies[0]!.value,
   };
   expect((await app.inject({ url: "/api/bootstrap", headers })).statusCode).toBe(200);
   c.householdEmails = [];
@@ -1122,7 +1123,7 @@ it("scopes canonical row attribution by bot because each assistant's history can
   for (const [botId, senderId] of [
     ["first", "one"],
     ["second", "two"],
-  ]) {
+  ] as const) {
     const requestId = randomUUID();
     store.submissions.intent({
       botId,

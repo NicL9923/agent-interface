@@ -120,7 +120,9 @@ export function isSilentAnswer(text: string | undefined | null) {
   const lines = stripped.split(/\r?\n/).filter((line) => line.trim());
   return (
     stripped.toUpperCase().startsWith("[SILENT]") ||
-    [stripped, lines[0], lines.at(-1)!].some((line) => silentWords.has(bare(line)))
+    [stripped, lines[0], lines.at(-1)].some(
+      (line) => line !== undefined && silentWords.has(bare(line)),
+    )
   );
 }
 

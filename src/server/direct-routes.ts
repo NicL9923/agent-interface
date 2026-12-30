@@ -50,7 +50,7 @@ const der = (tag: number, ...parts: Buffer[]) => {
 };
 const sequence = (...parts: Buffer[]) => der(0x30, ...parts);
 const objectId = (dotted: string) => {
-  const [first, second, ...rest] = dotted.split(".").map(Number);
+  const [first = 0, second = 0, ...rest] = dotted.split(".").map(Number);
   const bytes = [40 * first + second];
   for (const value of rest) {
     const group = [value & 0x7f];
@@ -60,7 +60,7 @@ const objectId = (dotted: string) => {
   return der(0x06, Buffer.from(bytes));
 };
 const positiveInteger = (bytes: Buffer) =>
-  der(0x02, bytes[0] & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
+  der(0x02, (bytes[0] ?? 0) & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
 const utcTime = (date: Date) =>
   der(0x17, Buffer.from(date.toISOString().replace(/[-:T]/g, "").slice(2, 14) + "Z"));
 const commonName = (value: string) =>
@@ -77,7 +77,7 @@ export function selfSignedCertificate(
   now = new Date(),
 ): Buffer {
   const serial = randomBytes(16);
-  serial[0] = (serial[0] & 0x7f) | 0x01;
+  serial[0] = ((serial[0] ?? 0) & 0x7f) | 0x01;
   const name = commonName("WildBots direct route");
   const basicConstraints = sequence(
     objectId("2.5.29.19"),
@@ -138,7 +138,7 @@ export function loadDirectIdentity(
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const certificate = selfSignedCertificate(privateKey, publicKey);
-  const key = privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+  const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
     cert = pem("CERTIFICATE", certificate);
   // Written aside and renamed, so a crash never leaves a key beside another key's certificate.
   writeFileSync(`${keyFile}.tmp`, key, { mode: 0o600 });
@@ -155,7 +155,7 @@ const virtualInterface =
   /^(docker|br-|veth|virbr|vmnet|vboxnet|lxc|lxdbr|incusbr|podman|cni|flannel|cali|weave|kube|wg|tun|tap|zt|utun|ipsec|ppp|bridge|awdl|llw|anpi|ap\d)/i;
 const ipv4 = (address: string) => address.split(".").map(Number);
 const isPrivateLan = (address: string) => {
-  const [a, b] = ipv4(address);
+  const [a, b = -1] = ipv4(address);
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 };
 /** Tailscale names its Linux and Windows adapters; on macOS it is a utun known by its ULA prefix. */
@@ -232,8 +232,8 @@ interface Listener extends DirectAddress {
 
 export class DirectRoutes {
   private listeners = new Map<string, Listener>();
-  private timer?: NodeJS.Timeout;
-  private reconciling?: Promise<void>;
+  private timer?: NodeJS.Timeout | undefined;
+  private reconciling?: Promise<void> | undefined;
   private closed = false;
   constructor(
     private readonly config: DirectRoutesConfig,

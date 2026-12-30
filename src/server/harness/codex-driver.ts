@@ -238,9 +238,20 @@ const usesApiKey = (env: Record<string, string> | undefined) => Boolean(env?.OPE
 function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider["models"] {
   const id = string(model.model) ?? string(model.id);
   if (!id || model.hidden === true) return [];
-  const tiers = objects(model.serviceTiers).flatMap((tier) => {
+  const tiers: CodexModelProvider["models"][number]["serviceTiers"] = objects(
+    model.serviceTiers,
+  ).flatMap((tier) => {
     const id = string(tier.id);
-    return id ? [{ id, name: string(tier.name) ?? id, description: string(tier.description) }] : [];
+    const description = string(tier.description);
+    return id
+      ? [
+          {
+            id,
+            name: string(tier.name) ?? id,
+            ...(description !== undefined ? { description } : {}),
+          },
+        ]
+      : [];
   });
   if (!tiers.length && Array.isArray(model.additionalSpeedTiers)) {
     for (const id of model.additionalSpeedTiers) {
@@ -248,12 +259,11 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
         tiers.push({
           id,
           name: id === "fast" ? "Fast" : id === "ultrafast" ? "Ultrafast" : id,
-          description: undefined,
         });
     }
   }
   if (!tiers.some((tier) => tier.id === "default"))
-    tiers.unshift({ id: "default", name: "Standard", description: undefined });
+    tiers.unshift({ id: "default", name: "Standard" });
   const supportedReasoningEfforts = objects(model.supportedReasoningEfforts).flatMap(
     ({ reasoningEffort }) => (typeof reasoningEffort === "string" ? [reasoningEffort] : []),
   );
@@ -279,7 +289,7 @@ function mapModel(model: WireObject, authenticated: boolean): CodexModelProvider
       ...(reasoning ? { reasoning } : {}),
       ...(speed ? { speeds: speed } : {}),
       supportedReasoningEfforts,
-      defaultReasoningEffort,
+      ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
       serviceTiers: tiers,
       defaultServiceTier,
     },
@@ -596,6 +606,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       // Never fall back to the host login unless cross-user process spawning is explicitly enabled.
       if (otherUser && !options.allowUserSwitch)
         throw new Error("Codex must be launched by the session's Unix account");
+      const model = knownModel(spec.model);
       const session = new CodexSession(
         spec,
         {
@@ -606,7 +617,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
             ? childEnv({ inherit: "nothing", values: spec.env })
             : environment({ env: spec.env, unsetEnv: spec.unsetEnv }),
         },
-        { apiKey: usesApiKey(spec.env), model: knownModel(spec.model) },
+        { apiKey: usesApiKey(spec.env), ...(model !== undefined ? { model } : {}) },
       );
       await session.open();
       return session;
@@ -621,7 +632,7 @@ class CodexSession implements HarnessSession {
   #providerSessionId?: string;
   #rpc: Rpc;
   #turnStartTimeoutMs: number;
-  #turn?: ActiveTurn;
+  #turn?: ActiveTurn | undefined;
   #usageBaseline?: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   #starting = false;
   #questions = new Map<string, PendingQuestion>();
@@ -890,13 +901,20 @@ class CodexSession implements HarnessSession {
       case "item/completed": {
         const item = object(params.item);
         const completed = method === "item/completed";
-        if (completed && item.type === "agentMessage" && item.phase !== "commentary")
-          turn.finalText = string(item.text);
+        if (completed && item.type === "agentMessage" && item.phase !== "commentary") {
+          const text = string(item.text);
+          if (text !== undefined) turn.finalText = text;
+          else delete turn.finalText;
+        }
         this.#emit(toolEvent(item, turnId, completed) ?? { type: "activity", turnId });
         break;
       }
       case "error":
-        if (params.willRetry !== true) turn.failure = string(object(params.error).message);
+        if (params.willRetry !== true) {
+          const msg = string(object(params.error).message);
+          if (msg !== undefined) turn.failure = msg;
+          else delete turn.failure;
+        }
         break;
       default:
         // Command output, plan and diff updates and item kinds WildBots does not map.
@@ -992,8 +1010,10 @@ class CodexSession implements HarnessSession {
     if (deltaIn !== undefined) turn.inputTokens = (turn.inputTokens ?? 0) + deltaIn;
     if (deltaOut !== undefined) turn.outputTokens = (turn.outputTokens ?? 0) + deltaOut;
     if (deltaCached) turn.cachedInputTokens = (turn.cachedInputTokens ?? 0) + deltaCached;
-    turn.lastContextTokens = contextTokens;
-    turn.lastContextWindow = contextWindow;
+    if (contextTokens !== undefined) turn.lastContextTokens = contextTokens;
+    else delete turn.lastContextTokens;
+    if (contextWindow !== undefined) turn.lastContextWindow = contextWindow;
+    else delete turn.lastContextWindow;
     this.#emit({
       type: "usage.reported",
       turnId: turn.id,
@@ -1064,7 +1084,7 @@ class CodexSession implements HarnessSession {
           type: "question.asked",
           turnId: turn.id,
           requestId,
-          title: questions[0].header,
+          ...(questions[0]?.header !== undefined ? { title: questions[0].header } : {}),
           prompt: questions.map(({ question }) => question).join("\n"),
           questions,
         });

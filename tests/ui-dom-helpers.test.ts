@@ -68,7 +68,9 @@ describe("transcript reading position", () => {
     const container = document.createElement("div");
     container.innerHTML =
       '<div class="conversation-turn"><article data-message-id="skipped"></article></div><div class="conversation-turn"><article data-message-id="shown"></article></div>';
-    const [skipped, shown] = container.querySelectorAll<HTMLElement>(".conversation-turn");
+    const turns = container.querySelectorAll<HTMLElement>(".conversation-turn");
+    const skipped = turns[0]!;
+    const shown = turns[1]!;
     // A skipped turn stands at a guessed height, and its rows can reach past it.
     const rects = [
       [skipped, { top: -400, bottom: 0, height: 400 }],

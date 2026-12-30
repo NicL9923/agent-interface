@@ -246,7 +246,7 @@ it("clears a multi-chat digest by its shown batch tag only after its last applic
     undefined,
     undefined,
     async (device, tags, badge) => {
-      clears.push({ device: device.deviceId, tags, badge });
+      clears.push({ device: device.deviceId, tags, ...(badge !== undefined ? { badge } : {}) });
     },
     undefined,
     async (device, badge) => {

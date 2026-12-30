@@ -83,7 +83,7 @@ const strings = (value: unknown, what: string): string[] => {
     !Array.isArray(value) ||
     !value.length ||
     value.length > LIST_LIMITS.itemsPerAdd ||
-    !value.every((entry) => typeof entry === "string" && entry.trim())
+    !value.every((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
   )
     throw new InvalidInput(`Provide ${what} as 1 to ${LIST_LIMITS.itemsPerAdd} strings.`);
   return value;

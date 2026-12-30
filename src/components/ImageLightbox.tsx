@@ -73,17 +73,24 @@ export function ImageLightbox({ src, alt, fileName, open, onClose }: ImageLightb
       <div
         className={`image-lightbox-stage flex min-h-0 flex-1 overflow-auto bg-rail p-4 ${zoomed ? "items-start justify-start" : "items-center justify-center"}`}
       >
-        <img
-          src={src}
-          alt={alt}
-          className={
-            zoomed
-              ? "block max-w-none cursor-zoom-out rounded-lg"
-              : "block max-h-[calc(100dvh-140px)] max-w-full cursor-zoom-in rounded-lg object-contain"
-          }
-          style={zoomed ? { width: "175%", height: "auto" } : undefined}
+        <button
+          type="button"
+          className="cursor-pointer border-0 bg-transparent p-0"
+          aria-label={zoomed ? `Zoom out ${alt}` : `Zoom in ${alt}`}
+          aria-pressed={zoomed}
           onClick={() => setZoomed((value) => !value)}
-        />
+        >
+          <img
+            src={src}
+            alt={alt}
+            className={
+              zoomed
+                ? "block max-w-none cursor-zoom-out rounded-lg"
+                : "block max-h-[calc(100dvh-140px)] max-w-full cursor-zoom-in rounded-lg object-contain"
+            }
+            style={zoomed ? { width: "175%", height: "auto" } : undefined}
+          />
+        </button>
       </div>
     </Dialog>,
     document.body,

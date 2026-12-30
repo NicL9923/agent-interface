@@ -41,7 +41,7 @@ describe("AttentionCard concurrency and unmount guards", () => {
           report: vi.fn(),
         }),
       );
-    const times = (text: string) => ui.container.textContent!.split(text).length - 1;
+    const times = (text: string) => ui.container.textContent.split(text).length - 1;
     // What the harness drivers send: the questions joined.
     await show("Which beds?\nOrder now or later?");
     expect([times("Which beds?"), times("Order now or later?")]).toEqual([1, 1]);
@@ -54,7 +54,7 @@ describe("AttentionCard concurrency and unmount guards", () => {
     vi.mocked(request).mockImplementation((route) => {
       if (route === "POST /bots/:id/requests/:approvalId") {
         return new Promise((resolve) => {
-          resolvePost = () => resolve({} as never);
+          resolvePost = () => resolve({});
         }) as never;
       }
       throw new Error(`Unexpected request: ${String(route)}`);

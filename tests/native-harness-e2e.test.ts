@@ -111,7 +111,7 @@ async function boot(environment: Record<string, string> = {}) {
     });
     expect(response.json()).toMatchObject({ harness });
     expect(response.statusCode).toBe(200);
-    return response.json() as Bot;
+    return response.json<Bot>();
   };
   const send = (botId: string, text: string, attachments: unknown[] = []) =>
     app.inject({
@@ -134,7 +134,7 @@ describe("native harnesses in the live server", () => {
       enabledMcpServers: ["wildbots"],
     });
 
-    const bootstrap = (await app.inject({ url: "/api/bootstrap", headers })).json() as Bootstrap;
+    const bootstrap = (await app.inject({ url: "/api/bootstrap", headers })).json<Bootstrap>();
     expect(bootstrap.harnesses).toEqual([
       { id: "codex", available: true },
       { id: "claude-code", available: true },
@@ -153,7 +153,7 @@ describe("native harnesses in the live server", () => {
     expect(first.json()).toMatchObject({ status: "accepted" });
     await until(() => claude.opened.length === 1, "the first turn to start");
     // The turn gets a WildBots MCP session of its own.
-    expect(claude.opened[0].spec.mcpServers).toEqual([
+    expect(claude.opened[0]!.spec.mcpServers).toEqual([
       {
         name: "wildbots",
         transport: "http",
@@ -167,7 +167,7 @@ describe("native harnesses in the live server", () => {
     expect(second.statusCode).toBe(200);
     expect(second.json()).toMatchObject({ status: "accepted" });
     const queue = await app.inject({ url: `/api/bots/${scout.id}/queue`, headers });
-    const [waiting] = queue.json().items as { id: string; text: string; status: string }[];
+    const waiting = (queue.json().items as { id: string; text: string; status: string }[])[0]!;
     expect(queue.json().items).toHaveLength(1);
     expect(waiting).toMatchObject({ text: "Then check the fences.", status: "queued" });
 
@@ -210,16 +210,14 @@ describe("native harnesses in the live server", () => {
     // Turn 1 opens a session and mints an MCP token.
     await send(scout.id, "First turn.");
     await until(() => claude.opened.length === 1, "turn 1 to open");
-    const firstMcp = claude.opened[0].spec.mcpServers![0];
+    const firstMcp = claude.opened[0]!.spec.mcpServers![0]!;
     expect((await pingMcp(firstMcp)).status).toBe(200);
     claude.session.complete("First answer.");
     await until(
       async () =>
-        (
-          (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json() as {
-            activity: { state: string };
-          }
-        ).activity.state === "idle",
+        (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
+          activity: { state: string };
+        }>().activity.state === "idle",
       "turn 1 idle",
     );
 
@@ -229,17 +227,15 @@ describe("native harnesses in the live server", () => {
 
     // Turn 2 with unchanged config reuses the exact same session and MCP token.
     await send(scout.id, "Second turn.");
-    await until(() => claude.opened[0].session.turns.length === 2, "turn 2 on same session");
+    await until(() => claude.opened[0]!.session.turns.length === 2, "turn 2 on same session");
     expect(claude.opened).toHaveLength(1);
     expect((await pingMcp(firstMcp)).status).toBe(200);
     claude.session.complete("Second answer.");
     await until(
       async () =>
-        (
-          (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json() as {
-            activity: { state: string };
-          }
-        ).activity.state === "idle",
+        (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
+          activity: { state: string };
+        }>().activity.state === "idle",
       "turn 2 idle",
     );
 
@@ -260,16 +256,14 @@ describe("native harnesses in the live server", () => {
     await send(scout.id, "Third turn after instruction change.");
     await until(() => claude.opened.length === 2, "session rotation on instruction change");
     expect((await pingMcp(firstMcp)).status).toBe(401);
-    const secondMcp = claude.opened[1].spec.mcpServers![0];
+    const secondMcp = claude.opened[1]!.spec.mcpServers![0]!;
     expect((await pingMcp(secondMcp)).status).toBe(200);
     claude.session.complete("Third answer.");
     await until(
       async () =>
-        (
-          (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json() as {
-            activity: { state: string };
-          }
-        ).activity.state === "idle",
+        (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
+          activity: { state: string };
+        }>().activity.state === "idle",
       "turn 3 idle",
     );
 
@@ -291,11 +285,9 @@ describe("native harnesses in the live server", () => {
     claude.session.complete("Fourth answer.");
     await until(
       async () =>
-        (
-          (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json() as {
-            activity: { state: string };
-          }
-        ).activity.state === "idle",
+        (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
+          activity: { state: string };
+        }>().activity.state === "idle",
       "turn 4 idle",
     );
 
@@ -317,11 +309,11 @@ describe("native harnesses in the live server", () => {
     await send(scout.id, "Fifth turn without MCP.");
     await until(() => claude.opened.length === 3, "session rotation on mcp/model change");
     expect((await pingMcp(secondMcp)).status).toBe(401);
-    expect(claude.opened[2].spec.mcpServers).toEqual([]);
-    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Memory & skills");
-    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Vault & secrets");
-    expect(claude.opened[2].spec.systemPrompt).not.toContain("# Tasks & external actions");
-    expect(claude.opened[2].spec.systemPrompt).not.toContain("message_bot");
+    expect(claude.opened[2]!.spec.mcpServers).toEqual([]);
+    expect(claude.opened[2]!.spec.systemPrompt).not.toContain("# Memory & skills");
+    expect(claude.opened[2]!.spec.systemPrompt).not.toContain("# Vault & secrets");
+    expect(claude.opened[2]!.spec.systemPrompt).not.toContain("# Tasks & external actions");
+    expect(claude.opened[2]!.spec.systemPrompt).not.toContain("message_bot");
   });
 
   it("uploads an attachment to a native assistant and downloads it again", async () => {
@@ -343,7 +335,7 @@ describe("native harnesses in the live server", () => {
       ].join("\r\n"),
     });
     expect(upload.statusCode).toBe(200);
-    const file = upload.json() as { id: string; name: string };
+    const file = upload.json<{ id: string; name: string }>();
     expect(file.name).toBe("fence.txt");
 
     const download = await app.inject({
@@ -360,7 +352,7 @@ describe("native harnesses in the live server", () => {
     const scout = await create("Scout", "claude-code");
     await send(scout.id, "Remember the herd size.");
     await until(() => claude.opened.length === 1, "the turn to start");
-    const [server] = claude.opened[0].spec.mcpServers ?? [];
+    const server = claude.opened[0]!.spec.mcpServers![0]!;
     const rpc = async (method: string, params: Record<string, unknown>) => {
       const response = await fetch(server.url!, {
         method: "POST",
@@ -473,7 +465,7 @@ describe("native harnesses in the live server", () => {
       accessory: "none" as const,
     };
     store.presentations.saveAvatar(scout.id, savedAvatar, false);
-    const bootstrap = (await app.inject({ url: "/api/bootstrap", headers })).json() as Bootstrap;
+    const bootstrap = (await app.inject({ url: "/api/bootstrap", headers })).json<Bootstrap>();
     expect(bootstrap.bots.find((bot) => bot.id === scout.id)?.avatar).toEqual(savedAvatar);
   });
 });
@@ -556,7 +548,7 @@ describe("native harness configuration", () => {
 
     await send(scout.id, "Connect my weather account.");
     await until(() => claude.opened.length === 1, "turn to open");
-    const mcpServer = claude.opened[0].spec.mcpServers![0];
+    const mcpServer = claude.opened[0]!.spec.mcpServers![0]!;
 
     const initResp = await fetch(mcpServer.url!, {
       method: "POST",
@@ -583,15 +575,13 @@ describe("native harness configuration", () => {
     let pendingId = "";
     let pendingSecure: { epoch: string; sessionId: string; method: string } | undefined;
     await until(async () => {
-      const conv = (
-        await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })
-      ).json() as {
+      const conv = (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
         activity: { state: string };
         attention: {
           id: string;
           secure?: { epoch: string; sessionId: string; method: string; envVar?: string };
         }[];
-      };
+      }>();
       const item = conv.attention.find((entry) => entry.secure?.method === "secret");
       if (conv.activity.state === "blocked" && item?.secure) {
         pendingId = item.id;
@@ -633,15 +623,13 @@ describe("native harness configuration", () => {
     let loginReqId = "";
     let loginSecure: { epoch: string; sessionId: string; origin?: string } | undefined;
     await until(async () => {
-      const conv = (
-        await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })
-      ).json() as {
+      const conv = (await app.inject({ url: `/api/bots/${scout.id}/conversation`, headers })).json<{
         activity: { state: string };
         attention: {
           id: string;
           secure?: { epoch: string; sessionId: string; method: string; origin?: string };
         }[];
-      };
+      }>();
       const item = conv.attention.find((entry) => entry.secure?.method === "vault.save_login");
       if (conv.activity.state === "blocked" && item?.secure) {
         loginReqId = item.id;
@@ -757,7 +745,7 @@ describe("unattended work and write access", () => {
     const save = async (method: "POST" | "PUT", url: string, payload: object) => {
       const response = await app.inject({ method, url, headers, payload });
       expect(response.statusCode).toBe(200);
-      return response.json() as { id: string; allowUnattendedActions: boolean };
+      return response.json<{ id: string; allowUnattendedActions: boolean }>();
     };
     const run = async (routineId: string) => {
       const response = await app.inject({
@@ -771,11 +759,9 @@ describe("unattended work and write access", () => {
     const idle = (botId: string) =>
       until(
         async () =>
-          (
-            (await app.inject({ url: `/api/bots/${botId}/conversation`, headers })).json() as {
-              activity: { state: string };
-            }
-          ).activity.state === "idle",
+          (await app.inject({ url: `/api/bots/${botId}/conversation`, headers })).json<{
+            activity: { state: string };
+          }>().activity.state === "idle",
         "the reply to end",
       );
     const full = { servers: ["reader", "writer"], fill: "allowed" };
@@ -879,7 +865,7 @@ describe("unattended work and write access", () => {
         },
       });
       expect(response.statusCode).toBe(200);
-      return response.json() as Bot;
+      return response.json<Bot>();
     };
     const barn = await shared("Barn");
     const shed = await shared("Shed");
@@ -902,7 +888,7 @@ describe("unattended work and write access", () => {
       payload: { requestId: randomUUID(), name: "Yard", botIds: [barn.id, shed.id] },
     });
     expect(room.statusCode).toBe(200);
-    const roomId = (room.json() as { room: { room_id: string } }).room.room_id;
+    const roomId = room.json<{ room: { room_id: string } }>().room.room_id;
     /** The custom servers of the session Barn answers from, then ends its turn. */
     const barnReplies = async (opened: number) => {
       await until(
@@ -963,7 +949,7 @@ describe("unattended work and write access", () => {
         },
       });
       expect(response.statusCode).toBe(200);
-      return response.json() as Bot;
+      return response.json<Bot>();
     };
     const barn = await assistant(admin, "Barn", true);
     const routine = {
@@ -985,13 +971,13 @@ describe("unattended work and write access", () => {
     const allowed = async (changes: object = {}) => {
       const response = await save(admin, { ...changes, allowUnattendedActions: true });
       expect(response.json()).toMatchObject({ allowUnattendedActions: true });
-      return (response.json() as { id: string }).id;
+      return response.json<{ id: string }>().id;
     };
     const allows = async (routineId: string) => {
       const response = await app.inject({ url: "/api/routines", headers: admin });
-      return (response.json() as { id: string; allowUnattendedActions: boolean }[]).find(
-        ({ id }) => id === routineId,
-      )?.allowUnattendedActions;
+      return response
+        .json<{ id: string; allowUnattendedActions: boolean }[]>()
+        .find(({ id }) => id === routineId)?.allowUnattendedActions;
     };
     const room = async (...members: Bot[]) => {
       const response = await app.inject({
@@ -1001,7 +987,7 @@ describe("unattended work and write access", () => {
         payload: { requestId: randomUUID(), name: "Yard", botIds: members.map(({ id }) => id) },
       });
       expect(response.statusCode).toBe(200);
-      return (response.json() as { room: { room_id: string } }).room.room_id;
+      return response.json<{ room: { room_id: string } }>().room.room_id;
     };
     return { ...server, admin, member, assistant, barn, routine, save, allowed, allows, room };
   }
@@ -1009,7 +995,7 @@ describe("unattended work and write access", () => {
   it("lets only the assistant's owner or a household administrator turn the setting on", async () => {
     const { admin, member, assistant, save } = await household();
     expect((await save(member, { allowUnattendedActions: true })).statusCode).toBe(403);
-    const { id } = (await save(member, {})).json() as { id: string };
+    const { id } = (await save(member, {})).json<{ id: string }>();
     const turnedOn = await save(admin, { allowUnattendedActions: true }, id);
     expect(turnedOn.json()).toMatchObject({ allowUnattendedActions: true });
 
@@ -1055,7 +1041,7 @@ describe("unattended work and write access", () => {
     const roomId = await room(barn, shed);
     const id = await allowed({ roomIds: [roomId], contextFrom: ["self"], model: null, script: "" });
     const listed = await app.inject({ url: "/api/routines", headers: member });
-    const given = (listed.json() as { id: string }[]).find((row) => row.id === id)!;
+    const given = listed.json<{ id: string }[]>().find((row) => row.id === id)!;
     const saved = await app.inject({
       method: "PUT",
       url: `/api/routines/${id}`,
@@ -1068,10 +1054,10 @@ describe("unattended work and write access", () => {
 
   it("ends the permission when a member rewrites a routine it reads from", async () => {
     const { member, save, allowed, allows } = await household();
-    const source = (await save(member, { name: "Source" })).json() as { id: string };
-    const middle = (await save(member, { name: "Middle", contextFrom: [source.id] })).json() as {
+    const source = (await save(member, { name: "Source" })).json<{ id: string }>();
+    const middle = (await save(member, { name: "Middle", contextFrom: [source.id] })).json<{
       id: string;
-    };
+    }>();
     const reader = await allowed({ name: "Reader", contextFrom: [middle.id] });
     const other = await allowed({ name: "Other" });
     const rewritten = await save(
@@ -1086,7 +1072,7 @@ describe("unattended work and write access", () => {
 
   it("leaves readers as they were when a member's rewrite is refused", async () => {
     const { member, save, allowed, allows } = await household();
-    const source = (await save(member, { name: "Source" })).json() as { id: string };
+    const source = (await save(member, { name: "Source" })).json<{ id: string }>();
     const reader = await allowed({ name: "Reader", contextFrom: [source.id] });
     const refused = await save(
       member,
@@ -1136,13 +1122,13 @@ describe("unattended work and write access", () => {
         shared: true,
       },
     });
-    const barn = created.json() as Bot;
+    const barn = created.json<Bot>();
     const message = `The gate code changed.\n${"More detail. ".repeat(400)}The end.`;
     const handOff = () =>
       callWildbots(claude.opened[0]!.spec, "message_bot", { botId: barn.id, message });
     const card = async () => {
       const response = await app.inject({ url: "/api/confirmations", headers });
-      return (response.json() as ConfirmationListResponse).confirmations[0];
+      return response.json<ConfirmationListResponse>().confirmations[0];
     };
     const decide = (id: string, decision: "approved" | "declined") =>
       app.inject({
@@ -1214,13 +1200,19 @@ describe("the household vault", () => {
         shared: true,
       },
     });
-    const vault = `/api/bots/${(created.json() as Bot).id}/vault`;
+    const vault = `/api/bots/${created.json<Bot>().id}/vault`;
     const call = (
       headers: typeof member,
       method: "GET" | "POST" | "PATCH" | "DELETE",
       path: string,
       payload?: object,
-    ) => app.inject({ method, url: `${vault}${path}`, headers, payload });
+    ) =>
+      app.inject({
+        method,
+        url: `${vault}${path}`,
+        headers,
+        ...(payload !== undefined ? { payload } : {}),
+      });
     const router = {
       label: "Router",
       origin: "https://router.example.invalid",
@@ -1232,13 +1224,13 @@ describe("the household vault", () => {
     const gate = { name: "GATE_TOKEN", value: "synthetic-gate-token", scope: "household" };
     const added = await call(admin, "POST", "/logins", router);
     expect(added.statusCode).toBe(200);
-    const loginId = (added.json() as { id: string }).id;
+    const loginId = added.json<{ id: string }>().id;
     expect((await call(admin, "POST", "/secrets", gate)).statusCode).toBe(200);
     const held = async () =>
-      (await call(admin, "GET", "")).json() as {
+      (await call(admin, "GET", "")).json<{
         items: { id: string; label: string }[];
         secrets: { id: string; name: string }[];
-      };
+      }>();
     const secretId = (await held()).secrets[0]!.id;
 
     const seen = (await call(member, "GET", "")).json();

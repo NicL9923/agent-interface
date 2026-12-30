@@ -206,7 +206,7 @@ function createFakeLockManager() {
         }
         held.add(name);
         try {
-          return await callback({ name, mode: "exclusive" } as Lock);
+          return await callback({ name, mode: "exclusive" });
         } finally {
           held.delete(name);
         }

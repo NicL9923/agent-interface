@@ -203,7 +203,7 @@ export async function createApp(
     canManageHousehold: canManageIntegrations,
   });
   installProviderAccountRoutes(app, {
-    service: options.providerAccounts,
+    ...(options.providerAccounts ? { service: options.providerAccounts } : {}),
     canManageHousehold: canManageIntegrations,
   });
   const terminals = options.terminals ?? new SystemTerminal(config.computerTerminal);
@@ -217,7 +217,7 @@ export async function createApp(
     canManageHousehold: canManageIntegrations,
   });
   await installAccountUsageRoutes(app, runtime, store, {
-    providerAccounts: options.providerAccounts,
+    ...(options.providerAccounts ? { providerAccounts: options.providerAccounts } : {}),
     canManageHousehold: canManageIntegrations,
   });
   const collaboration = await installCollaborationRoutes(app, runtime, store, roster);
@@ -226,7 +226,11 @@ export async function createApp(
     if (req.method === "GET" || req.method === "HEAD" || reply.statusCode >= 400) return;
     const roomId = (req.params as { roomId?: string } | undefined)?.roomId;
     const pattern = routePattern(req);
-    if (roomId && (pattern === "/api/groups/:roomId" || pattern.startsWith("/api/groups/:roomId/")))
+    if (
+      roomId &&
+      pattern &&
+      (pattern === "/api/groups/:roomId" || pattern.startsWith("/api/groups/:roomId/"))
+    )
       groups.notify(roomId);
   });
   const catalogs = collaboration.catalogRead && new GroupCatalogWatch(collaboration.catalogRead);
@@ -243,7 +247,7 @@ export async function createApp(
     store,
     directory,
     snapshot,
-    probeHarnesses: options.probeHarnesses,
+    ...(options.probeHarnesses ? { probeHarnesses: options.probeHarnesses } : {}),
   });
   installMainAssistantRoutes(app, {
     runtime,
@@ -287,7 +291,7 @@ export async function createApp(
     snapshot,
     room: collaboration.room,
     groups,
-    catalogs,
+    ...(catalogs ? { catalogs } : {}),
     streams,
   });
   installRoutineRoutes(app, {
@@ -353,7 +357,7 @@ export async function createApp(
       reply.sendFile("native-terminal.html");
     });
     app.setNotFoundHandler((req, reply) => {
-      const pathname = req.url.split("?")[0];
+      const pathname = req.url.split("?")[0] ?? req.url;
       if (isApiRequest(req)) reply.code(404).send({ error: "API endpoint not found" });
       else if (isCompressedVariantPath(pathname))
         reply
@@ -393,19 +397,24 @@ export async function createApp(
     app.log,
     options.sendLiveActivity,
   );
+  const schedulerPoll = runtime.schedulerLastSuccessfulPollAt?.bind(runtime);
+  const metadataProbe = options.metadataProbe ?? defaultMetadataProbe(config);
   const health = new HealthMonitor({
-    schedulerPoll: runtime.schedulerLastSuccessfulPollAt?.bind(runtime),
+    ...(schedulerPoll ? { schedulerPoll } : {}),
     store,
     worker,
     config,
     log: app.log,
-    metadataProbe: options.metadataProbe ?? defaultMetadataProbe(config),
-    statfs: options.statfs,
-    isolationProbe: options.isolationProbe,
+    ...(metadataProbe ? { metadataProbe } : {}),
+    ...(options.statfs ? { statfs: options.statfs } : {}),
+    ...(options.isolationProbe ? { isolationProbe: options.isolationProbe } : {}),
     terminal: terminals,
-    sandboxProbe: config.production ? chromeSandbox : undefined,
+    ...(config.production ? { sandboxProbe: chromeSandbox } : {}),
   });
-  const eventLoop = new EventLoopMonitor(app.log, { histogram: options.eventLoopHistogram });
+  const eventLoop = new EventLoopMonitor(
+    app.log,
+    options.eventLoopHistogram ? { histogram: options.eventLoopHistogram } : {},
+  );
   installHealthRoutes(app, health, eventLoop);
   const appScope = makeManagedScope("sequential");
   appScope.addFinalizer(() => store.close());

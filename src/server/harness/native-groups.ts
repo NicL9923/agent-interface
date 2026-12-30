@@ -188,6 +188,9 @@ export function createNativeGroupAdapter({
     executeTurn: async ({ room, bot, prompt, continuation, signal, observe, runId, origin }) => {
       const notes = readExtras(room.id).notes.trim();
       const fullPrompt = notes ? withRoomNotes(prompt, notes) : prompt;
+      const handoffOrigin = roomOrigin(room.memberBotIds, (id) =>
+        store.presentations.privateOwner(id),
+      );
       const result = await executeTurn(
         bot,
         fullPrompt,
@@ -202,9 +205,7 @@ export function createNativeGroupAdapter({
           ...(origin.senderKind === "human" && origin.senderId
             ? { requester: origin.senderId }
             : {}),
-          handoffOrigin: roomOrigin(room.memberBotIds, (id) =>
-            store.presentations.privateOwner(id),
-          ),
+          ...(handoffOrigin !== undefined ? { handoffOrigin } : {}),
         },
       );
       if (typeof result === "string") return { text: result };
@@ -259,13 +260,14 @@ export function createNativeGroupAdapter({
         const existing = repository.getRoom(input.roomId);
         if (existing && existing.archivedAt === undefined) return { room: toRoom(existing) };
         const memberIds = input.members.map((member) => member.profile);
-        if (memberIds.length < 2)
+        const leadBotId = memberIds[0];
+        if (!leadBotId || memberIds.length < 2)
           throw new InvalidInput("Choose at least 2 assistants for a group chat.");
         const created = repository.createRoom(
           {
             id: input.roomId,
             name: input.name,
-            leadBotId: memberIds[0]!,
+            leadBotId,
             memberBotIds: memberIds,
             createdBy: input.actorId?.trim() || defaultActorId(memberIds),
           },
@@ -374,7 +376,7 @@ export function createNativeGroupAdapter({
         const nextMembers = memberBotIds ?? current.memberBotIds;
         const leadBotId = nextMembers.includes(current.leadBotId)
           ? current.leadBotId
-          : nextMembers[0]!;
+          : (nextMembers[0] ?? current.leadBotId);
         const updated = repository.updateRoom(
           current.id,
           {

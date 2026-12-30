@@ -168,7 +168,7 @@ it("lets SkillReader open and close a learned skill's markdown body", async () =
 it("shows revision history error once without getting stuck loading and retries via Try again", async () => {
   let historyCalls = 0;
   vi.mocked(api).mockImplementation(async (path: string) => {
-    if (path === "/bots/ranch/learning") return initialOverview() as never;
+    if (path === "/bots/ranch/learning") return initialOverview();
     if (path === "/bots/ranch/learning/revisions") {
       historyCalls++;
       if (historyCalls === 1) throw new Error("History service unavailable");
@@ -184,7 +184,7 @@ it("shows revision history error once without getting stuck loading and retries 
             createdAt: "2026-06-01T12:00:00Z",
           },
         ],
-      } as never;
+      };
     }
     throw new Error(`Unexpected GET ${path}`);
   });

@@ -5,5 +5,6 @@
  * are checked. Without the second check, confirming a word in Safari sends the message.
  */
 export function imeKey(event: Pick<KeyboardEvent, "isComposing" | "keyCode">) {
+  // oxlint-disable-next-line typescript/no-deprecated -- WebKit bug 165004: Safari reports isComposing false on the confirming Enter keydown, so keyCode 229 is still required.
   return event.isComposing || event.keyCode === 229;
 }

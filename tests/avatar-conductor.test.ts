@@ -202,7 +202,7 @@ describe("avatar conductor", () => {
       conductor.cue(`Bot ${i}`, "done", since, true, false, since),
     );
     const starts = cues.map((cue) => cue.plan.gesture?.start);
-    const celebrated = starts.filter((start) => start !== undefined) as number[];
+    const celebrated = starts.filter((start): start is number => start !== undefined);
     expect(celebrated.length).toBeGreaterThanOrEqual(4);
     expect(Math.max(...celebrated)).toBeLessThanOrEqual(CELEBRATION_DELAY + 1e-9);
     expect(celebrated.filter((start) => start === 0)).toHaveLength(2);
@@ -248,7 +248,7 @@ describe("avatar conductor", () => {
     expect(twirl).toMatchObject({ kind: "twirl", start: 0 });
     // A spin in the twirl's way books again after it; the scan carries on until then.
     avatars.forEach(({ owner }, i) => {
-      if (booked[i] < end) expect(spin(owner)).toBeGreaterThanOrEqual(end - 1e-9);
+      if (booked[i]! < end) expect(spin(owner)).toBeGreaterThanOrEqual(end - 1e-9);
       else expect(spin(owner)).toBe(booked[i]);
     });
     const done = {
@@ -286,7 +286,7 @@ describe("avatar conductor", () => {
       const sorted = [...starts].sort((a, b) => a - b);
       expect(sorted.length).toBeGreaterThan(8);
       // Spins come no sooner than a full scan apart, and never wait more than everyone's turns.
-      const gaps = sorted.slice(1).map((start, i) => start - sorted[i]);
+      const gaps = sorted.slice(1).map((start, i) => start - sorted[i]!);
       expect(Math.min(...gaps)).toBeGreaterThanOrEqual(gestureLength.spin + WORK_SCAN * 0.9 - 1e-9);
       expect(Math.max(...gaps)).toBeLessThan(4 * (gestureLength.spin + TURN_GAP) + WORK_SCAN * 1.1);
     }

@@ -68,8 +68,6 @@ it("sends an encrypted VAPID notification and preserves expiry responses", async
   expect(sent[20]).toBe(65);
   // The phone's side: its private key and auth secret open the record to the exact payload.
   expect(
-    (
-      ece.decrypt(sent, { version: "aes128gcm", privateKey: receiver, authSecret: auth }) as Buffer
-    ).toString(),
+    ece.decrypt(sent, { version: "aes128gcm", privateKey: receiver, authSecret: auth }).toString(),
   ).toBe("hello");
 });

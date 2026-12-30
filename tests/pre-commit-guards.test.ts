@@ -62,7 +62,7 @@ describe("pre-commit-guards", () => {
     const spawnImpl = vi.fn(() => ({ status: 0 }));
     expect(runPreCommitGuards({ cwd: repo, paths: staged, spawnImpl })).toBe(0);
     expect(spawnImpl).toHaveBeenCalledTimes(2);
-    expect(spawnImpl).toHaveBeenNthCalledWith(1, "node", ["scripts/check-doc-budget.mjs"], {
+    expect(spawnImpl).toHaveBeenNthCalledWith(1, "node", ["scripts/check-doc-budget.ts"], {
       cwd: repo,
       stdio: "inherit",
     });
