@@ -96,9 +96,20 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Run unit tests (shard ${{ matrix.shard }}/3)
         run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile="${RUNNER_TEMP}/vitest-report.json"
+      - name: Restore previous shard timings
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/vitest-summary.json
+          key: vitest-v1-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: vitest-v1-${{ matrix.shard }}-
       - name: Summarize slowest test files
-        if: ${{ always() }}
-        run: node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3"
+        if: ${{ !cancelled() }}
+        run: |
+          summary="${RUNNER_TEMP}/vitest-summary.json"
+          baseline=()
+          if [[ -s "$summary" ]]; then baseline=(--baseline "$summary"); fi
+          node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3" --summary-json "$summary" "${baseline[@]}"
 
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.
@@ -127,8 +138,7 @@ jobs:
       - name: Run Bun smoke check
         run: pnpm run smoke:bun
       - name: Run Bun server build suite
-        run: pnpm exec vitest run tests/bun-server-build.test.ts
-      # tests/bun-exclusions.ts lists what it skips and why.
+        run: pnpm exec vitest run tests/tooling/bun-server-build.test.ts
       - name: Run the server tests under Bun
         run: pnpm run test:bun
 
@@ -184,7 +194,7 @@ jobs:
 
   required:
     name: Required checks
-    # Every other job, or its failure would not block. tests/ci-workflows.test.ts holds this list.
+    # Every other job, or its failure would not block. tests/tooling/ci-workflows.test.ts holds this list.
     needs: [changes, application, tests, bun, browser, ios, mac]
     if: ${{ always() }}
     runs-on: ubuntu-latest

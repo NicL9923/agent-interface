@@ -2,7 +2,7 @@ import XCTest
 @testable import AgentInterface
 
 /// Settled tool calls a conversation read sends as previews, read whole when someone opens one, as the web's
-/// src/app/conversation/tool-call-details.ts (tests/tool-call-details-ui.test.ts).
+/// src/app/conversation/tool-call-details.ts (tests/presentation/tool-call-details-ui.test.ts).
 @MainActor final class ToolCallPreviewTests: XCTestCase {
   nonisolated private static let wholeBody = #"{"id":"call-1","name":"terminal","status":"completed","arguments":"{\"command\":\"ls\"}","result":"{\"ok\":true,\"output\":\"line 1\\nline 2\\nline 3\"}"}"#
   private let preview = ToolCall(id: "call-1", name: "terminal", arguments: #"{"command":"ls"}"#, status: "completed",

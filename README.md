@@ -76,13 +76,15 @@ the host.
 ## Validate
 
 ```sh
-pnpm run verify:ci          # lint, format:check, typecheck, build, Vitest, and check:docs in parallel
-pnpm run test:changed       # Fast local Vitest run for changed files (does not replace verify:ci)
+pnpm run verify:ci          # Parallel static checks, build and Vitest
+pnpm run test:changed       # Affected Vitest suites
+pnpm run lint:size --tighten # Lower ceilings after splitting oversized code
+pnpm trace "POST /bots/:id/messages" # Find handlers, callers, fixtures and tests
 pnpm run build:server:bun   # Bun server bundle
-pnpm run smoke:bun          # Bun runtime smoke test
-pnpm run test:bun           # Server tests under the pinned Bun
-pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
-.agents/tools/check-all     # Full local validation gate (handles WebKit container on Fedora)
+pnpm run smoke:bun          # Bun smoke test
+pnpm run test:bun           # Server tests
+pnpm run test:e2e           # Chromium + WebKit
+.agents/tools/check-all --summary-json /tmp/checks.json # Full gate with local performance history
 ```
 
 - Vitest runs with `isolate: false` in shared workers. Replay file order with

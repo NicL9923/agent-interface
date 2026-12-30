@@ -19,6 +19,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 import { createGzip } from "node:zlib";
 import {
@@ -51,15 +52,16 @@ async function keygen(directory) {
   const target = resolve(directory);
   await mkdir(target, { recursive: true, mode: 0o700 });
   const { publicKey, privateKey } = generateBackupKeys();
-  const files = [join(target, "wildbots-backup.key"), join(target, "wildbots-backup.pub")];
+  const privateKeyPath = join(target, "wildbots-backup.key");
+  const publicKeyPath = join(target, "wildbots-backup.pub");
   // wx: never overwrite a key that existing bundles may depend on.
-  await writeFile(files[0], privateKey, { flag: "wx", mode: 0o600 });
-  await writeFile(files[1], publicKey, { flag: "wx", mode: 0o644 });
-  console.log(
-    `Key ${fingerprint(readPublicKey(publicKey))} created.\n` +
-      `Private key: ${files[0]}  (store it away from the server; without it no backup can be read)\n` +
-      `Public key:  ${files[1]}  (copy only this file to the server)`,
-  );
+  await writeFile(privateKeyPath, privateKey, { flag: "wx", mode: 0o600 });
+  await writeFile(publicKeyPath, publicKey, { flag: "wx", mode: 0o644 });
+  return {
+    keyId: fingerprint(readPublicKey(publicKey)),
+    privateKeyPath,
+    publicKeyPath,
+  };
 }
 
 function localTransport(directory) {
@@ -85,10 +87,10 @@ function localTransport(directory) {
   };
 }
 
-function sshTransport(host, directory) {
+function sshTransport(host, directory, { homeDir = homedir(), env = process.env } = {}) {
   // Naming the user's own config skips /etc/ssh, whose files look foreign-owned inside a systemd
   // user unit's sandbox and make ssh refuse to start.
-  const config = join(homedir(), ".ssh", "config");
+  const config = join(homeDir, ".ssh", "config");
   const options = [
     ...(existsSync(config) ? ["-F", config] : []),
     ...["BatchMode=yes", "ConnectTimeout=20", "ServerAliveInterval=15", "ServerAliveCountMax=8"]
@@ -100,6 +102,7 @@ function sshTransport(host, directory) {
   ];
   async function run(command, source) {
     const child = spawn("ssh", [...options, command], {
+      env,
       stdio: [source ? "pipe" : "ignore", "pipe", "pipe"],
     });
     const output = { stdout: "", stderr: "" };
@@ -134,13 +137,13 @@ function sshTransport(host, directory) {
   };
 }
 
-function parseDestination(value) {
+function parseDestination(value, transportOptions) {
   if (value.startsWith("/")) return localTransport(resolve(value));
   const remote = /^((?:[A-Za-z0-9._-]+@)?[A-Za-z0-9._][A-Za-z0-9._-]*):([^\0\r\n]+)$/.exec(value);
   const directory = remote?.[2].replace(/^~\//, "").replace(/(?<=.)\/+$/, "");
   if (!remote || !directory || directory.startsWith("~") || directory.startsWith("-"))
     throw new Error("OFFHOST_BACKUP_DESTINATION must be an absolute folder or HOST:FOLDER.");
-  return sshTransport(remote[1], directory);
+  return sshTransport(remote[1], directory, transportOptions);
 }
 
 async function readable(path, what) {
@@ -153,7 +156,7 @@ async function readable(path, what) {
 }
 
 /** What goes in the bundle. Anything configured but missing is an error, never a silent omission. */
-async function planBundle(env, envFile) {
+async function planBundle(env, envFile, homeDir = homedir()) {
   const database = resolve(env.APP_DATABASE);
   const data = dirname(database);
   const member = (path) => path.slice(1);
@@ -172,7 +175,7 @@ async function planBundle(env, envFile) {
   const tls = resolve(env.DIRECT_TLS_DIR || join(data, "direct-tls"));
   if (env.DIRECT_TLS_DIR || existsSync(tls))
     items.directTls = await readable(tls, "the direct route certificate folder");
-  const units = join(homedir(), ".config", "systemd", "user");
+  const units = join(homeDir, ".config", "systemd", "user");
   items.units = await Promise.all(
     (await listDirectory(units))
       .filter((name) => /^(agent-interface|wildbots)/.test(name))
@@ -216,7 +219,7 @@ async function planBundle(env, envFile) {
   };
 }
 
-async function archive(plan, staging) {
+async function archive(plan, staging, env = process.env) {
   const child = spawn(
     "tar",
     [
@@ -233,7 +236,7 @@ async function archive(plan, staging) {
       "--directory=/",
       ...plan.members,
     ],
-    { env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] },
+    { env: { ...env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] },
   );
   let errors = "";
   child.stderr.setEncoding("utf8").on("data", (text) => (errors += text));
@@ -250,7 +253,10 @@ async function archive(plan, staging) {
   };
 }
 
-async function run(envFile, listOnly) {
+export async function runOffhostBackup(
+  envFile,
+  { listOnly = false, homeDir = homedir(), env: processEnv = process.env } = {},
+) {
   const env = parseEnv(await readFile(envFile, "utf8"));
   for (const key of [
     "OFFHOST_BACKUP_DESTINATION",
@@ -269,15 +275,17 @@ async function run(envFile, listOnly) {
     weeks: keep("OFFHOST_BACKUP_KEEP_WEEKLY", 8),
   };
   const recipient = readPublicKey(await readFile(resolve(env.OFFHOST_BACKUP_PUBLIC_KEY), "utf8"));
-  const transport = parseDestination(env.OFFHOST_BACKUP_DESTINATION);
-  const plan = await planBundle(env, resolve(envFile));
+  const transport = parseDestination(env.OFFHOST_BACKUP_DESTINATION, { homeDir, env: processEnv });
+  const plan = await planBundle(env, resolve(envFile), homeDir);
   if (listOnly) {
-    console.log(`Destination: ${transport.describe}\nKey: ${fingerprint(recipient)}`);
-    console.log(
-      ["Database: " + plan.database, ...plan.members.map((path) => `/${path}`)].join("\n"),
-    );
-    for (const path of plan.exclude) console.log(`Excluded: /${path}`);
-    return;
+    return {
+      listOnly: true,
+      destination: transport.describe,
+      keyId: fingerprint(recipient),
+      database: plan.database,
+      members: plan.members,
+      exclude: plan.exclude,
+    };
   }
 
   const backups = resolve(env.APP_BACKUP_DIR);
@@ -301,7 +309,7 @@ async function run(envFile, listOnly) {
     await writeFile(join(bundle, "manifest.json"), JSON.stringify(plan.manifest, null, 2));
 
     await transport.prepare();
-    const tar = await archive(plan, staging);
+    const tar = await archive(plan, staging, processEnv);
     const hash = createHash("sha256");
     let bytes = 0;
     const measured = new PassThrough({
@@ -313,6 +321,7 @@ async function run(envFile, listOnly) {
     });
     const encrypted = pipeline(tar.stream, createGzip(), encryptStream(recipient), measured);
     let skipped;
+    let sha256;
     try {
       const [sent, produced] = await Promise.allSettled([
         transport.upload(partial, measured),
@@ -322,7 +331,7 @@ async function run(envFile, listOnly) {
       if (sent.status === "rejected") throw sent.reason;
       if (produced.status === "rejected") throw produced.reason;
       skipped = await tar.finish();
-      const sha256 = hash.digest("hex");
+      sha256 = hash.digest("hex");
       const arrived = await transport.measure(partial);
       if (arrived.bytes !== bytes || arrived.sha256 !== sha256)
         throw new Error(
@@ -344,11 +353,6 @@ async function run(envFile, listOnly) {
       await transport.remove(partial).catch(() => {});
       throw error;
     }
-    console.log(
-      `Off-host backup verified: ${transport.describe}/${name} (${(bytes / 1024 ** 2).toFixed(1)} MB).`,
-    );
-    if (skipped.length)
-      console.warn(`${skipped.length} file(s) could not be read:\n${skipped.join("\n")}`);
 
     const remote = await transport.list();
     const old = expired(
@@ -363,22 +367,55 @@ async function run(envFile, listOnly) {
         stampOf(file) < Date.now() - 24 * 3600_000,
     );
     for (const file of [...old, ...stale]) await transport.remove(file);
+    return {
+      listOnly: false,
+      destination: transport.describe,
+      name,
+      bytes,
+      sha256,
+      skipped,
+    };
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
 }
 
-process.umask(0o077);
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: { env: { type: "string" }, list: { type: "boolean", default: false } },
-});
-const [command, argument, ...rest] = positionals;
-try {
-  if (command === "keygen" && argument && !rest.length) await keygen(argument);
-  else if (command === "run" && !argument && values.env) await run(values.env, values.list);
-  else throw new Error(usage);
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  process.umask(0o077);
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { env: { type: "string" }, list: { type: "boolean", default: false } },
+  });
+  const [command, argument, ...rest] = positionals;
+  try {
+    if (command === "keygen" && argument && !rest.length) {
+      const created = await keygen(argument);
+      console.log(
+        `Key ${created.keyId} created.\n` +
+          `Private key: ${created.privateKeyPath}  (store it away from the server; without it no backup can be read)\n` +
+          `Public key:  ${created.publicKeyPath}  (copy only this file to the server)`,
+      );
+    } else if (command === "run" && !argument && values.env) {
+      const result = await runOffhostBackup(values.env, { listOnly: values.list });
+      if (result.listOnly) {
+        console.log(`Destination: ${result.destination}\nKey: ${result.keyId}`);
+        console.log(
+          ["Database: " + result.database, ...result.members.map((path) => `/${path}`)].join("\n"),
+        );
+        for (const path of result.exclude) console.log(`Excluded: /${path}`);
+      } else {
+        console.log(
+          `Off-host backup verified: ${result.destination}/${result.name} (${(result.bytes / 1024 ** 2).toFixed(1)} MB).`,
+        );
+        if (result.skipped.length)
+          console.warn(
+            `${result.skipped.length} file(s) could not be read:\n${result.skipped.join("\n")}`,
+          );
+      }
+    } else throw new Error(usage);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

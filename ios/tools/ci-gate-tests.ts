@@ -10,6 +10,7 @@
  * unreadable, any required class is missing or has no passing tests, or any test fails.
  */
 
+import { writeTestReport } from "./test-report.ts";
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -254,6 +255,7 @@ export function runGateCheck(
     return 1;
   }
 
+  if (process.env.IOS_TEST_REPORT) writeTestReport(payload, process.env.IOS_TEST_REPORT);
   const outcome = evaluateGateResults(payload, required);
   if (!outcome.ok) {
     writeStderr(`iOS gate check failed: ${outcome.reason}\n`);

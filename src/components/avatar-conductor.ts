@@ -15,7 +15,7 @@ import {
 
 // The conductor decides which named gesture each bot plays and when, so no two bots on a page
 // ever show the same look at once, and gives each bot its own pace for its continuous loops.
-// AvatarConductor.swift mirrors it; tests/avatar-motion-parity.test.ts checks both.
+// AvatarConductor.swift mirrors it; tests/avatars/avatar-motion-parity.test.ts checks both.
 // Time is seconds on one clock the caller supplies.
 
 /** Seconds kept clear between two bots' turns at one look, so turns never touch. */

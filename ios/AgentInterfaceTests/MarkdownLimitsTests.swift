@@ -2,7 +2,7 @@ import XCTest
 @testable import AgentInterface
 
 /// Replies built to overflow the stack or stall the parser, as the web tests them
-/// (tests/markdown-limits.test.ts). A stack overflow cannot be caught in Swift, so the cap is the
+/// (tests/markdown/markdown-limits.test.ts). A stack overflow cannot be caught in Swift, so the cap is the
 /// only guard.
 final class MarkdownLimitsTests: XCTestCase {
   /// How deep quotes and lists nest, counting a list and its item as the web does: two levels.

@@ -5,7 +5,7 @@ import XCTest
 
 /// Provider marks, reply parts that share one time, and the server's model name.
 final class ChatChromeTests: XCTestCase {
-  /// The same cases as tests/provider-icon.test.ts, so the two tables cannot drift apart.
+  /// The same cases as tests/providers/provider-icon.test.ts, so the two tables cannot drift apart.
   func testProviderSlugsAndAliasesPickTheWebsMarks() {
     let cases: [(String?, ProviderIconKey)] = [
       ("anthropic", .anthropic), ("claude", .anthropic), ("claude-code", .anthropic),

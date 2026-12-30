@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 import { createGunzip } from "node:zlib";
 import { assertWildbotsDatabase, hasTable, removeIfPresent, vaultKey } from "./backup-lib.mjs";
@@ -16,11 +17,11 @@ import { decryptStream, readPrivateKey } from "./bundle-crypto.ts";
 const usage =
   "Usage: node .agents/tools/restore-app.mjs --key PRIVATE_KEY_FILE --into EMPTY_FOLDER [--strict-uploads] BUNDLE";
 
-async function extract(bundle, privateKey, target) {
+async function extract(bundle, privateKey, target, env = process.env) {
   const tar = spawn(
     "tar",
     ["--extract", "--file=-", `--directory=${target}`, "--no-same-owner", "--preserve-permissions"],
-    { stdio: ["pipe", "ignore", "pipe"] },
+    { env, stdio: ["pipe", "ignore", "pipe"] },
   );
   let errors = "";
   tar.stderr.setEncoding("utf8").on("data", (text) => (errors += text));
@@ -207,7 +208,12 @@ async function verify(target) {
   return { manifest, results, uploadCheck };
 }
 
-async function restore(bundle, keyFile, into, { strictUploads = false } = {}) {
+export async function restoreBundle(
+  bundle,
+  keyFile,
+  into,
+  { strictUploads = false, env = process.env } = {},
+) {
   const privateKey = readPrivateKey(await readFile(keyFile, "utf8"));
   const target = resolve(into);
   await mkdir(target, { recursive: true, mode: 0o700 });
@@ -215,7 +221,7 @@ async function restore(bundle, keyFile, into, { strictUploads = false } = {}) {
     throw new Error(`${target} is not empty. Restore into an empty folder.`);
   await chmod(target, 0o700);
   try {
-    await extract(resolve(bundle), privateKey, target);
+    await extract(resolve(bundle), privateKey, target, env);
   } catch (error) {
     // Nothing from a bundle that did not fully verify is left looking like a restore.
     for (const name of await readdir(target))
@@ -227,34 +233,46 @@ async function restore(bundle, keyFile, into, { strictUploads = false } = {}) {
   const heading = incomplete
     ? `Restore incomplete in ${target} (backed up ${manifest.createdAt}): ${uploadCheck.missing} of ${uploadCheck.referenced} linked upload(s) missing.`
     : `Restore verified in ${target} (backed up ${manifest.createdAt}).`;
-  console.log(heading);
-  for (const result of results) console.log(`  - ${result}`);
-  console.log(
-    `Database: ${join(target, manifest.database)}\n` +
-      `Settings: ${join(target, manifest.envFile)}\n` +
-      `Workspace: ${join(target, manifest.workspaceRoot)}`,
-  );
-  if (incomplete && strictUploads) {
-    console.error("Strict upload check failed; salvageable restored files were kept.");
-    process.exitCode = 2;
-  }
+  return {
+    exitCode: incomplete && strictUploads ? 2 : 0,
+    target,
+    manifest,
+    results,
+    uploadCheck,
+    heading,
+    incomplete,
+  };
 }
 
-process.umask(0o077);
-try {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      key: { type: "string" },
-      into: { type: "string" },
-      "strict-uploads": { type: "boolean", default: false },
-    },
-  });
-  if (!values.key || !values.into || positionals.length !== 1) throw new Error(usage);
-  await restore(positionals[0], values.key, values.into, {
-    strictUploads: values["strict-uploads"],
-  });
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  process.umask(0o077);
+  try {
+    const { values, positionals } = parseArgs({
+      allowPositionals: true,
+      options: {
+        key: { type: "string" },
+        into: { type: "string" },
+        "strict-uploads": { type: "boolean", default: false },
+      },
+    });
+    if (!values.key || !values.into || positionals.length !== 1) throw new Error(usage);
+    const outcome = await restoreBundle(positionals[0], values.key, values.into, {
+      strictUploads: values["strict-uploads"],
+    });
+    console.log(outcome.heading);
+    for (const result of outcome.results) console.log(`  - ${result}`);
+    console.log(
+      `Database: ${join(outcome.target, outcome.manifest.database)}\n` +
+        `Settings: ${join(outcome.target, outcome.manifest.envFile)}\n` +
+        `Workspace: ${join(outcome.target, outcome.manifest.workspaceRoot)}`,
+    );
+    if (outcome.exitCode === 2) {
+      console.error("Strict upload check failed; salvageable restored files were kept.");
+      process.exitCode = 2;
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

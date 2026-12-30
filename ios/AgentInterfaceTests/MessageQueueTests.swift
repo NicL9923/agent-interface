@@ -2,7 +2,7 @@ import Observation
 import XCTest
 @testable import AgentInterface
 
-/// The same reorder targets and queue helpers as `QueuePanel` on the web (tests/queue-panel-ui.test.ts).
+/// The same reorder targets and queue helpers as `QueuePanel` on the web (tests/messages/queue-panel-ui.test.ts).
 @MainActor final class MessageQueueTests: XCTestCase {
   func testMovingOnePlaceNamesTheMessageToGoInFrontOf() {
     let control = MessageQueueController()

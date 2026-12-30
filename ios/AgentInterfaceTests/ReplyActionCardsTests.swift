@@ -2,7 +2,7 @@ import XCTest
 @testable import AgentInterface
 
 /// Email drafts, forms and T3 Code thread launches read the same here as on the web; see
-/// tests/reply-cards.test.ts, tests/t3-code.test.ts and tests/retry-id.test.ts.
+/// tests/presentation/reply-cards.test.ts, tests/runtime/t3-code.test.ts and tests/messages/retry-id.test.ts.
 final class ReplyActionCardsTests: XCTestCase {
   private func cards(_ cards: [[String: Any]]) -> [ReplyCard]? {
     let data = try! JSONSerialization.data(withJSONObject: ["version": 1, "cards": cards])

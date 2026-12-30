@@ -81,6 +81,7 @@ export type DeployFixture = {
   cleanup: () => void;
   installGh: () => void;
   installFakes: (healthBody?: string) => NodeJS.ProcessEnv;
+  deployFlags: () => string[];
   deployArgs: () => string[];
   restartCount: () => number;
   runningWork: (running: number) => string;
@@ -192,8 +193,7 @@ fi
     };
   }
 
-  const deployArgs = () => [
-    DEPLOY_SCRIPT,
+  const deployFlags = () => [
     "--repo",
     repo,
     "--host",
@@ -202,6 +202,7 @@ fi
     remoteRoot,
     "--skip-backup",
   ];
+  const deployArgs = () => [DEPLOY_SCRIPT, ...deployFlags()];
 
   const restartCount = () =>
     readFileSync(logFile, "utf8")
@@ -240,6 +241,7 @@ fi
     cleanup: () => rmSync(tmp, { recursive: true, force: true }),
     installGh,
     installFakes,
+    deployFlags,
     deployArgs,
     restartCount,
     runningWork,

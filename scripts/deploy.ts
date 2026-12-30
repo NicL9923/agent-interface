@@ -128,16 +128,35 @@ export function checkOriginMain(
   return { problem: null, warning: null };
 }
 
-type CheckRun = {
+export type CheckRun = {
   id: number;
   status: string;
   conclusion: string | null;
   app: { slug: string } | null;
 };
 
+/** Why GitHub check runs do not vouch for a commit, or null when its latest required check passed. */
+export function evaluateCheckRuns(runs: CheckRun[]): string | null {
+  // Only GitHub Actions' own run counts, not one another app posted under the same name.
+  const latest = runs
+    .filter((run) => run.app?.slug === "github-actions")
+    // A re-run gets a higher id, and its result replaces the earlier one.
+    .sort((a, b) => b.id - a.id)[0];
+  if (!latest)
+    return `has no "${REQUIRED_CHECK}" run on GitHub. Push it and let the Checks workflow finish.`;
+  if (latest.status !== "completed")
+    return `is still being checked: "${REQUIRED_CHECK}" is ${latest.status}.`;
+  if (latest.conclusion !== "success")
+    return `did not pass "${REQUIRED_CHECK}": it ended with ${latest.conclusion}.`;
+  return null;
+}
+
 /** Why GitHub does not vouch for commit `sha`, or null when its latest required check passed. */
-export function checksProblem(sha: string, repo: string): string | null {
-  let runs: CheckRun[];
+export function checksProblem(
+  sha: string,
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
   try {
     const output = execFileSync(
       "gh",
@@ -150,25 +169,13 @@ export function checksProblem(sha: string, repo: string): string | null {
         "-f",
         `check_name=${REQUIRED_CHECK}`,
       ],
-      { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
+      { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
     );
-    runs = (JSON.parse(output) as { check_runs: CheckRun[] }).check_runs.filter(
-      // Only GitHub Actions' own run counts, not one another app posted under the same name.
-      (run) => run.app?.slug === "github-actions",
-    );
+    return evaluateCheckRuns((JSON.parse(output) as { check_runs: CheckRun[] }).check_runs);
   } catch (error) {
     const { stderr, message } = error as Error & { stderr?: string };
     return `could not be checked with gh: ${stderr?.trim() || message}`;
   }
-  // A re-run gets a higher id, and its result replaces the earlier one.
-  const latest = runs.sort((a, b) => b.id - a.id)[0];
-  if (!latest)
-    return `has no "${REQUIRED_CHECK}" run on GitHub. Push it and let the Checks workflow finish.`;
-  if (latest.status !== "completed")
-    return `is still being checked: "${REQUIRED_CHECK}" is ${latest.status}.`;
-  if (latest.conclusion !== "success")
-    return `did not pass "${REQUIRED_CHECK}": it ended with ${latest.conclusion}.`;
-  return null;
 }
 
 export function createArchive(sha: string, repo: string, dest: string): void {
@@ -461,7 +468,25 @@ echo "Deployed $REL_NAME"
 `;
 }
 
-export function main(argv = process.argv.slice(2)): number {
+export type ParsedDeployArgs = {
+  host: string;
+  ref: string;
+  remoteRoot: string;
+  service: string;
+  healthUrl: string;
+  skipBackup: boolean;
+  keepReleases: number;
+  waitForRepliesSeconds: number;
+  dryRun: boolean;
+  allowUnchecked: boolean;
+  allowUnmerged: boolean;
+  allowOlder: boolean;
+  repo: string;
+};
+
+export function parseDeployArgs(
+  argv: string[],
+): { ok: true; args: ParsedDeployArgs } | { ok: false; error: string } {
   const { values } = parseArgs({
     args: argv,
     strict: true,
@@ -484,13 +509,11 @@ export function main(argv = process.argv.slice(2)): number {
 
   const keepReleases = Number(values["keep-releases"]);
   if (!Number.isInteger(keepReleases) || keepReleases < 2) {
-    console.error("--keep-releases must be at least 2.");
-    return 2;
+    return { ok: false, error: "--keep-releases must be at least 2." };
   }
   const waitForRepliesSeconds = Number(values["wait-for-replies"]);
   if (!Number.isInteger(waitForRepliesSeconds) || waitForRepliesSeconds < 0) {
-    console.error("--wait-for-replies must be a whole number of seconds.");
-    return 2;
+    return { ok: false, error: "--wait-for-replies must be a whole number of seconds." };
   }
   if (
     !values.host ||
@@ -498,8 +521,10 @@ export function main(argv = process.argv.slice(2)): number {
     /\s/.test(values.host) ||
     hasControlChar(values.host)
   ) {
-    console.error("--host must be a valid hostname without leading '-' or whitespace.");
-    return 2;
+    return {
+      ok: false,
+      error: "--host must be a valid hostname without leading '-' or whitespace.",
+    };
   }
   const remoteRoot = values["remote-root"];
   if (
@@ -507,20 +532,109 @@ export function main(argv = process.argv.slice(2)): number {
     /[\s"'`$;|&><()\\]/.test(remoteRoot) ||
     hasControlChar(remoteRoot)
   ) {
-    console.error(
-      "--remote-root must be an absolute path without whitespace or shell metacharacters.",
-    );
-    return 2;
+    return {
+      ok: false,
+      error: "--remote-root must be an absolute path without whitespace or shell metacharacters.",
+    };
   }
 
-  const repo = resolve(values.repo);
-  const dryRun = Boolean(values["dry-run"]);
-  const allowUnmerged = Boolean(values["allow-unmerged"]);
-  const allowOlder = Boolean(values["allow-older"]);
+  return {
+    ok: true,
+    args: {
+      host: values.host,
+      ref: values.ref,
+      remoteRoot,
+      service: values.service,
+      healthUrl: values["health-url"],
+      skipBackup: Boolean(values["skip-backup"]),
+      keepReleases,
+      waitForRepliesSeconds,
+      dryRun: Boolean(values["dry-run"]),
+      allowUnchecked: Boolean(values["allow-unchecked"]),
+      allowUnmerged: Boolean(values["allow-unmerged"]),
+      allowOlder: Boolean(values["allow-older"]),
+      repo: resolve(values.repo),
+    },
+  };
+}
+
+export type DeployRunOptions = {
+  env?: NodeJS.ProcessEnv;
+  capture?: boolean;
+};
+
+export type DeployRunResult = {
+  status: number;
+  stdout: string;
+  stderr: string;
+};
+
+function runChecked(command: string, args: string[], env: NodeJS.ProcessEnv, capture: boolean) {
+  if (!capture) {
+    execFileSync(command, args, { env, stdio: "inherit" });
+    return { stdout: "", stderr: "" };
+  }
+  const res = spawnSync(command, args, {
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    const detail = res.stderr?.trim();
+    throw new Error(
+      `Command failed: ${command} ${args.join(" ")} (exit ${res.status})${detail ? `: ${detail}` : ""}`,
+    );
+  }
+  return { stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+}
+
+export function runDeploy(
+  argv = process.argv.slice(2),
+  options: DeployRunOptions = {},
+): DeployRunResult {
+  const capture = Boolean(options.capture);
+  const env = options.env ?? process.env;
+  let stdout = "";
+  let stderr = "";
+  const log = (message: string) => {
+    if (capture) stdout += `${message}\n`;
+    else console.log(message);
+  };
+  const warn = (message: string) => {
+    if (capture) stderr += `${message}\n`;
+    else console.warn(message);
+  };
+  const err = (message: string) => {
+    if (capture) stderr += `${message}\n`;
+    else console.error(message);
+  };
+
+  const parsed = parseDeployArgs(argv);
+  if (!parsed.ok) {
+    err(parsed.error);
+    return { status: 2, stdout, stderr };
+  }
+
+  const {
+    host,
+    ref,
+    remoteRoot,
+    service,
+    healthUrl,
+    skipBackup,
+    keepReleases,
+    waitForRepliesSeconds,
+    dryRun,
+    allowUnchecked,
+    allowUnmerged,
+    allowOlder,
+    repo,
+  } = parsed.args;
 
   let originProblem: string | null = null;
   let originWarning: string | null = null;
-  let refToResolve = values.ref;
+  let refToResolve = ref;
 
   if (!allowUnmerged) {
     const fetchError = fetchOriginMain(repo);
@@ -529,33 +643,33 @@ export function main(argv = process.argv.slice(2)): number {
         `Could not fetch origin main: ${fetchError}\n` +
         "Nothing was changed. Check the origin remote and network, or pass --allow-unmerged to skip the origin/main check.";
       if (!dryRun) {
-        console.error(originProblem);
-        return 1;
+        err(originProblem);
+        return { status: 1, stdout, stderr };
       }
-    } else if (values.ref === "main") {
+    } else if (ref === "main") {
       refToResolve = "origin/main";
     }
   }
 
   const { sha, short, date, subject } = resolveCommit(refToResolve, repo);
-  if (refToResolve === "origin/main" && values.ref === "main") {
-    console.log(`Resolved --ref main to origin/main: ${short} (${date}) ${subject}`);
+  if (refToResolve === "origin/main" && ref === "main") {
+    log(`Resolved --ref main to origin/main: ${short} (${date}) ${subject}`);
   } else {
-    console.log(`Commit ${short} (${date}) ${subject}`);
+    log(`Commit ${short} (${date}) ${subject}`);
   }
 
   if (allowUnmerged) {
-    console.warn(`Warning: deploying ${short} without checking origin/main (--allow-unmerged).`);
+    warn(`Warning: deploying ${short} without checking origin/main (--allow-unmerged).`);
   } else if (!originProblem) {
     const checked = checkOriginMain(sha, short, repo, allowOlder);
     originProblem = checked.problem;
     originWarning = checked.warning;
   }
 
-  if (originWarning) console.warn(originWarning);
+  if (originWarning) warn(originWarning);
   if (originProblem) {
-    console.error(originProblem);
-    if (!dryRun) return 1;
+    err(originProblem);
+    if (!dryRun) return { status: 1, stdout, stderr };
   }
 
   const stamp = new Date()
@@ -569,19 +683,19 @@ export function main(argv = process.argv.slice(2)): number {
   const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
 
   if (dryRun) {
-    console.log(`Dry run: would deploy ${sha} as ${releaseName} to ${values.host}:${remoteRoot}`);
-    return 0;
+    log(`Dry run: would deploy ${sha} as ${releaseName} to ${host}:${remoteRoot}`);
+    return { status: 0, stdout, stderr };
   }
 
-  if (values["allow-unchecked"]) {
-    console.warn(`Warning: deploying ${short} without looking at its GitHub checks.`);
+  if (allowUnchecked) {
+    warn(`Warning: deploying ${short} without looking at its GitHub checks.`);
   } else {
-    const problem = checksProblem(sha, repo);
+    const problem = checksProblem(sha, repo, env);
     if (problem) {
-      console.error(
+      err(
         `Commit ${short} ${problem}\nNothing was changed. Pass --allow-unchecked to deploy it anyway.`,
       );
-      return 1;
+      return { status: 1, stdout, stderr };
     }
   }
 
@@ -590,18 +704,27 @@ export function main(argv = process.argv.slice(2)): number {
   try {
     const tarballLocal = join(tmp, `${releaseName}.tar.gz`);
     createArchive(sha, repo, tarballLocal);
-    execFileSync(
+    const mkdirOut = runChecked(
       "ssh",
-      ["--", values.host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`],
-      { stdio: "inherit" },
+      ["--", host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`],
+      env,
+      capture,
     );
+    stdout += mkdirOut.stdout;
+    stderr += mkdirOut.stderr;
     uploaded = true;
-    execFileSync("scp", ["-q", "--", tarballLocal, `${values.host}:${tarballRemote}`], {
-      stdio: "inherit",
-    });
+    const scpOut = runChecked(
+      "scp",
+      ["-q", "--", tarballLocal, `${host}:${tarballRemote}`],
+      env,
+      capture,
+    );
+    stdout += scpOut.stdout;
+    stderr += scpOut.stderr;
   } catch (error) {
     if (uploaded) {
-      spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
+      spawnSync("ssh", ["--", host, `rm -f ${shQuote(tarballRemote)}`], {
+        env,
         stdio: "ignore",
       });
     }
@@ -614,9 +737,9 @@ export function main(argv = process.argv.slice(2)): number {
     remoteRoot,
     releaseName,
     tarballRemote,
-    service: values.service,
-    healthUrl: values["health-url"],
-    skipBackup: Boolean(values["skip-backup"]),
+    service,
+    healthUrl,
+    skipBackup,
     keepReleases,
     waitForRepliesSeconds,
   });
@@ -627,25 +750,38 @@ export function main(argv = process.argv.slice(2)): number {
   const lockPath = `${remoteRoot}/deploy.lock`;
   const result = spawnSync(
     "ssh",
-    ["--", values.host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
-    { input: remoteScript, encoding: "utf8", stdio: ["pipe", "inherit", "inherit"] },
+    ["--", host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
+    {
+      env,
+      input: remoteScript,
+      encoding: "utf8",
+      stdio: capture ? ["pipe", "pipe", "pipe"] : ["pipe", "inherit", "inherit"],
+    },
   );
+  if (capture) {
+    if (result.stdout) stdout += result.stdout;
+    if (result.stderr) stderr += result.stderr;
+  }
   if (result.status === LOCK_BUSY) {
-    console.error(
-      "Another deploy is running on this host; nothing was changed. Try again when it finishes.",
-    );
-    spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
-      stdio: "inherit",
+    err("Another deploy is running on this host; nothing was changed. Try again when it finishes.");
+    spawnSync("ssh", ["--", host, `rm -f ${shQuote(tarballRemote)}`], {
+      env,
+      stdio: capture ? "ignore" : "inherit",
     });
-    return 1;
+    return { status: 1, stdout, stderr };
   }
   if (result.status !== 0) {
     // Pre-script SSH failures (e.g. flock missing, connection drop, spawn error) leave the staged tarball behind.
-    spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
+    spawnSync("ssh", ["--", host, `rm -f ${shQuote(tarballRemote)}`], {
+      env,
       stdio: "ignore",
     });
   }
-  return result.status ?? 1;
+  return { status: result.status ?? 1, stdout, stderr };
+}
+
+export function main(argv = process.argv.slice(2)): number {
+  return runDeploy(argv).status;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,0 +1,54 @@
+import { expect, expectTypeOf, it } from "vitest";
+import type { Runtime } from "../../src/shared/types.js";
+import type { ProfileMemory, RoutinePreview } from "../../src/shared/experience.js";
+import { fakeRuntime } from "../helpers/server.js";
+import { experienceRequester } from "../helpers/runtime-fixtures.js";
+
+// Compiled by typecheck, never called. Wrong operations and incomplete fixtures
+// must be rejected before a route or test can receive an invalid result.
+export function _checkContracts(runtime: Runtime) {
+  const memory = runtime.experienceRequest!({ operation: "memory", profile: "shared" });
+  expectTypeOf(memory).toEqualTypeOf<Promise<ProfileMemory>>();
+  const preview = runtime.experienceRequest!({
+    operation: "preview",
+    profile: "shared",
+    schedule: "0 7 * * *",
+  });
+  expectTypeOf(preview).toEqualTypeOf<Promise<RoutinePreview>>();
+  // @ts-expect-error A preview cannot be used as profile memory.
+  const invalidMemory: Promise<ProfileMemory> = preview;
+  experienceRequester({
+    // @ts-expect-error A memory operation cannot return another operation's document.
+    memory: () => ({
+      botId: "shared",
+      schedule: "daily",
+      timezone: "UTC",
+      nextRuns: [],
+      kind: "cron",
+    }),
+  });
+  // @ts-expect-error Required bot fields must be present in typed runtime overrides.
+  fakeRuntime({ listBots: async () => [{ id: "shared" }] });
+  // @ts-expect-error Capabilities are a complete production contract.
+  fakeRuntime({ capabilities: async () => ({ chat: { supported: true } }) });
+  // @ts-expect-error A receipt request requires its stable request and sender identities.
+  void runtime.experienceRequest!({
+    operation: "run_receipt",
+    profile: "shared",
+    routineId: "routine",
+  });
+  void invalidMemory;
+}
+
+it("names an unconfigured required runtime call", () => {
+  const runtime = fakeRuntime({});
+  expect(() => runtime.conversation("shared")).toThrow(
+    "fakeRuntime.conversation was not configured",
+  );
+  expect(runtime.experienceRequest).toBeUndefined();
+});
+it("names an unconfigured operation fixture", async () => {
+  await expect(experienceRequester({})({ operation: "memory", profile: "shared" })).rejects.toThrow(
+    "Runtime fixture memory was not configured",
+  );
+});

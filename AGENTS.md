@@ -5,7 +5,7 @@
 - Production runs as a Bun server bundle (`pnpm run build:server:bun`) on the exact `.bun-version`
   pin checked by CI, deploy, and `scripts/bun-service-check.mjs`.
 - Regenerating `pnpm-lock.yaml` on macOS must not drop the Linux `tsrs` binaries, and `typescript`
-  stays installed for rollback (`tests/repo-pins.test.ts`).
+  stays installed for rollback (`tests/tooling/repo-pins.test.ts`).
 
 # Web and iOS parity
 

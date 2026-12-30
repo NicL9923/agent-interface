@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/draft-diff.test.ts (src/shared/draft-diff.ts) and DraftDiffTests.swift (DraftDiff.swift). diff: before, after, the optional cell limit, and the parts. lineage: messages and, per message and card id, the body of the card it revises. Lineage lives in the card id, NEW__revises__EARLIER. budget: whether a card with that id parses at all.",
+  "comment": "Shared by tests/messages/draft-diff.test.ts (src/shared/draft-diff.ts) and DraftDiffTests.swift (DraftDiff.swift). diff: before, after, the optional cell limit, and the parts. lineage: messages and, per message and card id, the body of the card it revises. Lineage lives in the card id, NEW__revises__EARLIER. budget: whether a card with that id parses at all.",
   "diff": [
     {
       "name": "identical drafts have no changes",

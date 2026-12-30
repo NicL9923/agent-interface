@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/connection-copy.test.ts (connectionCopy, needsSetup in src/components/ConnectionPanel.tsx) and ios/AgentInterfaceTests/ConnectionStateTests.swift (ConnectionCopy). `state.connected` defaults to false; `copy.setup` is whether the state needs a person.",
+  "comment": "Shared by tests/network/connection-copy.test.ts (connectionCopy, needsSetup in src/components/ConnectionPanel.tsx) and ios/AgentInterfaceTests/ConnectionStateTests.swift (ConnectionCopy). `state.connected` defaults to false; `copy.setup` is whether the state needs a person.",
   "cases": [
     {
       "name": "offline",

@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentInterface
 
-/// The main assistant's rules, mirroring src/shared/main-assistant.ts and tests/main-assistant-ui.test.ts.
+/// The main assistant's rules, mirroring src/shared/main-assistant.ts and tests/assistants/main-assistant-ui.test.ts.
 @MainActor final class MainAssistantTests: XCTestCase {
   private func bot(_ id: String, shared: Bool = false, owner: String? = "mom") throws -> Bot {
     let ownerField = owner.map { #","ownerId":"\#($0)""# } ?? ""

@@ -3,7 +3,7 @@ import XCTest
 
 @testable import AgentInterface
 
-/// The flat-silhouette avatars, mirroring tests/avatar-legacy.test.ts, avatar-component.test.ts and
+/// The flat-silhouette avatars, mirroring tests/avatars/avatar-legacy.test.ts, avatar-component.test.ts and
 /// avatar-editor.test.ts: retired mascots read as shapes, faces sit on each shape's anchor, shapes
 /// with holes morph along their outside, and a seasonal shape brings its color.
 final class AvatarShapeTests: XCTestCase {

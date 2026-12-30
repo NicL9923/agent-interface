@@ -5,7 +5,6 @@
     "src/server/terminal-host.ts",
     "playwright.config.ts",
     "vitest.bun.config.ts",
-    "tests/bun-skip.ts",
     "tests/global-setup-bun.ts",
     "e2e/**/*.spec.ts",
     "e2e/household.ts",

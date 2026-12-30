@@ -70,13 +70,23 @@ jobs:
             -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/unit.xcresult \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
-            -collect-test-diagnostics never \
+            -collect-test-diagnostics on-failure \
             -only-testing:AgentInterfaceTests \
             -skip-testing:AgentInterfaceTests/NotificationActionTests/testLaunchRegistersTheCategories \
             -skip-testing:AgentInterfaceTests/LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns
       - name: Name failed tests and check that contract and parity tests ran
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          IOS_TEST_REPORT: build/ios-tests.json
         run: node ios/tools/ci-gate-tests.ts check build/unit.xcresult
+      - name: Keep test timings
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-unit-timings
+          path: build/ios-tests.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Keep the result bundle
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

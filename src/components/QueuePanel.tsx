@@ -119,7 +119,7 @@ export function QueuePanel({
   canMoveToDraft?: boolean;
 }) {
   // Most bots have no queue, so they mount none of its state: typing in their chat stays one commit
-  // per keystroke (tests/keystroke-delta-work.test.ts).
+  // per keystroke (tests/chat/keystroke-delta-work.test.ts).
   const supported = !!botCapability(boot, bot, "queueManagement")?.supported;
   return supported ? (
     <LiveQueue

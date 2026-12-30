@@ -8,7 +8,7 @@
  * It does neither when the record says this browser signed out.
  * It is served as written, without the build's transforms, so it uses only what every browser the app
  * supports runs. The service worker installs it with the shell it belongs to. Its names and formats
- * match src/app/storage.ts and src/app/startup-read.ts; tests/startup-read.test.ts runs this file against them.
+ * match src/app/storage.ts and src/app/startup-read.ts; tests/shell/startup-read.test.ts runs this file against them.
  */
 (function () {
   "use strict";

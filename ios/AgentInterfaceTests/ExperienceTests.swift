@@ -156,7 +156,7 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(failed.pendingSave, pending)
   }
 
-  /// The cases of tests/attention-card-ui.test.ts and tests/today-panel-ui.test.ts: what the drivers send is
+  /// The cases of tests/household/attention-card-ui.test.ts and tests/household/today-panel-ui.test.ts: what the drivers send is
   /// the questions joined, and Today names the request by what is asked.
   func testHomeSaysWhyAnAssistantStopped() throws {
     func page(_ state: String, detail: String = "", attention: String = "[]", confirmations: String = "[]") throws -> Conversation {
@@ -207,7 +207,7 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(EventCopy.headline(result), "Done Call __init__ with **kwargs.")
     XCTAssertEqual(EventCopy.excerpt(String(repeating: "word ", count: 100)).suffix(1), "…")
   }
-  /// Asserts `Vectors/event-copy.json`, which tests/event-copy.test.ts checks against the web and the
+  /// Asserts `Vectors/event-copy.json`, which tests/shared/event-copy.test.ts checks against the web and the
   /// server's outcome titles, so the two copies of the headline rules cannot drift.
   func testTodayHeadlinesMatchTheWebForEveryOutcomeTitle() throws {
     struct Case: Decodable {

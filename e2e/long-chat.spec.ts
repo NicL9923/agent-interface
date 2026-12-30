@@ -102,7 +102,7 @@ test("find lands on a match in a skipped turn", async ({ page }) => {
 test("scrolling up through earlier pages moves the chat only as far as the reader did", async ({
   page,
 }) => {
-  // About 100 steps of six frames each. WebKit on a CI runner needs close to the default 30 seconds for them.
+  // Keep every wheel step and page boundary even on a slow compositor.
   test.slow();
   await page.goto("/?bot=ranch");
   const transcript = conversation(page);
@@ -124,9 +124,14 @@ test("scrolling up through earlier pages moves the chat only as far as the reade
           article.getBoundingClientRect().bottom > middle,
       )!;
       const before = reference.getBoundingClientRect().top;
+      const loadedBefore = view.querySelectorAll(".conversation-turn").length;
       const distance = Math.min(500, view.scrollTop);
       view.scrollTop -= distance;
-      await frames(5);
+      // Let the scroll event and the next layout run. Pagination may be forcing all
+      // turns visible for measurement, in which case wait for normal layout again.
+      await frames(2);
+      while (view.hasAttribute("data-render-turns")) await frames(1);
+      if (view.querySelectorAll(".conversation-turn").length !== loadedBefore) await frames(2);
       return {
         drift: reference.getBoundingClientRect().top - before - distance,
         top: view.scrollTop,
@@ -136,12 +141,17 @@ test("scrolling up through earlier pages moves the chat only as far as the reade
   // A reader's wheel ends following, as scrolling up does.
   await transcript.dispatchEvent("wheel", { deltaY: -1 });
   const drifts: number[] = [];
+  let reachedStart = false;
   for (let count = 0; count < 200; count++) {
     const { drift, top, loaded } = await step();
     drifts.push(Math.round(drift));
-    if (top === 0 && loaded === TURNS) break;
+    if (top === 0 && loaded === TURNS) {
+      reachedStart = true;
+      break;
+    }
   }
   await expect(transcript.locator(".conversation-turn")).toHaveCount(TURNS);
+  expect(reachedStart).toBe(true);
   expect(drifts.filter((drift) => Math.abs(drift) > 2)).toEqual([]);
 });
 

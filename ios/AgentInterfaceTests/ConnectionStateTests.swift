@@ -41,7 +41,7 @@ import XCTest
   }
 }
 
-// When a lost connection goes on screen, at the edges the web's tests/outage.test.ts covers: after a
+// When a lost connection goes on screen, at the edges the web's tests/network/outage.test.ts covers: after a
 // grace period that hides blips, at once when waiting cannot fix it, in more words once it lasts,
 // and never as a flash. The state machine takes the time as an argument, so every edge is exact.
 final class OutageTests: XCTestCase {
@@ -263,10 +263,10 @@ final class ReadRetryTests: XCTestCase {
   }
 }
 
-// What the connection notice says, from the web's tests/connection-copy.test.ts.
+// What the connection notice says, from the web's tests/network/connection-copy.test.ts.
 final class ConnectionCopyTests: XCTestCase {
 
-  /// Asserts `Vectors/connection-copy.json`, which tests/connection-copy.test.ts checks against the
+  /// Asserts `Vectors/connection-copy.json`, which tests/network/connection-copy.test.ts checks against the
   /// web's `connectionCopy`, so the two copies of the notice cannot drift.
   func testSaysWhatTheWebSaysForEveryConnectionState() throws {
     struct Case: Decodable {

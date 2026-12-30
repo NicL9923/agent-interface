@@ -1,5 +1,5 @@
 {
-  "comment": "Shared by tests/event-copy.test.ts and ios/AgentInterfaceTests/ExperienceTests.swift. `title` is the notification title (web and server only); `headline` is the Today and notification line on both platforms. `outcomes` are titles the turn engine writes, generated from src/shared/event-copy.ts outcomeTitle.",
+  "comment": "Shared by tests/shared/event-copy.test.ts and ios/AgentInterfaceTests/ExperienceTests.swift. `title` is the notification title (web and server only); `headline` is the Today and notification line on both platforms. `outcomes` are titles the turn engine writes, generated from src/shared/event-copy.ts outcomeTitle.",
   "outcomes": [
     {
       "name": "completed reply from Household",
