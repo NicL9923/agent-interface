@@ -10,7 +10,7 @@
  * unreadable, any required class is missing or has no passing tests, or any test fails.
  */
 
-import { writeTestReport } from "./test-report.ts";
+import { isTargetBundle, writeTestReport } from "./test-report.ts";
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -67,12 +67,6 @@ export function gateClasses(directory = TEST_DIRECTORY): string[] {
   return classes;
 }
 
-function isTargetBundle(node: XcresultNode): boolean {
-  const type = typeof node.nodeType === "string" ? node.nodeType.toLowerCase() : "";
-  if (!type.includes("bundle")) return true;
-  return node.name === TARGET || node.name === `${TARGET}.xctest`;
-}
-
 function collectTestCases(node: unknown, cases: CollectedCase[]): void {
   if (!node || typeof node !== "object") return;
   const entry = node as XcresultNode;
@@ -95,7 +89,7 @@ function collectSuites(
   for (const rawNode of nodes) {
     if (!rawNode || typeof rawNode !== "object") continue;
     const node = rawNode as XcresultNode;
-    if (!isTargetBundle(node)) continue;
+    if (!isTargetBundle(node, TARGET)) continue;
     if (node.nodeType === "Test Suite" && typeof node.name === "string") {
       let suite = suites.get(node.name);
       if (!suite) {
@@ -258,7 +252,7 @@ export function runGateCheck(
   const outcome = evaluateGateResults(payload, required);
   if (process.env.IOS_TEST_REPORT) {
     try {
-      writeTestReport(payload, process.env.IOS_TEST_REPORT);
+      writeTestReport(payload, process.env.IOS_TEST_REPORT, TARGET);
     } catch (error) {
       writeStderr(
         `Unable to write iOS test timings: ${error instanceof Error ? error.message : String(error)}\n`,

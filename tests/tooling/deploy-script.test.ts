@@ -432,7 +432,7 @@ echo "sudo $*" >> ${shQuote(fx.logFile)}
     [["--remote-root", "relative/path"], "--remote-root"],
     [["--remote-root", "/tmp/a;rm"], "--remote-root"],
     [["--wait-for-replies", "soon"], "--wait-for-replies"],
-  ])("rejects invalid option %j before invoking ssh or scp", (argv, expected) => {
+  ])("rejects invalid option %j", (argv, expected) => {
     const parsed = parseDeployArgs(argv);
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain(expected);

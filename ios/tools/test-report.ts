@@ -7,10 +7,19 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function testReport(payload: unknown) {
+export function isTargetBundle(
+  node: { nodeType?: unknown; name?: unknown },
+  target: string,
+): boolean {
+  const type = typeof node.nodeType === "string" ? node.nodeType.toLowerCase() : "";
+  if (!type.includes("bundle")) return true;
+  return node.name === target || node.name === `${target}.xctest`;
+}
+
+export function testReport(payload: unknown, target?: string) {
   const cases: Case[] = [];
   function visit(value: unknown) {
-    if (!record(value)) return;
+    if (!record(value) || (target && !isTargetBundle(value, target))) return;
     const children: unknown[] = Array.isArray(value.children) ? value.children : [];
     if (value.nodeType !== "Test Case") return children.forEach(visit);
     const seconds = value.durationInSeconds;
@@ -37,8 +46,8 @@ export function testReport(payload: unknown) {
   return { schemaVersion: 1, runner: "xcresult", counts, cases };
 }
 
-export function writeTestReport(payload: unknown, destination: string) {
-  const report = testReport(payload);
+export function writeTestReport(payload: unknown, destination: string, target?: string) {
+  const report = testReport(payload, target);
   mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, JSON.stringify(report) + "\n");
   const summary = process.env.GITHUB_STEP_SUMMARY;

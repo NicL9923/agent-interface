@@ -201,7 +201,7 @@ export function extractServerRoutesFromSource(src: string, file: string) {
         ? [str(n.arguments[1])!]
         : (loops.get(n.arguments[1]?.name) ?? []);
       const bp = property(n.arguments[2], "before", locals);
-      const beforeRef = bp ? (bp.value?.name ?? "before") : undefined;
+      const beforeRef = bp?.value?.type === "Identifier" ? bp.value.name : undefined;
       for (const key of keys) {
         const sp = key.indexOf(" ");
         if (sp > 0)
@@ -212,7 +212,7 @@ export function extractServerRoutesFromSource(src: string, file: string) {
             file,
             line: lineAt(src, n.start),
             registration: "apiRoute",
-            ...(beforeRef ? { beforeRef, beforeNode: bp?.value } : {}),
+            ...(bp ? { beforeRef, beforeNode: bp.value } : {}),
             handlerNode: n.arguments[3],
           });
       }
@@ -842,7 +842,7 @@ export function traceRoute(
     persistenceCandidates: Candidate[] = [];
   for (const h of serverRoutes.filter((s) => s.key === route.key)) {
     const a = analyzeHandler(h, root),
-      before = h.beforeRef ? a.helpers.find((x) => x.detail?.includes("(before)")) : undefined;
+      before = a.helpers.find((x) => x.detail?.includes("(before)"));
     handlers.push({
       entry: { file: h.file, line: h.line, detail: h.registration },
       ...(before ? { before } : {}),

@@ -141,6 +141,8 @@ describe("static scanners on synthetic repos", () => {
         apiRoute(app, route, { before: checkMem, body: memorySave }, async (req, body) => {
           return save(req.params.id, body);
         });
+      const before = () => signedIn();
+      apiRoute(app, "GET /sample", {before: () => requireCapability("sample")}, async () => ({}));
       app.get("/api/health/ready", async () => ({ ok: true }));
       app.get("/native/sign-in", async () => "ignored outside /api");
     `;
@@ -148,6 +150,7 @@ describe("static scanners on synthetic repos", () => {
     expect(entries.map((e) => `${e.key}:${e.registration}:${e.beforeRef ?? ""}`)).toEqual([
       "PUT /bots/:id/memory/:target:apiRoute:checkMem",
       "PATCH /bots/:id/memory/:target:apiRoute:checkMem",
+      "GET /sample:apiRoute:",
       "GET /health/ready:direct-fastify:",
     ]);
   });

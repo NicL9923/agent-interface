@@ -32,6 +32,7 @@ export function formatCounts(
     const parts: string[] = [];
     if ("files" in counts && counts.files !== undefined) parts.push(`${counts.files} files`);
     if ("tests" in counts && counts.tests !== undefined) parts.push(`${counts.tests} tests`);
+    if (counts.errors) parts.push(`${counts.errors} errors`);
     if (counts.tests_failed) parts.push(`${counts.tests_failed} failed`);
     if (counts.tests_skipped) parts.push(`${counts.tests_skipped} skipped`);
     else if (counts.files_skipped) parts.push(`${counts.files_skipped} files skipped`);

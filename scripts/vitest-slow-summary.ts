@@ -319,14 +319,12 @@ if (import.meta.main) {
       baseline,
       baselinePath: cli.baselinePath ?? null,
     });
-    if (cli.summaryJsonPath) {
-      writeMachineSummary(cli.summaryJsonPath, summary);
-    }
     const markdown = formatSlowFilesSummary(report, {
       shard: cli.shard,
       limit: cli.limit,
       comparison,
     });
+    if (cli.summaryJsonPath) writeMachineSummary(cli.summaryJsonPath, summary);
     if (process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
     } else {

@@ -139,6 +139,8 @@ describe("workflows", () => {
     expect(checks).toContain("--shard=${{ matrix.shard }}/3");
     expect(checks).toContain("restore-keys: vitest-v1-${{ matrix.shard }}-");
     expect(checks).toContain('baseline=(--baseline "$summary")');
+    expect(checks).toContain("success() && steps.timings.outputs.complete == 'true'");
+    expect(checks).toContain("uses: actions/cache/save@");
     expect(checks).toContain('--summary-json "$summary.next"');
     expect(checks).toContain("--shard=${{ matrix.shard }}/2");
     expect(checks).toContain("name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}");
@@ -734,7 +736,6 @@ describe("the iOS classes that block a pull request", () => {
           ),
         writeStderr: (line) => stderr.push(line),
       });
-      vi.unstubAllEnvs();
       expect(stderr.join("")).toContain("Unable to write iOS test timings");
       expect(otherCode).toBe(1);
       expect(stderr.join("")).toContain("OtherTests/testBoom()");
@@ -753,6 +754,7 @@ describe("the iOS classes that block a pull request", () => {
       expect(cli.status).toBe(1);
       expect(cli.stderr).toContain("iOS gate check failed");
     } finally {
+      vi.unstubAllEnvs();
       rmSync(tmp, { recursive: true, force: true });
     }
   });

@@ -372,6 +372,10 @@ function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((name) => typeof name === "string");
 }
 
+function objectRecord(value: unknown) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // Validate every nested field group the comparison reads from on-disk history.
 function isMachineSummary(value: unknown): value is MachineSummary {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -379,8 +383,7 @@ function isMachineSummary(value: unknown): value is MachineSummary {
   return (
     record.schemaVersion === CHECK_REPORT_SCHEMA_VERSION &&
     typeof record.generatedAt === "string" &&
-    typeof record.environment === "object" &&
-    record.environment !== null &&
+    objectRecord(record.environment) &&
     stringList(record.selection?.selectedChecks) &&
     Array.isArray(record.checks) &&
     record.checks.every(
@@ -390,8 +393,8 @@ function isMachineSummary(value: unknown): value is MachineSummary {
         (!c.metrics ||
           (stringList(c.metrics.selection?.selectedProjects) &&
             typeof c.metrics.timing?.durationMs === "number" &&
-            c.metrics.memory != null &&
-            c.metrics.retries != null)),
+            objectRecord(c.metrics.memory) &&
+            objectRecord(c.metrics.retries))),
     )
   );
 }

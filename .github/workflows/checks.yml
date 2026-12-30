@@ -98,13 +98,14 @@ jobs:
         run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile="${RUNNER_TEMP}/vitest-report.json"
       - name: Restore previous shard timings
         if: ${{ !cancelled() }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/vitest-summary.json
           key: vitest-v1-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: vitest-v1-${{ matrix.shard }}-
       - name: Summarize slowest test files
+        id: timings
         if: ${{ !cancelled() }}
         run: |
           summary="${RUNNER_TEMP}/vitest-summary.json"
@@ -113,7 +114,15 @@ jobs:
           node scripts/vitest-slow-summary.ts "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3" --summary-json "$summary.next" "${baseline[@]}"
           if jq -e '.exitCode == 0 and (.totals.incompleteReports == [])' "$summary.next" >/dev/null; then
             mv "$summary.next" "$summary"
+            echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Save successful shard timings
+        if: ${{ success() && steps.timings.outputs.complete == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/vitest-summary.json
+          key: vitest-v1-${{ matrix.shard }}-${{ github.sha }}
 
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.
