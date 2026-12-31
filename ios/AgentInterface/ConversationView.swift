@@ -126,6 +126,16 @@ enum TranscriptEnd: Equatable, Sendable {
     if isAtLatest { return true }
     return self == .pastEnd && (!tracksScrollPhase || !scrollIdle)
   }
+
+  /// Whether a settle step should hop through the last turn to force `LazyVStack` to materialize
+  /// off-screen tail rows before landing on `"latest"`. Only hops on step 0 when unmeasured, away,
+  /// or overshot, or on steps 1–3 when still more than a full viewport away from the end (never
+  /// when only composer or footer clearance separates the last turn from `"latest"`).
+  static func shouldTargetLastTurn(step: Int, end: TranscriptEnd?, remaining: CGFloat, viewport: CGFloat) -> Bool {
+    guard let end else { return step == 0 }
+    if step == 0 { return end == .away || end == .pastEnd }
+    return step < 4 && end == .away && viewport > 0 && remaining > viewport
+  }
 }
 
 /// Consolidated scroll and paging state for `ConversationView`, fenced by `botEpoch` so async
@@ -800,11 +810,13 @@ struct OnDrag: ViewModifier {
   var action: () -> Void
   var beganScrolling: () -> Void = {}
   var interactingChanged: (Bool) -> Void = { _ in }
+  var readerScrollingChanged: (Bool) -> Void = { _ in }
   var idleChanged: (Bool) -> Void = { _ in }
   func body(content: Content) -> some View {
     if #available(iOS 18.0, *) {
       content.onScrollPhaseChange { _, phase in
         interactingChanged(phase == .tracking || phase == .interacting)
+        readerScrollingChanged(phase == .tracking || phase == .interacting || phase == .decelerating)
         idleChanged(phase == .idle)
         if phase == .tracking || phase == .interacting || phase == .animating { beganScrolling() }
         if phase == .interacting { action() }

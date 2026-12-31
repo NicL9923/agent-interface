@@ -241,6 +241,23 @@
                 .merging(extra) { current, _ in current })
             }
           }
+          if environment["AGENT_INTERFACE_UI_LONG_GROUP"] == "1" {
+            let own: [String: Any] = ["id": "native-test", "name": "Local test member"]
+            FixtureProtocol.groupEvents = (1...30).map { i in
+              let isUser = i.isMultiple(of: 2)
+              let text = i == 30
+                ? "Final group message 30."
+                : "Group turn \(i).\n\n" + Array(repeating: "Synthetic group conversation line so the room scrolls across several screens.", count: 3).joined(separator: "\n\n")
+              var event: [String: Any] = [
+                "event_id": "group-ev-\(i)", "seq": i,
+                "kind": isUser ? "message.user" : "message.member",
+                "created_at": 1_790_000_000 + i * 60,
+                "payload": isUser ? ["text": text, "thread_id": "thread-1"] : ["text": text, "thread_id": "thread-1", "member_id": "ranch"],
+              ]
+              if isUser { event["sender"] = own } else { event["actor"] = ["kind": "member", "id": "ranch"] }
+              return event
+            }
+          }
         }
         if environment["AGENT_INTERFACE_UI_LONG_HISTORY"] == "1" {
           // Enough turns for three history pages, with replies tall enough to scroll.
@@ -272,6 +289,26 @@
             }
             rows.append(["id": "rich-reply-\(turn)", "role": "assistant", "text": replyText])
             return rows
+          }
+        }
+        if environment["AGENT_INTERFACE_UI_TALL_TAIL_HISTORY"] == "1" {
+          // Real-world mixed-height chat where the latest turns are tall code/table replies.
+          let codeBlock = "```swift\n" + (1...35).map { "let step\($0) = evaluate(\($0), tag: \"tail-check-\($0)\")" }.joined(separator: "\n") + "\n```"
+          let tableBlock = "| Metric | Value | Notes |\n| --- | --- | --- |\n" + (1...10).map { "| Row \($0) | OK | Measured on morning pass |" }.joined(separator: "\n")
+          FixtureProtocol.messages = (1...25).flatMap { turn -> [[String: Any]] in
+            let isTall = turn > 12
+            let replyText: String
+            if turn == 25 {
+              replyText = "### Final report\n\n" + codeBlock + "\n\n" + tableBlock + "\n\nEnd of final tall reply."
+            } else if isTall {
+              replyText = "### Detail \(turn)\n\n" + (turn.isMultiple(of: 2) ? codeBlock : tableBlock) + "\n\nFinished turn \(turn)."
+            } else {
+              replyText = "Short reply \(turn)."
+            }
+            return [
+              ["id": "tail-prompt-\(turn)", "role": "user", "text": "Tail question \(turn)"],
+              ["id": "tail-reply-\(turn)", "role": "assistant", "text": replyText],
+            ]
           }
         }
         if environment["AGENT_INTERFACE_UI_MIXED_TOOL"] == "1" {

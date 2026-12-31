@@ -611,6 +611,103 @@ import XCTest
       "The reply's last line shows above the message box: \(last.frame), box at \(composer.frame.minY)")
     XCTAssertFalse(app.buttons["jumpToLatest"].exists, "Following the reply leaves nothing new below it")
   }
+
+  func testJumpToLatestRecoversAfterFirstUnreadFindKeyboardAndFastFlick() throws {
+    let app = launch(["LONG_HISTORY": "1", "READ_THROUGH": "reply-45"])
+    let latest = app.staticTexts["Fixture answer 60."]
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 15))
+    let composer = app.descendants(matching: .any)["composerArea"]
+    let transcript = app.scrollViews["conversationTranscript"]
+    let jump = app.buttons["jumpToLatest"]
+
+    // 1. First unread -> Jump to latest
+    let catchUp = app.buttons["catchUpReading"]
+    XCTAssertTrue(catchUp.waitForExistence(timeout: 5), "First unread pill should appear for READ_THROUGH")
+    catchUp.tapWhenReady()
+    XCTAssertTrue(jump.waitForExistence(timeout: 5), "Jump button should appear after First unread")
+    jump.tapWhenReady()
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5), "Jump button should disappear after First unread -> Jump")
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "First unread -> Jump did not land at latest")
+
+    // 2. Find in chat -> Jump to latest
+    app.openBotProfile("Ranch hand")
+    app.buttons["profileFind"].tapWhenReady()
+    let field = app.textFields["findConversation"]
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    field.typeWhenFocused("Fixture question 42")
+    XCTAssertTrue(jump.waitForExistence(timeout: 5), "Jump button should appear after Find")
+    jump.tapWhenReady()
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5), "Jump button should disappear after Find -> Jump")
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "Find -> Jump did not land at latest")
+    app.buttons["Close find"].tapWhenReady()
+
+    // 3. Keyboard open -> scroll up -> Jump to latest
+    let box = app.textViews["messageComposer"]
+    box.tapWhenReady()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    transcript.swipeDown()
+    transcript.swipeDown()
+    XCTAssertTrue(jump.waitForExistence(timeout: 5), "Jump button should appear after scrolling with keyboard open")
+    jump.tapWhenReady()
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5), "Jump button should disappear after keyboard scroll -> Jump")
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "Keyboard scroll -> Jump did not land at latest: latest=\(latest.frame) composer=\(composer.frame)")
+
+    // 4. Fast flick up -> tap Jump to latest immediately
+    let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+    let end = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+    start.press(forDuration: 0.01, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    if jump.exists {
+      jump.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    } else {
+      XCTAssertTrue(jump.waitForExistence(timeout: 5), "Jump button should appear after fast flick")
+      jump.tap()
+    }
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5), "Jump button should disappear after fast-flick -> Jump")
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "Fast-flick -> Jump did not land at latest: latest=\(latest.frame)")
+  }
+
+  func testJumpToLatestLandsAtEndInTallTailMixedHeightHistory() throws {
+    let tail = launch(["TALL_TAIL_HISTORY": "1"])
+    let tailLatest = tail.staticTexts["End of final tall reply."]
+    XCTAssertTrue(tailLatest.waitUntilHittable(timeout: 15), "Tall-tail did not open at latest")
+    let tailTranscript = tail.scrollViews["conversationTranscript"]
+    let tailComposer = tail.descendants(matching: .any)["composerArea"]
+    let tailJump = tail.buttons["jumpToLatest"]
+
+    // Short trip (< 3 * viewport)
+    for _ in 0..<2 { tailTranscript.swipeDown() }
+    XCTAssertTrue(tailJump.waitForExistence(timeout: 5), "Tall-tail 2-swipe: jump button should appear")
+    tailJump.tapWhenReady()
+    XCTAssertTrue(tailJump.waitForDisappearance(timeout: 5), "Tall-tail 2-swipe: jump button should disappear")
+    XCTAssertTrue(waitFor(5) { tailLatest.canTap && tailLatest.frame.maxY <= tailComposer.frame.minY + 4 && tailLatest.frame.maxY > tailComposer.frame.minY - 220 },
+      "Tall-tail 2-swipe jump did not land at latest: latest=\(tailLatest.frame) composer=\(tailComposer.frame)")
+
+    // Evict bottom turns far up, scroll partway back down (< 3 * viewport), then jump
+    for _ in 0..<10 { tailTranscript.swipeDown(velocity: .fast) }
+    for _ in 0..<4 { tailTranscript.swipeUp() }
+    XCTAssertTrue(tailJump.waitForExistence(timeout: 5), "Tall-tail evicted-then-short: jump button should appear")
+    tailJump.tapWhenReady()
+    XCTAssertTrue(tailJump.waitForDisappearance(timeout: 5), "Tall-tail evicted-then-short: jump button should disappear")
+    XCTAssertTrue(waitFor(5) { tailLatest.canTap && tailLatest.frame.maxY <= tailComposer.frame.minY + 4 && tailLatest.frame.maxY > tailComposer.frame.minY - 220 },
+      "Tall-tail evicted-then-short jump did not land at latest: latest=\(tailLatest.frame) composer=\(tailComposer.frame)")
+  }
+
+  func testGroupChatShowsAndExecutesJumpToLatest() throws {
+    let app = XCUIApplication.fixture(["GROUP", "LONG_GROUP", "CAPTURE_GROUP"])
+    let latest = app.staticTexts["Final group message 30."]
+    XCTAssertTrue(latest.waitForExistence(timeout: 15), "Group chat did not open at latest")
+    let jump = app.buttons["groupJumpToLatest"]
+    XCTAssertFalse(jump.exists, "Group jump button should stay hidden when opened at latest")
+    for _ in 0..<4 { app.swipeDown() }
+    XCTAssertTrue(jump.waitForExistence(timeout: 5), "Group jump button did not appear after scrolling up")
+    let composer = app.textFields["groupComposer"]
+    XCTAssertTrue(composer.waitForExistence(timeout: 5))
+    XCTAssertLessThanOrEqual(jump.frame.maxY, composer.frame.minY + 4,
+      "Group jump button must float above the composer: jump=\(jump.frame) composer=\(composer.frame)")
+    jump.tapWhenReady()
+    XCTAssertTrue(jump.waitForDisappearance(timeout: 5), "Group jump button did not disappear after tapping")
+    XCTAssertTrue(latest.waitUntilHittable(timeout: 5), "Group jump did not land on latest message")
+  }
 }
 
 extension XCUIApplication {

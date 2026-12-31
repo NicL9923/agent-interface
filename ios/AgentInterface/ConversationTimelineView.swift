@@ -461,12 +461,17 @@ extension ConversationView {
       return
     }
     // On iOS 18+, `OnDrag` stops following on the reader's own drag, so `LazyVStack` height/offset
-    // jitter never turns off following on launch. iOS 17 has no scroll phase and falls back to position.
+    // jitter never turns off following on launch. Once placed, a non-drag move away from the end
+    // (such as tapping the status bar to scroll to the top) leaves following so "Jump to latest" shows.
     if scroll.mode.isFollowing {
       if #unavailable(iOS 18) {
         if !atLatest && jumpToLatestTask == nil && Date() >= scroll.mode.jumpingUntil { scroll.startReading() }
-      } else if !atLatest && !userInteracting && Date() >= scroll.mode.jumpingUntil && !scroll.placed {
-        settleAtLatest(proxy, restart: false)
+      } else if !atLatest && !userInteracting && jumpToLatestTask == nil && Date() >= scroll.mode.jumpingUntil {
+        if !scroll.placed {
+          settleAtLatest(proxy, restart: false)
+        } else {
+          scroll.startReading()
+        }
       }
     } else if scroll.resumesFollowing(top: next.top, height: next.height, viewport: viewportHeight,
       anchorRoom: anchorRoom, userInteracting: userInteracting)
@@ -615,41 +620,69 @@ extension ConversationView {
     jumpToLatestTask?.cancel()
     jumpToLatestTask = nil
     if visibleMessage != nil { visibleMessage = nil }
+    runJumpToLatest(proxy, glide: false, holdAnchor: false)
+  }
+
+  /// Runs a jump or settle to `"latest"` inside `jumpToLatestTask` so `.scrollPosition(id:)` clears
+  /// before `proxy.scrollTo` runs, optional short-trip glides verify their landing afterward, and
+  /// any user drag cancels the task immediately via `OnDrag`.
+  func runJumpToLatest(_ proxy: ScrollViewProxy, glide: Bool, holdAnchor: Bool) {
     let epoch = scroll.botEpoch
     let token = UUID()
     bookkeeping.settleToken = token
     jumpToLatestTask = Task { @MainActor in
       defer { if bookkeeping.settleToken == token { jumpToLatestTask = nil } }
-      for step in 0..<8 {
-        if step == 0 {
-          await Task.yield()
-        } else {
+      await Task.yield()
+      let stillActive = { holdAnchor ? scroll.mode.pinsSentAnchor : scroll.mode.isFollowing }
+      guard !Task.isCancelled, scroll.botEpoch == epoch, stillActive(), !bookkeeping.userInteracting else { return }
+      if visibleMessage != nil { visibleMessage = nil }
+
+      var scrolledOnce = false
+      if glide {
+        withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
+        scrolledOnce = true
+        // Timer: waits for the 0.3s glide animation before verifying the transcript reached the end.
+        try? await Task.sleep(for: .milliseconds(340))
+        guard !Task.isCancelled, scroll.botEpoch == epoch, stillActive(), !bookkeeping.userInteracting else { return }
+        if viewportHeight > 0, bookkeeping.content.height > 0,
+          bookkeeping.endPosition(viewport: viewportHeight) == .atEnd
+        {
+          if !scroll.atEnd { scroll.atEnd = true }
+          if !holdAnchor && scroll.needsReachedLatest { scroll.reachedLatest() }
+          return
+        }
+      }
+
+      for step in 0..<12 {
+        if step > 0 {
           // Timer: waits roughly two display frames for LazyVStack row measurement to settle.
           try? await Task.sleep(for: .milliseconds(32))
         }
-        guard !Task.isCancelled, scroll.botEpoch == epoch, scroll.mode.isFollowing, !bookkeeping.userInteracting else { return }
+        guard !Task.isCancelled, scroll.botEpoch == epoch, stillActive(), !bookkeeping.userInteracting else { return }
         if visibleMessage != nil { visibleMessage = nil }
 
         let measured = viewportHeight > 0 && bookkeeping.content.height > 0
         let end = measured ? bookkeeping.endPosition(viewport: viewportHeight) : nil
-        if step >= 1, end == .atEnd {
+        if (scrolledOnce || step >= 1), end == .atEnd {
           if !scroll.atEnd { scroll.atEnd = true }
-          if !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
-          if scroll.needsReachedLatest { scroll.reachedLatest() }
+          if !holdAnchor && !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible { scroll.placed = true }
+          if !holdAnchor && scroll.needsReachedLatest { scroll.reachedLatest() }
           return
         }
 
-        // Only hop through `lastTurn` when the bottom is unmeasured, far away, or overshot in blank
-        // space; when already `.atEnd` or `.near`, target `"latest"` directly so the reply never dips
-        // behind the floating composer, then re-verify one frame later that lazy heights held.
-        let needsTailRealization = end == nil || end == .away || end == .pastEnd
-        if (step == 0 && needsTailRealization) || (end == .away && step < 4), let lastTurn = store.turns.last?.id {
+        let remaining = measured ? bookkeeping.remainingToEnd(viewport: viewportHeight) : 0
+        if !holdAnchor,
+          TranscriptEnd.shouldTargetLastTurn(step: step, end: end, remaining: remaining, viewport: viewportHeight),
+          let lastTurn = store.turns.last?.id
+        {
           proxy.scrollTo(lastTurn, anchor: .bottom)
         } else {
           proxy.scrollTo("latest", anchor: .bottom)
         }
+        scrolledOnce = true
       }
-      if viewportHeight > 0, bookkeeping.content.height > 0 {
+
+      if !holdAnchor, viewportHeight > 0, bookkeeping.content.height > 0 {
         let end = bookkeeping.endPosition(viewport: viewportHeight)
         if end.isAtLatest && !scroll.placed && store.conversation != nil && !scroll.earlierEdgeVisible {
           scroll.placed = true
@@ -666,15 +699,11 @@ extension ConversationView {
     if visibleMessage != nil { visibleMessage = nil }
     let hasAnchorRoom = anchorRoom > 0
     scroll.beginJumpToLatest(anchorRoomOpen: hasAnchorRoom, now: Date())
-    // A short trip glides; a long one jumps rather than scrolling through pages of history.
+    // A short placed trip glides; a long or unplaced one jumps rather than scrolling through pages
+    // of unmeasured history. Both verify the landing and settle onto `"latest"` if needed.
     let remaining = bookkeeping.remainingToEnd(viewport: viewportHeight)
-    if remaining >= 0 && remaining < viewportHeight * 3 && !reduceMotion {
-      withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("latest", anchor: .bottom) }
-    } else if hasAnchorRoom {
-      proxy.scrollTo("latest", anchor: .bottom)
-    } else {
-      settleAtLatest(proxy, restart: true)
-    }
+    let glide = remaining >= 0 && remaining < viewportHeight * 3 && !reduceMotion && scroll.placed
+    runJumpToLatest(proxy, glide: glide, holdAnchor: hasAnchorRoom)
     saveReadPosition()
   }
 

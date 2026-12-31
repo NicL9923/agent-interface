@@ -316,6 +316,28 @@ import XCTest
     XCTAssertEqual(bookkeeping.remainingToEnd(viewport: 800), -600)
     XCTAssertEqual(bookkeeping.endPosition(viewport: 800), .pastEnd)
   }
+
+  func testShouldTargetLastTurnOnlyHopsOnStepZeroOrWhenMoreThanAViewportAway() {
+    let cases: [(step: Int, end: TranscriptEnd?, remaining: CGFloat, viewport: CGFloat, expected: Bool, why: String)] = [
+      (0, nil, 0, 800, true, "Unmeasured layout realizes the tail turn on step 0"),
+      (1, nil, 0, 800, false, "After step 0, unmeasured layout targets latest directly"),
+      (0, .away, 180, 800, true, "Step 0 away from bottom realizes the tail turn"),
+      (0, .pastEnd, -200, 800, true, "Step 0 overshot past end realizes the tail turn"),
+      (0, .near, 40, 800, false, "Already near the bottom targets latest directly"),
+      (0, .atEnd, 0, 800, false, "Already at end targets latest directly"),
+      (1, .away, 180, 800, false, "Composer or live-activity clearance below lastTurn must not loop on lastTurn"),
+      (2, .away, 500, 800, false, "Within one viewport of latest targets latest directly"),
+      (1, .away, 1200, 800, true, "Still more than a full viewport away hops through lastTurn again"),
+      (3, .away, 1200, 800, true, "Step 3 still far away hops through lastTurn"),
+      (4, .away, 1200, 800, false, "Step 4 and later always commit to latest"),
+      (1, .away, 1200, 0, false, "Zero viewport never triggers the multi-viewport hop"),
+    ]
+    for c in cases {
+      XCTAssertEqual(
+        TranscriptEnd.shouldTargetLastTurn(step: c.step, end: c.end, remaining: c.remaining, viewport: c.viewport),
+        c.expected, c.why)
+    }
+  }
 }
 
 /// How often the random walk reached each rule's guarded state.

@@ -488,6 +488,8 @@ struct RoomSessionState {
   var atLatestEdge = false
   /// The reader's finger is on the transcript (iOS 18+).
   var readerDragging = false
+  /// Grace window while an explicit jump or send scroll takes over from lingering deceleration ticks.
+  var jumpingUntil: Date = .distantPast
   var suppressPageFollow = false
   var pending: GroupSend?
   /// A fresh message on its way, shown at the end of the transcript until the server's copy arrives.
@@ -508,11 +510,19 @@ struct RoomSessionState {
     self.scope == scope && self.roomId == roomId && self.generation == generation
   }
 
-  mutating func beginSend(_ input: GroupSend) -> Bool {
+  mutating func beginSend(_ input: GroupSend, now: Date = Date()) -> Bool {
     guard sendPhase == .idle else { return false }
     sendPhase = .sending(input)
-    // A retry already shows its saved message on the retry card.
-    echo = pending == nil ? input : nil
+    // A retry already shows its saved message on the retry card and requests no initial scroll,
+    // so preserve following and unseen state until the retry actually succeeds.
+    if pending == nil {
+      echo = input
+      followingLatest = true
+      unseenCount = 0
+      jumpingUntil = now.addingTimeInterval(0.25)
+    } else {
+      echo = nil
+    }
     error = nil
     return true
   }
@@ -595,6 +605,70 @@ struct RoomSessionState {
     if dragging && !atLatestEdge { followingLatest = false }
   }
 
+  /// Starts an explicit jump to the latest message, holding a brief grace window so lingering
+  /// upward deceleration ticks from a prior flick cannot cancel the jump before it scrolls.
+  mutating func beginJumpToLatest(animated: Bool, now: Date = Date()) {
+    unseenCount = 0
+    followingLatest = true
+    jumpingUntil = now.addingTimeInterval(animated ? 0.5 : 0.25)
+  }
+
+  /// An active user drag immediately ends any jump grace window and stops following once away from the end.
+  mutating func userDragged() {
+    jumpingUntil = .distantPast
+    if !atLatestEdge { followingLatest = false }
+  }
+
+  /// Updates edge and following state from `List` scroll geometry. Returns `true` when the reader
+  /// moved upward away from the latest edge (so any in-flight programmatic jump should cancel).
+  /// Content growing below a follower keeps `offsetY` unchanged, so `followingLatest` stays `true`.
+  @discardableResult
+  mutating func scrollGeometryChanged(
+    from previous: GroupScrollMetrics?,
+    to next: GroupScrollMetrics,
+    now: Date = Date()
+  ) -> Bool {
+    atLatestEdge = next.atEnd
+    if next.atEnd {
+      followingLatest = true
+      unseenCount = 0
+      jumpingUntil = .distantPast
+      return false
+    }
+    if now < jumpingUntil { return false }
+    let scrolledUp = previous.map { next.offsetY < $0.offsetY - 1 } ?? false
+    if scrolledUp || readerDragging {
+      followingLatest = false
+      return true
+    }
+    return false
+  }
+
+  /// A scroll that came to rest away from the latest edge without an active jump (such as tapping
+  /// the status bar to scroll to the top) stops following so "Jump to latest" appears.
+  mutating func scrollSettledIdle(jumping: Bool) {
+    if !opening && !jumping && !atLatestEdge && followingLatest {
+      followingLatest = false
+    }
+  }
+
+  /// Next step for `GroupConversationView.settleAtLatest`, ensuring fresh geometry confirms the
+  /// end after scrolling to `"group-end"` rather than trusting stale `atLatestEdge`.
+  enum SettleAction: Equatable, Sendable {
+    case done, lastEvent, end
+  }
+
+  static func nextSettleAction(
+    step: Int,
+    scrolledToEnd: Bool,
+    atLatestEdge: Bool,
+    hasLastEvent: Bool
+  ) -> SettleAction {
+    if scrolledToEnd && atLatestEdge { return .done }
+    if !scrolledToEnd && step == 0 && !atLatestEdge && hasLastEvent { return .lastEvent }
+    return .end
+  }
+
   /// Whether the scroll position shows the transcript's end, allowing `slack` points short of it.
   static func showsLatestEdge(offsetY: CGFloat, visibleHeight: CGFloat, contentHeight: CGFloat, slack: CGFloat = 40) -> Bool {
     offsetY + visibleHeight >= contentHeight - slack
@@ -608,18 +682,35 @@ struct RoomSessionState {
   }
 }
 
+/// Quantized scroll geometry for `GroupConversationView`'s `List` (whole points avoid sub-pixel churn).
+struct GroupScrollMetrics: Equatable, Sendable {
+  var offsetY: CGFloat
+  var visibleHeight: CGFloat
+  var contentHeight: CGFloat
+  var atEnd: Bool
+  init(offsetY: CGFloat, visibleHeight: CGFloat, contentHeight: CGFloat) {
+    let y = offsetY.rounded()
+    let visible = visibleHeight.rounded()
+    let height = contentHeight.rounded()
+    self.offsetY = y
+    self.visibleHeight = visible
+    self.contentHeight = height
+    self.atEnd = RoomSessionState.showsLatestEdge(offsetY: y, visibleHeight: visible, contentHeight: height)
+  }
+}
+
 /// Follows whether the transcript's end is on screen from the scroll geometry (iOS 18+). iOS 17 has no
 /// scroll geometry; there the end row's appearance decides.
 private struct GroupEdgeTracking: ViewModifier {
-  var changed: (Bool) -> Void
+  var changed: (GroupScrollMetrics, GroupScrollMetrics) -> Void
   func body(content: Content) -> some View {
     if #available(iOS 18, *) {
-      content.onScrollGeometryChange(for: Bool.self) { geometry in
-        RoomSessionState.showsLatestEdge(
+      content.onScrollGeometryChange(for: GroupScrollMetrics.self) { geometry in
+        GroupScrollMetrics(
           offsetY: geometry.contentOffset.y,
           visibleHeight: geometry.containerSize.height - geometry.contentInsets.bottom,
           contentHeight: geometry.contentSize.height)
-      } action: { _, atEnd in changed(atEnd) }
+      } action: { old, new in changed(old, new) }
     } else { content }
   }
 }
@@ -638,6 +729,12 @@ struct GroupConversationView: View {
   @State private var draft = GroupDraftStore()
   /// Clears the jump or find highlight. A newer jump replaces it.
   @State private var highlightTask: Task<Void, Never>?
+  /// Settles a jump-to-latest across lazy List rows; cancelled immediately if the reader drags.
+  @State private var jumpTask: Task<Void, Never>?
+  @State private var jumpToken = UUID()
+  /// True only while a finger is touching/dragging the list (not during coasting deceleration),
+  /// so an explicit Jump to latest interrupts deceleration while a real touch still yields to the user.
+  @State private var readerTouching = false
   @FocusState private var findFocused: Bool
   @State private var visible = false
   @FocusState private var composerFocused: Bool
@@ -754,9 +851,22 @@ struct GroupConversationView: View {
       // A fresh list once the first pages land, so `.initialOffset` puts Frame 0 at the latest message.
       .id(shown)
       .transcriptInitialBottomAnchor()
-      .modifier(GroupEdgeTracking { atEnd in if session.atLatestEdge != atEnd { session.reachedLatestEdge(atEnd) } })
-      .modifier(OnDrag(action: {}, interactingChanged: { dragging in
-        if session.readerDragging != dragging { session.readerDragChanged(dragging) }
+      .modifier(GroupEdgeTracking { old, new in
+        let needsUpdate = session.atLatestEdge != new.atEnd
+          || (session.followingLatest && !new.atEnd && new.offsetY < old.offsetY - 1)
+        if needsUpdate, session.scrollGeometryChanged(from: old, to: new) {
+          jumpTask?.cancel(); jumpTask = nil
+        }
+      })
+      .modifier(OnDrag(action: {
+        session.userDragged()
+        jumpTask?.cancel(); jumpTask = nil
+      }, interactingChanged: { touching in
+        readerTouching = touching
+      }, readerScrollingChanged: { scrolling in
+        if session.readerDragging != scrolling { session.readerDragChanged(scrolling) }
+      }, idleChanged: { idle in
+        if idle { session.scrollSettledIdle(jumping: jumpTask != nil) }
       }))
       .scrollDismissesKeyboard(.interactively)
       // A short room cannot be dragged, so a tap on the transcript puts the keyboard away too. It runs
@@ -807,7 +917,7 @@ struct GroupConversationView: View {
       }
     }
     .onAppear { visible = true }
-    .onDisappear { visible = false; draft.flush() }
+    .onDisappear { visible = false; jumpTask?.cancel(); jumpTask = nil; draft.flush() }
     .onChange(of: scenePhase) { _, phase in if phase != .active { draft.flush() } }
     .onChange(of: store.keyboardCommand) { _, command in
       guard visible, !session.isMissing, let command else { return }
@@ -835,6 +945,8 @@ struct GroupConversationView: View {
         fresh.pending = try? JSONDecoder().decode(GroupSend.self, from: data)
       }
       highlightTask?.cancel(); highlightTask = nil
+      jumpTask?.cancel(); jumpTask = nil
+      readerTouching = false
       draft.open(key: currentKey + ":draft")
       session = fresh
       // The log pages forward from the oldest event, so a long room reads its newer pages before it
@@ -853,7 +965,9 @@ struct GroupConversationView: View {
     .onChange(of: messages.last?.id) { _, _ in
       if !session.opening && session.followingLatest && !session.suppressPageFollow { scrollToLatest(proxy) }
     }
-    .onChange(of: session.sentScrollRequest) { _, request in if request != nil { scrollToLatest(proxy) } }
+    .onChange(of: session.sentScrollRequest) { _, request in
+      if request != nil && session.followingLatest { scrollToLatest(proxy) }
+    }
     // The keyboard rising shortens the transcript; a reader at the latest message stays there.
     .onChange(of: composerFocused) { _, focused in if focused && session.followingLatest && !session.opening { scrollToLatest(proxy) } }
     }
@@ -919,15 +1033,55 @@ struct GroupConversationView: View {
     .transition(.opacity)
   }
   private func jumpToLatest(_ proxy: ScrollViewProxy) {
-    session.unseenCount = 0
-    session.followingLatest = true
+    let animated = !reduceMotion
+    session.beginJumpToLatest(animated: animated)
     highlightTask?.cancel(); highlightTask = nil
-    Task { @MainActor in
-      if reduceMotion { proxy.scrollTo("group-end", anchor: .bottom) }
-      else { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("group-end", anchor: .bottom) } }
+    settleAtLatest(proxy, animated: animated)
+  }
+  private func settleAtLatest(_ proxy: ScrollViewProxy, animated: Bool) {
+    jumpTask?.cancel()
+    jumpTask = nil
+    let gen = session.generation
+    let token = UUID()
+    jumpToken = token
+    jumpTask = Task { @MainActor in
+      defer { if jumpToken == token { jumpTask = nil } }
+      await Task.yield()
+      guard !Task.isCancelled, session.generation == gen, session.followingLatest, !readerTouching else { return }
+      var scrolledToEnd = false
+      if animated {
+        withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("group-end", anchor: .bottom) }
+        scrolledToEnd = true
+        // Timer: waits for the 0.3s glide animation before verifying the list reached the end.
+        try? await Task.sleep(for: .milliseconds(340))
+      }
+      for step in 0..<8 {
+        if step > 0 {
+          // Timer: waits roughly two display frames for List row measurement and geometry to settle.
+          try? await Task.sleep(for: .milliseconds(32))
+        }
+        guard !Task.isCancelled, session.generation == gen, session.followingLatest, !readerTouching else { return }
+        switch RoomSessionState.nextSettleAction(
+          step: step,
+          scrolledToEnd: scrolledToEnd,
+          atLatestEdge: session.atLatestEdge,
+          hasLastEvent: filteredTranscript.last != nil)
+        {
+        case .done:
+          return
+        case .lastEvent:
+          if let lastId = filteredTranscript.last?.id {
+            proxy.scrollTo(lastId, anchor: .bottom)
+          }
+        case .end:
+          proxy.scrollTo("group-end", anchor: .bottom)
+          scrolledToEnd = true
+        }
+      }
     }
   }
   private func jumpToEvent(_ eventId: String, proxy: ScrollViewProxy) {
+    jumpTask?.cancel(); jumpTask = nil
     if session.filterThreadId != nil && !filteredTranscript.contains(where: { $0.id == eventId }) {
       session.filterThreadId = nil
     }
@@ -963,7 +1117,7 @@ struct GroupConversationView: View {
     AccessibilityNotification.Announcement("Quoted in your message.").post()
   }
   private func scrollToLatest(_ proxy: ScrollViewProxy) {
-    Task { @MainActor in proxy.scrollTo("group-end", anchor: .bottom) }
+    settleAtLatest(proxy, animated: false)
   }
   private var composer: some View {
     GroupComposerView(
@@ -1311,6 +1465,7 @@ struct GroupConversationView: View {
     await load()
     guard isCurrent() else { return }
     session.echo = nil
+    if !fresh { session.beginJumpToLatest(animated: false) }
     session.sentScrollRequest = UUID()
   }
   private func stop() async {
