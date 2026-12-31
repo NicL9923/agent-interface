@@ -216,6 +216,122 @@ import XCTest
     XCTAssertTrue(RoomSessionState.showsLatestEdge(offsetY: 0, visibleHeight: 600, contentHeight: 300), "A short room is always at its end")
   }
 
+  func testIdleScrollAwayFromEndStopsFollowingUnlessOpeningOrJumping() {
+    var session = RoomSessionState(scope: "s", roomId: "room-1", generation: 1, opening: true)
+    session.followingLatest = true
+    session.atLatestEdge = false
+    session.scrollSettledIdle(jumping: false)
+    XCTAssertTrue(session.followingLatest, "Opening rooms keep following until first placement finishes")
+
+    session.finishOpening()
+    session.atLatestEdge = false
+    session.scrollSettledIdle(jumping: true)
+    XCTAssertTrue(session.followingLatest, "An in-flight jump to latest stays following")
+
+    session.scrollSettledIdle(jumping: false)
+    XCTAssertFalse(session.followingLatest, "A non-drag scroll (such as a status-bar tap) that rests away from the end reveals Jump to latest")
+
+    session.reachedLatestEdge(true)
+    session.scrollSettledIdle(jumping: false)
+    XCTAssertTrue(session.followingLatest, "Resting at the latest edge keeps following")
+  }
+
+  func testScrollGeometryDistinguishesUpwardScrollFromContentGrowthBelow() {
+    var session = RoomSessionState(scope: "s", roomId: "room-1", generation: 1)
+    session.finishOpening()
+    let atEnd = GroupScrollMetrics(offsetY: 5934, visibleHeight: 743, contentHeight: 6696)
+    XCTAssertTrue(atEnd.atEnd)
+    XCTAssertFalse(session.scrollGeometryChanged(from: nil, to: atEnd))
+    XCTAssertTrue(session.followingLatest)
+    XCTAssertTrue(session.atLatestEdge)
+
+    // Content grows below while offsetY stays put: keep following.
+    let grew = GroupScrollMetrics(offsetY: 5934, visibleHeight: 743, contentHeight: 6950)
+    XCTAssertFalse(grew.atEnd)
+    XCTAssertFalse(session.scrollGeometryChanged(from: atEnd, to: grew))
+    XCTAssertTrue(session.followingLatest, "Content growing below a follower must keep following")
+
+    // Reader scrolls upward (offsetY drops) even without scroll-phase drag callbacks.
+    let scrolledUp = GroupScrollMetrics(offsetY: 3226, visibleHeight: 743, contentHeight: 6950)
+    XCTAssertTrue(session.scrollGeometryChanged(from: grew, to: scrolledUp), "Upward scroll cancels in-flight jump")
+    XCTAssertFalse(session.followingLatest, "Scrolling upward leaves following so Jump to latest appears")
+    XCTAssertFalse(session.atLatestEdge)
+
+    // Returning to the latest edge resumes following and clears unseen count.
+    session.unseenCount = 3
+    let returned = GroupScrollMetrics(offsetY: 6207, visibleHeight: 743, contentHeight: 6950)
+    XCTAssertTrue(returned.atEnd)
+    XCTAssertFalse(session.scrollGeometryChanged(from: scrolledUp, to: returned))
+    XCTAssertTrue(session.followingLatest)
+    XCTAssertEqual(session.unseenCount, 0)
+  }
+
+  func testBeginSendRestoresFollowingAndClearsUnseenOnlyForFreshSends() {
+    var fresh = RoomSessionState(scope: "s", roomId: "room-1", generation: 1)
+    fresh.finishOpening()
+    fresh.followingLatest = false
+    fresh.unseenCount = 4
+    let send = GroupSend(requestId: "r-send", threadId: "", text: "Count me in")
+    XCTAssertTrue(fresh.beginSend(send))
+    XCTAssertTrue(fresh.followingLatest, "Fresh send while scrolled up restores following so the echo scrolls into view")
+    XCTAssertEqual(fresh.unseenCount, 0)
+
+    var retry = RoomSessionState(scope: "s", roomId: "room-1", generation: 1)
+    retry.finishOpening()
+    retry.pending = send
+    retry.followingLatest = false
+    retry.unseenCount = 4
+    XCTAssertTrue(retry.beginSend(send))
+    XCTAssertFalse(retry.followingLatest, "Retry requests no initial scroll, so failing preserves history position and Jump button")
+    XCTAssertEqual(retry.unseenCount, 4, "Retry preserves unseen count until it actually succeeds and scrolls")
+  }
+
+  func testJumpToLatestGraceWindowSurvivesLingeringUpwardDecelerationUntilNewDragOrExpiry() {
+    var session = RoomSessionState(scope: "s", roomId: "room-1", generation: 1)
+    session.finishOpening()
+    session.followingLatest = false
+    session.readerDragging = true
+    let now = Date(timeIntervalSince1970: 1_000)
+    session.beginJumpToLatest(animated: false, now: now)
+    XCTAssertTrue(session.followingLatest)
+
+    // Lingering upward deceleration tick before the settle task issues its scroll must not cancel the jump.
+    let prev = GroupScrollMetrics(offsetY: 3200, visibleHeight: 743, contentHeight: 6696)
+    let lingering = GroupScrollMetrics(offsetY: 3150, visibleHeight: 743, contentHeight: 6696)
+    XCTAssertFalse(session.scrollGeometryChanged(from: prev, to: lingering, now: now.addingTimeInterval(0.05)))
+    XCTAssertTrue(session.followingLatest, "Residual deceleration tick inside grace window keeps jump active")
+
+    // Once the grace window expires, upward scrolling cancels and stops following again.
+    let laterUp = GroupScrollMetrics(offsetY: 3000, visibleHeight: 743, contentHeight: 6696)
+    XCTAssertTrue(session.scrollGeometryChanged(from: lingering, to: laterUp, now: now.addingTimeInterval(0.3)))
+    XCTAssertFalse(session.followingLatest)
+
+    // An explicit user drag away from the end clears the grace window and stops following immediately.
+    session.atLatestEdge = false
+    session.beginJumpToLatest(animated: true, now: now)
+    session.userDragged()
+    XCTAssertFalse(session.followingLatest)
+    XCTAssertEqual(session.jumpingUntil, .distantPast)
+  }
+
+  func testNextSettleActionVerifiesFreshGeometryAfterTargetingEnd() {
+    let cases: [(step: Int, scrolledToEnd: Bool, atEnd: Bool, hasLast: Bool, expected: RoomSessionState.SettleAction, why: String)] = [
+      (0, false, true, true, .end, "Stale atLatestEdge on send targets group-end directly, never skipping or hopping back to the previous event"),
+      (1, true, true, true, .done, "Fresh geometry atLatestEdge after targeting group-end completes settle"),
+      (1, true, false, true, .end, "Fresh geometry not yet at end retries group-end"),
+      (0, false, false, true, .lastEvent, "Far from end realizes the last event on step 0 first"),
+      (1, false, true, true, .end, "After realizing lastEvent, step 1 still commits to group-end before finishing"),
+      (0, false, false, false, .end, "Empty transcript targets group-end directly"),
+      (0, true, true, true, .done, "Animated glide that already landed at end finishes immediately"),
+      (0, true, false, true, .end, "Animated glide that stopped short targets group-end directly"),
+    ]
+    for c in cases {
+      XCTAssertEqual(
+        RoomSessionState.nextSettleAction(step: c.step, scrolledToEnd: c.scrolledToEnd, atLatestEdge: c.atEnd, hasLastEvent: c.hasLast),
+        c.expected, c.why)
+    }
+  }
+
   // MARK: Draft saving
 
   func testDraftSavesOnceTypingPausesAndAtOnceWhenLeavingTheRoom() async throws {
