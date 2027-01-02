@@ -580,14 +580,12 @@ export class NativeRoutineRepository {
 
   /** The saved accounts that enabled routines need a model from. A script-only routine needs none. */
   credentialIdsInUse(): string[] {
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT b.credential_id AS id FROM native_routines r
-         JOIN managed_bots b ON b.id=r.bot_id
-         WHERE r.enabled=1 AND trim(r.prompt)<>'' AND b.archived_at IS NULL AND b.credential_id IS NOT NULL`,
-      )
-      .all() as { id: string }[];
-    return rows.map((row) => row.id);
+    const sql = `WITH active AS (SELECT b.credential_id,coalesce(b.fallbacks,(SELECT fallbacks FROM household_routing)) AS backups
+        FROM managed_bots b JOIN native_routines r ON b.id=r.bot_id
+        WHERE r.enabled=1 AND trim(r.prompt)<>'' AND b.archived_at IS NULL)
+      SELECT credential_id AS id FROM active
+      UNION SELECT json_extract(value,'$.credentialId') FROM active,json_each(active.backups)`;
+    return (this.db.prepare(sql).all() as { id: string }[]).map((row) => row.id);
   }
 
   assertRoutineGroupDeliveryAllowed(

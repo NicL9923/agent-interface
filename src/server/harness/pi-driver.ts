@@ -40,6 +40,7 @@ import {
   spawnHarnessProcess,
 } from "./process-spawn.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
+import { fallbackModelProviders, providerName } from "./pi-models.js";
 import { createModelCache } from "./model-cache.js";
 
 export interface PiDriverOptions {
@@ -70,99 +71,44 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
 const STDOUT_DRAIN_AFTER_EXIT_MS = 250;
 
-export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
-export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
-
-/**
- * Maps WildBots reasoning levels (`none`..`ultra`) onto Pi's `--thinking` levels.
- * Pi 0.79 tops out at `xhigh`, so `max` and `ultra` clamp to it. Unknown values send no flag
- * so Pi keeps the model's own default.
- */
-export function piThinkingLevel(reasoning: string | undefined): PiThinkingLevel | undefined {
-  if (reasoning === undefined) return undefined;
-  const value = reasoning.trim().toLowerCase();
-  if (value === "none" || value === "off" || value === "disabled") return "off";
-  if (value === "max" || value === "ultra") return "xhigh";
-  return PI_THINKING_LEVELS.find((level) => level === value);
-}
-
-const PROVIDER_NAMES: Record<string, string> = {
-  anthropic: "Anthropic",
-  google: "Google Gemini",
-  "google-vertex": "Google Vertex",
-  ollama: "Ollama",
-  openai: "OpenAI",
-  "openai-codex": "OpenAI Codex",
-  openrouter: "OpenRouter",
-  xai: "xAI",
-};
-
-function providerName(id: string): string {
-  return (
-    PROVIDER_NAMES[id] ??
-    id
-      .split(/[-_]/)
-      .filter(Boolean)
-      .map((part) => (part[0]?.toUpperCase() ?? "") + part.slice(1))
-      .join(" ")
-  );
-}
-
-/** Shown when Pi cannot report its configured models (not installed, crashed, or timed out). */
-export const PI_FALLBACK_CATALOG: ReadonlyArray<{
-  provider: string;
-  models: ReadonlyArray<{ id: string; name: string }>;
-}> = [
-  {
-    provider: "openrouter",
-    models: [
-      { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5 (OpenRouter)" },
-      { id: "openai/gpt-5", name: "GPT-5 (OpenRouter)" },
-      { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro (OpenRouter)" },
-    ],
-  },
-  {
-    provider: "google",
-    models: [
-      { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-      { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
-    ],
-  },
-  {
-    provider: "anthropic",
-    models: [
-      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
-      { id: "claude-opus-4-1", name: "Claude Opus 4.1" },
-    ],
-  },
-  {
-    provider: "openai",
-    models: [
-      { id: "gpt-5", name: "GPT-5" },
-      { id: "gpt-5-mini", name: "GPT-5 mini" },
-    ],
-  },
-  { provider: "ollama", models: [{ id: "llama3.1", name: "Llama 3.1 (Ollama)" }] },
-];
-
-function fallbackModelProviders(warning: string): ModelProvider[] {
-  return PI_FALLBACK_CATALOG.map((entry) => ({
-    id: entry.provider,
-    name: providerName(entry.provider),
-    authenticated: false,
-    warning,
-    models: entry.models.map((model) => ({ ...model, available: false })),
-  }));
-}
-
-const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
-  "none",
+export const PI_THINKING_LEVELS = [
+  "off",
   "minimal",
   "low",
   "medium",
   "high",
   "xhigh",
-];
+  "max",
+] as const;
+export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+
+/** Normalize the requested level before checking the active model's capabilities. */
+export function piThinkingLevel(reasoning: string | undefined): PiThinkingLevel | undefined {
+  if (reasoning === undefined) return undefined;
+  const value = reasoning.trim().toLowerCase();
+  if (value === "none" || value === "off" || value === "disabled") return "off";
+  if (value === "ultra") return "max";
+  return PI_THINKING_LEVELS.find((level) => level === value);
+}
+
+/** Pi opts models into xhigh and max explicitly. A null mapping disables any level. */
+function supportedThinkingLevels(model: unknown): PiThinkingLevel[] {
+  if (recordField(model, "reasoning") !== true) return [];
+  const map = recordField(model, "thinkingLevelMap");
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = recordField(map, level);
+    return level === "xhigh" || level === "max" ? typeof mapped === "string" : mapped !== null;
+  });
+}
+
+function modelThinkingLevel(model: unknown, reasoning?: string): PiThinkingLevel | undefined {
+  const requested = piThinkingLevel(reasoning);
+  if (!requested) return undefined;
+  const levels = supportedThinkingLevels(model);
+  // Match Pi's clampThinkingLevel for saved settings and cross-model fallbacks.
+  const index = PI_THINKING_LEVELS.indexOf(requested);
+  return levels.find((level) => PI_THINKING_LEVELS.indexOf(level) >= index) ?? levels.at(-1);
+}
 
 /** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 export function piModelProviders(models: unknown): ModelProvider[] {
@@ -178,21 +124,19 @@ export function piModelProviders(models: unknown): ModelProvider[] {
       byProvider.set(provider, entry);
     }
     if (entry.models.some((existing) => existing.id === id)) continue;
+    const levels = supportedThinkingLevels(model).map<ReasoningLevel>((level) =>
+      level === "off" ? "none" : level,
+    );
     entry.models.push({
       id,
       name: recordString(model, "name") || id,
       available: true,
-      // Pi reports whether a model thinks; its levels map onto WildBots reasoning names.
-      ...(recordField(model, "reasoning") === true
-        ? { reasoning: { levels: [...PI_REASONING_LEVELS] } }
-        : {}),
+      // An explicit empty list distinguishes non-reasoning models from those with unknown support.
+      ...(typeof recordField(model, "reasoning") === "boolean" ? { reasoning: { levels } } : {}),
     });
   }
   return [...byProvider.values()];
 }
-
-// ---------------------------------------------------------------------------------------------
-// Record helpers
 
 type PiRecord = Record<string, unknown>;
 
@@ -243,15 +187,12 @@ function summarizeError(error: unknown): string {
 export class PiRpcError extends Error {
   constructor(
     readonly operation: string,
-    detail?: string,
+    readonly detail?: string,
   ) {
     super(`Pi RPC ${operation} failed${detail === undefined ? "" : `: ${detail}`}.`);
     this.name = "PiRpcError";
   }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Process plumbing
 
 interface PendingRequest {
   command: string;
@@ -702,9 +643,6 @@ export default async function wildbotsBridge(pi: ExtensionAPI) {
 }
 `;
 
-// ---------------------------------------------------------------------------------------------
-// Session
-
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const CONFIRM_YES = new Set(["allow", "yes", "y", "true", "approve", "accept", "confirm", "ok"]);
 
@@ -739,14 +677,12 @@ interface ActiveTurn {
 /** How long after a run to ask Pi older than 0.80.4, which never says it settled, if it is idle. */
 const SETTLE_PROBE_MS = 1_000;
 
-interface PiSessionInit {
+interface PiSessionInit extends Omit<
+  PiRpcProcessOptions,
+  "cwd" | "osUser" | "onRecord" | "onExit"
+> {
   spec: HarnessSessionSpec;
-  command: string;
-  args: string[];
-  env: ChildEnv;
-  trustedInternalEnv?: Record<string, string> | undefined;
   tempDir: string | undefined;
-  requestTimeoutMs: number;
   terminationGraceMs: number;
   settleProbeMs: number;
   onFinalized: (session: PiHarnessSession) => void;
@@ -760,6 +696,9 @@ class PiHarnessSession implements HarnessSession {
   private backlog: HarnessEvent[] | undefined = [];
   private readonly rpc: PiRpcProcess;
   private turn: ActiveTurn | undefined;
+  private compactions = 0;
+  private compacting = false;
+  private releasePrompt: (() => void) | undefined;
   private readonly questions = new Map<string, PendingQuestion>();
   private closing = false;
   private closed = false;
@@ -769,13 +708,9 @@ class PiHarnessSession implements HarnessSession {
   constructor(private readonly init: PiSessionInit) {
     this.id = init.spec.sessionKey;
     this.rpc = new PiRpcProcess({
-      command: init.command,
-      args: init.args,
+      ...init,
       cwd: init.spec.cwd,
-      env: init.env,
-      trustedInternalEnv: init.trustedInternalEnv,
       osUser: init.spec.osUser,
-      requestTimeoutMs: init.requestTimeoutMs,
       onRecord: (record) => this.handleRecord(record),
       onExit: (detail) => void this.handleExit(detail),
     });
@@ -785,21 +720,23 @@ class PiHarnessSession implements HarnessSession {
     const { spec } = this.init;
     const state = await this.rpc.request({ type: "get_state" });
     // A resumed session restores its saved model; re-apply the requested one when they differ.
-    const model = recordField(state, "model");
+    let model = recordField(state, "model");
+    let currentThinking = recordString(state, "thinkingLevel");
     if (spec.provider !== undefined && spec.model.length > 0) {
       const current = `${recordString(model, "provider")}/${recordString(model, "id")}`;
       if (current !== `${spec.provider}/${spec.model}`) {
-        const applied = await this.rpc.request({
+        model = await this.rpc.request({
           type: "set_model",
           provider: spec.provider,
           modelId: spec.model,
         });
-        this.contextWindow = recordNumber(applied, "contextWindow");
+        currentThinking = undefined;
       }
     }
-    this.contextWindow ??= recordNumber(model, "contextWindow") || undefined;
-    const thinking = piThinkingLevel(spec.reasoning);
-    if (thinking !== undefined && recordString(state, "thinkingLevel") !== thinking) {
+    this.contextWindow = recordNumber(model, "contextWindow") || undefined;
+    // Defer the level until Pi reports what the effective model accepts, including on resume.
+    const thinking = modelThinkingLevel(model, spec.reasoning);
+    if (thinking !== undefined && currentThinking !== thinking) {
       await this.rpc.request({ type: "set_thinking_level", level: thinking });
     }
     const providerSessionId =
@@ -834,7 +771,6 @@ class PiHarnessSession implements HarnessSession {
         `Pi turn ${this.turn.turnId} is still running; Pi does not support steering.`,
       );
     }
-    const { message, images } = await buildPromptPayload(input);
     const turn: ActiveTurn = {
       turnId: input.turnId,
       started: false,
@@ -853,11 +789,33 @@ class PiHarnessSession implements HarnessSession {
     };
     this.turn = turn;
     try {
-      await this.rpc.request({
-        type: "prompt",
-        message,
-        ...(images.length === 0 ? {} : { images }),
-      });
+      const { message, images } = await buildPromptPayload(input);
+      const prompt = { type: "prompt", message, ...(images.length ? { images } : {}) };
+      // An extension can compact between turns or race a prompt still in the pipe.
+      for (;;) {
+        while (this.compacting && this.turn === turn && !turn.interruptRequested) {
+          await new Promise<void>((resolve) => {
+            this.releasePrompt = resolve;
+          });
+          this.releasePrompt = undefined;
+        }
+        if (this.turn !== turn || this.closing) return;
+        if (turn.interruptRequested) return this.finishTurn(turn);
+        const before = this.compactions;
+        try {
+          await this.rpc.request(prompt);
+          return;
+        } catch (error) {
+          if (
+            before === this.compactions ||
+            turn.started ||
+            !(error instanceof PiRpcError) ||
+            error.operation !== "prompt" ||
+            !error.detail?.startsWith("Cannot submit a prompt while compaction is in progress")
+          )
+            throw error;
+        }
+      }
     } catch (error) {
       if (this.turn === turn) this.turn = undefined;
       throw error;
@@ -876,6 +834,7 @@ class PiHarnessSession implements HarnessSession {
     const turn = this.turn;
     if (turn === undefined || (turnId !== undefined && turnId !== turn.turnId)) return;
     turn.interruptRequested = true;
+    if (this.releasePrompt) return this.releasePrompt();
     // Before 0.80.4 an abort leaves a pending retry to go ahead.
     if (turn.betweenRuns) await this.rpc.request({ type: "abort_retry" }).catch(() => undefined);
     if (this.turn !== turn) return;
@@ -897,6 +856,7 @@ class PiHarnessSession implements HarnessSession {
   private handleExit(detail: string): Promise<void> {
     this.exitHandled ??= (async () => {
       this.closed = true;
+      this.releasePrompt?.();
       this.init.onFinalized(this);
       const turn = this.turn;
       this.turn = undefined;
@@ -905,46 +865,40 @@ class PiHarnessSession implements HarnessSession {
       if (this.init.tempDir !== undefined) {
         await rm(this.init.tempDir, { recursive: true, force: true }).catch(() => undefined);
       }
-      if (this.closing) {
-        if (turn !== undefined) {
-          this.emit({
-            type: "turn.completed",
-            turnId: turn.turnId,
-            text: turn.streaming || turn.text,
-            stopReason: "interrupted",
-          });
+      if (turn) {
+        const turnId = turn.turnId;
+        if (this.closing) {
+          const text = turn.streaming || turn.text;
+          this.emit({ type: "turn.completed", turnId, text, stopReason: "interrupted" });
+        } else {
+          const message = `Pi stopped unexpectedly: ${detail}.`;
+          this.emit({ type: "turn.failed", turnId, message });
         }
-        this.emit({ type: "session.closed", reason: "closed", unexpected: false });
-        return;
       }
-      if (turn !== undefined) {
-        this.emit({
-          type: "turn.failed",
-          turnId: turn.turnId,
-          message: `Pi stopped unexpectedly: ${detail}.`,
-        });
-      }
-      this.emit({ type: "session.closed", reason: detail, unexpected: true });
+      const reason = this.closing ? "closed" : detail;
+      this.emit({ type: "session.closed", reason, unexpected: !this.closing });
     })();
     return this.exitHandled;
   }
 
   private handleRecord(record: PiRecord): void {
     const type = recordString(record, "type");
-    if (type === "extension_ui_request") {
-      this.handleUiRequest(record);
-      return;
-    }
-    if (this.turn) this.trackRuns(this.turn, type, record["willRetry"]);
-    // An aborted or failed compaction has no result. Older Pi releases prefix it with "auto_".
-    if (
-      (type === "compaction_end" || type === "auto_compaction_end") &&
-      isRecord(record["result"])
-    ) {
-      this.emit({ type: "context.compacted", ...(this.turn && { turnId: this.turn.turnId }) });
-      return;
-    }
+    if (type === "extension_ui_request") return this.handleUiRequest(record);
     const turn = this.turn;
+    if (turn) this.trackRuns(turn, type, record["willRetry"]);
+    if (type === "compaction_start" || type === "auto_compaction_start") {
+      this.compactions++;
+      this.compacting = true;
+    }
+    if (type === "compaction_end" || type === "auto_compaction_end") {
+      this.compacting = false;
+      this.releasePrompt?.();
+      // Even aborted compactions unblock prompts, but only successful ones have a result.
+      if (isRecord(record["result"])) {
+        this.emit({ type: "context.compacted", ...(turn?.started && { turnId: turn.turnId }) });
+        return;
+      }
+    }
     if (turn === undefined) return; // Other activity outside a WildBots turn.
     switch (type) {
       case "agent_start":
@@ -1191,10 +1145,7 @@ function uiResponse(pending: PendingQuestion, answer: string | undefined): PiRec
   return { value: answer };
 }
 
-async function buildPromptPayload(input: HarnessTurnInput): Promise<{
-  message: string;
-  images: Array<{ type: "image"; data: string; mimeType: string }>;
-}> {
+async function buildPromptPayload(input: HarnessTurnInput) {
   const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
@@ -1206,9 +1157,6 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
     files.length === 0 ? input.text : `${input.text}\n\nAttached files:\n${files.join("\n")}`;
   return { message, images };
 }
-
-// ---------------------------------------------------------------------------------------------
-// Driver
 
 const CAPABILITIES: HarnessDriverCapabilities = {
   nativeSteering: false,
@@ -1241,6 +1189,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       timeoutMs: probeTimeoutMs,
       maxBytes: DEFAULT_CLI_PROBE_MAX_BYTES,
       label: "Pi CLI",
+      minimum: "0.84.3",
       streams: "stdout",
       parseVersion: (output) => /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/.exec(output)?.[0],
       includeVersionOnNonZero: true,
@@ -1290,16 +1239,17 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     });
   }
 
-  function invalidateModels(cacheKey?: string): void {
-    modelCache.invalidate(cacheKey);
-  }
-
   async function openSession(spec: HarnessSessionSpec): Promise<HarnessSession> {
     const otherUser = otherHarnessUser(spec.osUser);
     if (otherUser && !options.allowUserSwitch) {
       throw new Error(
         `The Pi driver cannot run as OS user ${spec.osUser}; it runs as ${os.userInfo().username}.`,
       );
+    }
+    // Old releases persist set_thinking_level globally. Saved bots can bypass the model picker.
+    if (piThinkingLevel(spec.reasoning)) {
+      const result = await probe();
+      if (!result.available) throw new Error(result.reason);
     }
     const mcpServers = spec.mcpServers ?? [];
     // With no tools there is nothing for the MCP and approval bridge to do.
@@ -1316,8 +1266,6 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
     if (spec.provider !== undefined) args.push("--provider", spec.provider);
     if (spec.model.length > 0) args.push("--model", spec.model);
-    const thinking = piThinkingLevel(spec.reasoning);
-    if (thinking !== undefined) args.push("--thinking", thinking);
     // Cross-user spawns must never inherit ambient server environment variables.
     let env = otherUser
       ? childEnv({ inherit: "nothing", values: spec.env })
@@ -1391,7 +1339,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     capabilities: CAPABILITIES,
     probe,
     listModels,
-    invalidateModels,
+    invalidateModels: (key) => modelCache.invalidate(key),
     auth: {
       validateKey: (key, signal, vendor = "openrouter") => checkVendorKey(vendor, key, signal),
     },

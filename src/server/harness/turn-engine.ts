@@ -136,7 +136,6 @@ export type ActiveTurn = {
   driver: HarnessDriver;
   model: string;
   sessionId?: string;
-  fallbackAttempted?: boolean;
   resumedSession?: boolean;
   resumeFallbackAttempted?: boolean;
   syncedSnapshot?: DynamicContextSnapshot;
@@ -614,7 +613,7 @@ export function createTurnEngine({
         ? { tasksHash: turn.syncedSnapshot.tasksHash }
         : {}),
       seenRunIds,
-      persist: !turn.fallbackAttempted,
+      persist: !turn.target?.isFallback,
     });
   }
 
@@ -703,7 +702,7 @@ export function createTurnEngine({
     }
     changed(botId);
     rosterChanged();
-    if (kind === "completed" && backgroundMaintenance && !turn.fallbackAttempted)
+    if (kind === "completed" && backgroundMaintenance && !turn.target?.isFallback)
       scheduleMaintenance(botId);
     // `drain` holds the queue after an interrupted reply and after two failures in a row.
     queueMicrotask(() => drain(botId));
@@ -841,19 +840,14 @@ export function createTurnEngine({
     }
     turn.resumeFallbackAttempted = true;
     turn.resumedSession = false;
-    restartAttempt(turn, "resume fallback");
+    restartAttempt(turn, "resume fallback", turn.target);
     return true;
   }
 
   function tryFallback(turn: ActiveTurn, failureMessage?: string): boolean {
     if (isClosed() || turn.stopping) return false;
-    const target = launchPolicy.fallbackAfterFailure(
-      turn.bot,
-      failureMessage,
-      Boolean(turn.fallbackAttempted),
-    );
+    const target = launchPolicy.fallbackAfterFailure(turn.bot, failureMessage, turn.target);
     if (!target || !canRetry(turn)) return false;
-    turn.fallbackAttempted = true;
     restartAttempt(turn, "fallback", target);
     return true;
   }
@@ -889,14 +883,14 @@ export function createTurnEngine({
             );
           }),
         );
-      const failureMessage = event.type === "turn.failed" ? event.message : undefined;
-      if (tryFallback(turn, failureMessage)) return;
+      if (tryFallback(turn, reason)) return;
       failures.turn(failure);
       finish(turn, "failed", "The harness reported a turn failure.");
     } else if (event.stopReason === "interrupted") {
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
-      if (!turn.fallbackAttempted) launchPolicy.clearPrimaryCooldown(turn.bot);
+      if (!turn.target?.isFallback && event.stopReason !== "refusal")
+        launchPolicy.clearPrimaryCooldown(turn.bot);
       if (event.text !== undefined) {
         turn.rawText = stripEmittedProgressPrefix(event.text, turn.emittedProgressPrefix);
       } else if (turn.emittedProgressPrefix) {
@@ -1162,12 +1156,13 @@ export function createTurnEngine({
       prompt?: Parameters<PromptBuilder["promptPartsFor"]>[1];
     },
   ) {
+    const activeBot = { ...bot, harness: target.driver.id };
     const preparedMcpServers = target.driver.capabilities.supportsMcp
-      ? await prepareMcpServersFor(bot, { mayAct: options.mayAct })
+      ? await prepareMcpServersFor(activeBot, { mayAct: options.mayAct })
       : undefined;
     // The store may already be shut, and building the prompt reads it.
     if (isClosed()) return;
-    const promptParts = promptBuilder.promptPartsFor(bot, options.prompt);
+    const promptParts = promptBuilder.promptPartsFor(activeBot, options.prompt);
     const spec = launchPolicy.buildSessionSpec({
       bot,
       target,
@@ -1194,7 +1189,6 @@ export function createTurnEngine({
     const { bot, runId } = turn;
     try {
       const target = launchPolicy.resolveInteractiveTarget(bot, override);
-      if (target.isFallback) turn.fallbackAttempted = true;
       turn.driver = target.driver;
       turn.model = target.model;
       turn.target = target;
@@ -1503,9 +1497,10 @@ export function createTurnEngine({
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
     // Background record keeping only reads what it is given.
     const noTools = source === "learning";
+    const activeBot = { ...bot, harness: target.driver.id };
     const rawMcpServers =
       target.driver.capabilities.supportsMcp && !noTools
-        ? await prepareMcpServersFor(bot, { mayAct })
+        ? await prepareMcpServersFor(activeBot, { mayAct })
         : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
     signal.throwIfAborted();
@@ -1531,7 +1526,7 @@ export function createTurnEngine({
           target,
           cwd,
           sessionKey,
-          systemPrompt: noTools ? RECORD_KEEPING_PROMPT : promptBuilder.systemPromptFor(bot),
+          systemPrompt: noTools ? RECORD_KEEPING_PROMPT : promptBuilder.systemPromptFor(activeBot),
           ...(mcpServers !== undefined ? { mcpServers } : {}),
           ...(noTools !== undefined ? { noTools } : {}),
         }),

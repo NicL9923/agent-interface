@@ -391,7 +391,7 @@ describe("session launch", () => {
       },
     );
     const { argv, env } = launch();
-    expect(argv).not.toContain("--settings");
+    expect(JSON.parse(argv![argv!.indexOf("--settings") + 1]!)).toEqual({ fastMode: false });
     expect(env?.ANTHROPIC_API_KEY).toBeUndefined();
     // An unset name the session itself supplies still reaches the CLI.
     expect(env?.CLAUDE_CONFIG_DIR).toBe(join(dir, "claude"));
@@ -399,10 +399,14 @@ describe("session launch", () => {
 
   it("resumes a provider session instead of minting one", async () => {
     const resumeSessionId = "11111111-2222-4333-8444-555555555555";
-    const { session, events } = await start({}, { resumeSessionId });
+    const { session, events } = await start(
+      {},
+      { resumeSessionId, model: "claude-opus-5-5", speed: "normal" },
+    );
     const { argv } = launch();
     expect(argv![argv!.indexOf("--resume") + 1]).toBe(resumeSessionId);
     expect(argv).not.toContain("--session-id");
+    expect(JSON.parse(argv![argv!.indexOf("--settings") + 1]!)).toEqual({ fastMode: false });
     expect(session.providerSessionId).toBe(resumeSessionId);
     await session.startTurn({ turnId: "t1", text: "hi" });
     await until(events, "turn.completed");
@@ -774,6 +778,7 @@ describe("MCP config and shutdown", () => {
     const { session, events } = await start(
       {},
       {
+        resumeSessionId: "11111111-2222-4333-8444-555555555555",
         mcpServers: [
           {
             name: "wildbots",
@@ -794,6 +799,7 @@ describe("MCP config and shutdown", () => {
     const { argv, mcpPath, mcpConfig, env } = launch();
     expect(argv).toContain("--strict-mcp-config");
     expect(env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+    expect(env?.MCP_CONNECTION_NONBLOCKING).toBe("0");
     expect(mcpConfig).toEqual({
       mcpServers: {
         wildbots: {
@@ -815,6 +821,12 @@ describe("MCP config and shutdown", () => {
     await session.close();
     expect(existsSync(mcpPath!)).toBe(false);
     expect(events.at(-1)).toEqual({ type: "session.closed", reason: "closed", unexpected: false });
+  });
+
+  it("does not attach supplied servers during internal no-tools turns", async () => {
+    const mcpServers = [{ name: "wildbots", transport: "stdio", command: "node" }];
+    await start({}, { noTools: true, mcpServers });
+    expect(launch().argv).not.toContain("--mcp-config");
   });
 
   it("rejects an MCP server without its transport target", async () => {
@@ -1036,12 +1048,9 @@ describe("MCP config and shutdown", () => {
     `,
     );
 
-    // 1) Reported in `errors` during a turn on a resumed session.
-    const errorsSession = await createClaudeDriver({
-      command: process.execPath,
-      args: [script],
-      env: { TEST_MODE: "errors" },
-    }).openSession(spec({ resumeSessionId: "dead-session" }));
+    const resume = (TEST_MODE: string, resumeSessionId: string) =>
+      driver({ TEST_MODE }, { args: [script] }).openSession(spec({ resumeSessionId }));
+    const errorsSession = await resume("errors", "dead-session");
     open.push(errorsSession);
     const errorsEvents: HarnessEvent[] = [];
     let idOnTurnFailed: string | undefined = "sentinel";
@@ -1053,17 +1062,14 @@ describe("MCP config and shutdown", () => {
     expect(await until(errorsEvents, "turn.failed")).toEqual({
       type: "turn.failed",
       turnId: "t1",
+      resumeFailed: true,
       message: "No conversation found with session ID: dead-session",
     });
     expect(idOnTurnFailed).toBeUndefined();
     expect(errorsSession.providerSessionId).toBeUndefined();
 
     // 2) Reported in `result` field during a turn on a resumed session.
-    const resultFieldSession = await createClaudeDriver({
-      command: process.execPath,
-      args: [script],
-      env: { TEST_MODE: "result-field" },
-    }).openSession(spec({ resumeSessionId: "dead-session-result" }));
+    const resultFieldSession = await resume("result-field", "dead-session-result");
     open.push(resultFieldSession);
     const resultFieldEvents: HarnessEvent[] = [];
     resultFieldSession.events((event) => resultFieldEvents.push(event));
@@ -1071,16 +1077,13 @@ describe("MCP config and shutdown", () => {
     expect(await until(resultFieldEvents, "turn.failed")).toEqual({
       type: "turn.failed",
       turnId: "t2",
+      resumeFailed: true,
       message: "No conversation found with session ID: dead-session-result",
     });
     expect(resultFieldSession.providerSessionId).toBeUndefined();
 
     // 3) Emitted right after startup on --resume before any turn starts.
-    const beforeTurnSession = await createClaudeDriver({
-      command: process.execPath,
-      args: [script],
-      env: { TEST_MODE: "before-turn" },
-    }).openSession(spec({ resumeSessionId: "dead-before-turn" }));
+    const beforeTurnSession = await resume("before-turn", "dead-before-turn");
     open.push(beforeTurnSession);
     const beforeTurnEvents: HarnessEvent[] = [];
     beforeTurnSession.events((event) => beforeTurnEvents.push(event));
@@ -1088,11 +1091,7 @@ describe("MCP config and shutdown", () => {
     expect(beforeTurnSession.providerSessionId).toBeUndefined();
 
     // 4) A successful assistant reply starting with "No conversation found" must not clear the session ID.
-    const successSession = await createClaudeDriver({
-      command: process.execPath,
-      args: [script],
-      env: { TEST_MODE: "success-text" },
-    }).openSession(spec({ resumeSessionId: "live-session" }));
+    const successSession = await resume("success-text", "live-session");
     open.push(successSession);
     const successEvents: HarnessEvent[] = [];
     successSession.events((event) => successEvents.push(event));

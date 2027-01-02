@@ -61,6 +61,9 @@ export const preferencesAndProvidersDomain: ContractDomain = {
     "models",
     "usage-accounts",
     "provider-accounts",
+    "provider-updates",
+    "provider-updates-start",
+    "provider-routing",
     "provider-update",
   ],
   async run(ctx) {
@@ -73,6 +76,19 @@ export const preferencesAndProvidersDomain: ContractDomain = {
     await ctx.record("models", "GET", "/api/models?botId=household");
     await ctx.record("usage-accounts", "GET", "/api/usage/accounts");
     await ctx.record("provider-accounts", "GET", "/api/provider-accounts");
+    await ctx.record("provider-updates", "GET", "/api/provider-accounts/updates");
+    await ctx.record("provider-updates-start", "POST", "/api/provider-accounts/updates", {});
+    await ctx.record("provider-routing", "PATCH", "/api/provider-accounts/routing", {
+      images: "native_only",
+      fallbacks: [
+        {
+          harness: "opencode",
+          provider: "openrouter",
+          credentialId: "router-household",
+          model: "deepseek/deepseek-v4.1-flash-1214",
+        },
+      ],
+    });
     await ctx.record(
       "provider-update",
       "POST",

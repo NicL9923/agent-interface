@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fake `pi` CLI for tests/drivers/harness-pi-driver.test.ts. It speaks the documented `pi --mode rpc`
-// protocol (Pi docs/rpc.md, v0.79) over real stdio: LF-delimited JSON, responses echo the
+// protocol (Pi docs/rpc.md) over real stdio: LF-delimited JSON, responses echo the
 // request `id`, events carry none, and extension dialogs block until an `extension_ui_response`.
 //
 // Environment:
@@ -37,7 +37,7 @@ if (argv.includes("--version")) {
     process.stderr.write("pi: broken install\n");
     process.exit(2);
   } else {
-    process.stdout.write("0.79.10\n");
+    process.stdout.write((process.env.PI_MOCK_VERSION ?? "1.12.0") + "\n");
     process.exit(0);
   }
 } else if (flag("--mode") !== "rpc") {
@@ -47,7 +47,7 @@ if (argv.includes("--version")) {
   runRpc();
 }
 
-function runRpc() {
+function logLaunch() {
   // The HarnessDriver contract kit counts and kills live harness processes through this directory.
   if (process.env.HARNESS_CONTRACT_DIR)
     writeFileSync(path.join(process.env.HARNESS_CONTRACT_DIR, `${process.pid}.pid`), "");
@@ -67,7 +67,10 @@ function runRpc() {
     mcpConfig: mcpConfigPath ? JSON.parse(readFileSync(mcpConfigPath, "utf8")) : null,
     custom: process.env.PI_MOCK_CUSTOM ?? null,
   });
+}
 
+function runRpc() {
+  logLaunch();
   // A session file restores its saved model and thinking level, ignoring CLI flags, the way a
   // resumed Pi session does.
   let sessionFile = flag("--session");
@@ -83,7 +86,20 @@ function runRpc() {
     sessionFile ??= path.join(process.env.PI_MOCK_SESSION_DIR ?? process.cwd(), `session-${process.pid}.jsonl`);
     writeFileSync(sessionFile, JSON.stringify({ model, thinkingLevel }));
   }
-  const fullModel = () => ({ ...model, name: model.id, reasoning: true, contextWindow: 200_000 });
+  const thinking = {
+    "gemini-2.5-flash": { reasoning: true, thinkingLevelMap: { off: null, minimal: null, medium: null } },
+    "claude-sonnet-4-5": { reasoning: true },
+    extended: { reasoning: true, thinkingLevelMap: { xhigh: "extra", max: "max" } },
+    limited: { reasoning: true, thinkingLevelMap: { xhigh: "extra", max: null } },
+    "llama3.1": { reasoning: false },
+  };
+  const fullModel = () => ({
+    ...model,
+    name: model.id,
+    reasoning: true,
+    ...thinking[model.id],
+    contextWindow: 200_000,
+  });
 
   // Writes split every record into byte chunks, cutting through multi-byte UTF-8 sequences.
   const outQueue = [];
@@ -125,6 +141,16 @@ function runRpc() {
   let abortTurn;
   let abortCrash = false;
   let streaming = false;
+  let race = process.env.PI_MOCK_COMPACTION === "race";
+  let compacting = false;
+  function backgroundCompaction() {
+    compacting = true;
+    emit({ type: "compaction_start", reason: "manual" });
+    void waitForGate("background").then(() => {
+      compacting = false;
+      emit({ type: "compaction_end", reason: "manual", aborted: true });
+    });
+  }
   let abortRetry;
   // "never": Pi before 0.80.4, which doesn't report that it settled. "unsaid": Pi before 0.75.4,
   // which doesn't say whether it will retry either.
@@ -365,6 +391,7 @@ function runRpc() {
     const { id, type } = command;
     switch (type) {
       case "get_state":
+        if (process.env.PI_MOCK_COMPACTION === "already") backgroundCompaction();
         respond(type, id, {
           model: fullModel(),
           thinkingLevel,
@@ -381,8 +408,10 @@ function runRpc() {
             { provider: "openrouter", id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro" },
             { provider: "google", id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
             { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+            { provider: "anthropic", id: "extended" },
+            { provider: "anthropic", id: "limited" },
             { provider: "ollama", id: "llama3.1" },
-          ],
+          ].map((entry) => ({ ...entry, ...thinking[entry.id] })),
         });
         return;
       case "set_model":
@@ -395,6 +424,14 @@ function runRpc() {
         respond(type, id);
         return;
       case "prompt":
+        if (race) {
+          race = false;
+          backgroundCompaction();
+          respond(type, id, undefined, "Cannot submit a prompt while compaction is in progress");
+          emit({ type: "extension_status" });
+          return;
+        }
+        if (compacting) return respond(type, id, undefined, "Prompt arrived during background compaction");
         if (streaming) return respond(type, id, undefined, "Agent is already streaming");
         respond(type, id);
         void runTurn(command.message);

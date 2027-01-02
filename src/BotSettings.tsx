@@ -9,7 +9,7 @@ import type { Avatar as AvatarConfig, Bootstrap, Bot } from "./shared/types";
 import { formatModelSlugName } from "./shared/model-name";
 import { defaultHarness, harnessLabel, harnessOf, type BotForm } from "./app/harness";
 import { ProviderConnectDialog } from "./app/panels";
-import { asksForNativeHarness } from "./shared/harness";
+import { asksForNativeHarness, sameFallbackModel } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
 import { BOT_LIMITS } from "./shared/limits";
@@ -62,12 +62,27 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
     model: modelSource?.model || "",
     ...(modelSource?.provider !== undefined ? { provider: modelSource.provider } : {}),
     ...(bot?.credential?.id ? { credentialId: bot.credential.id } : {}),
+    ...(bot?.fallbacks !== undefined ? { fallbacks: bot.fallbacks } : {}),
     shared: bot?.shared ?? true,
     ...(bot?.enabledMcpServers !== undefined ? { enabledMcpServers: bot.enabledMcpServers } : {}),
   };
 }
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+function introducedDuplicate(form: BotForm, baseline: BotForm) {
+  if (sameFallbackModel(form, baseline) && same(form.fallbacks, baseline.fallbacks)) return false;
+  return form.fallbacks?.some((target) => sameFallbackModel(form, target));
+}
+
+function changedFields(form: BotForm, baseline: BotForm) {
+  const { harness, fallbacks, ...fields } = form;
+  return {
+    ...fields,
+    ...(harness !== undefined && harness !== baseline.harness ? { harness } : {}),
+    ...(fallbacks !== undefined && !same(fallbacks, baseline.fallbacks) ? { fallbacks } : {}),
+  };
+}
 
 function LoadedBotSettings({
   bot,
@@ -349,9 +364,7 @@ function LoadedBotSettings({
         if (!failure && !portraitNext) return onClose();
         const nextForm: BotForm = {
           ...submitted,
-          ...(savedBot.enabledMcpServers !== undefined
-            ? { enabledMcpServers: savedBot.enabledMcpServers }
-            : {}),
+          ...savedBotFields(savedBot),
         };
         setCreated(savedBot);
         setForm(nextForm);
@@ -382,13 +395,14 @@ function LoadedBotSettings({
    */
   const saveChanges = (confirmed = false, personal = personalConfirmed, mainCleared = false) => {
     if (loading) return;
+    if (introducedDuplicate(form, baseline.form)) {
+      if (existing && section !== "behavior") go("behavior");
+      setError("Choose a fallback different from the primary model.");
+      return;
+    }
     if (!existing) return createBot(form, confirmed);
     if (!configDirty || portraitIncomplete) return;
     const submitted = form;
-    // The harness goes only when it changed: on a new server, sending it starts a fresh session.
-    const { harness, ...fields } = submitted;
-    const harnessChange =
-      harness !== baseline.form.harness && harness !== undefined ? { harness } : {};
     // Save changes sits outside the Profile form, so its required name is checked here.
     if (formDirty && !submitted.name.trim()) {
       // Moving to Profile clears messages, so the reason is set after it.
@@ -429,8 +443,7 @@ function LoadedBotSettings({
           await request("PATCH /bots/:id", {
             params: { id: existing.id },
             body: {
-              ...fields,
-              ...harnessChange,
+              ...changedFields(submitted, baseline.form),
               ...(atomicNativeSkills ? { enabledSkills: skillsDraft.selectedIds } : {}),
               confirmModel: confirmed,
               ...(personal ? { confirmPrivate: true } : {}),
@@ -884,6 +897,7 @@ function LoadedBotSettings({
           <ProviderConnectDialog
             userId={bootstrap.user?.id}
             harness={connectHarness}
+            forAssistant={form.shared ? "shared" : "personal"}
             onClose={() => setConnectHarness(null)}
             onConnected={(account) => {
               setConnectHarness(null);
@@ -903,6 +917,13 @@ function LoadedBotSettings({
       )}
     </Dialog>
   );
+}
+
+function savedBotFields(bot: Bot) {
+  return {
+    ...(bot.enabledMcpServers !== undefined ? { enabledMcpServers: bot.enabledMcpServers } : {}),
+    ...(bot.fallbacks !== undefined ? { fallbacks: bot.fallbacks } : {}),
+  };
 }
 
 export function BotSettings(props: Parameters<typeof LoadedBotSettings>[0]) {

@@ -14,6 +14,7 @@
       "name": "Local member one",
       "picture": "https://lh3.googleusercontent.com/a/contract-fixture"
     },
+    "canManageHousehold": true,
     "household": [
       {
         "id": "local-one",
@@ -168,8 +169,7 @@
             "supported": true
           },
           "imageGeneration": {
-            "supported": false,
-            "reason": "Configure OPENAI_API_KEY to enable image generation."
+            "supported": true
           },
           "stop": {
             "supported": true
@@ -306,8 +306,7 @@
         "supported": true
       },
       "imageGeneration": {
-        "supported": false,
-        "reason": "Configure OPENAI_API_KEY to enable image generation."
+        "supported": true
       },
       "stop": {
         "supported": true

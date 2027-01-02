@@ -37,7 +37,6 @@ import {
   type HarnessEvent,
   type HarnessLoginFlow,
   type HarnessMcpServerSpec,
-  type HarnessQuestion,
   type HarnessSession,
   type HarnessSessionSpec,
   type HarnessTurnInput,
@@ -52,6 +51,7 @@ import {
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
 import { childEnv } from "../child-env.js";
+import { codexApprovals, codexElicitation, codexUserInput } from "./codex-questions.js";
 import { probeCliVersion } from "./cli-probe.js";
 import { createModelCache } from "./model-cache.js";
 import { otherHarnessUser } from "./process-spawn.js";
@@ -129,7 +129,7 @@ interface ActiveTurn {
 interface PendingQuestion {
   id: JsonRpcId;
   turn: ActiveTurn;
-  respond: JsonRpcRespond;
+  answer(answers: Record<string, string>): Promise<void>;
 }
 
 function object(value: unknown): WireObject {
@@ -149,7 +149,9 @@ function count(value: unknown): number | undefined {
 }
 
 function render(value: unknown): string | undefined {
-  return value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
+  if (value == null || typeof value === "string") return value ?? undefined;
+  // Tool metadata can include signed media URLs intended only for the MCP client.
+  return JSON.stringify(value, (key, entry: unknown) => (key === "_meta" ? undefined : entry));
 }
 
 export function codexMcpConfig(servers: readonly HarnessMcpServerSpec[]) {
@@ -222,9 +224,8 @@ function codexSpeed(tierId: string): ServiceTier | undefined {
   return undefined;
 }
 
-function codexReasoning(effort: string): ReasoningLevel | undefined {
-  return reasoningLevels.find((level) => level === effort);
-}
+const codexReasoning = (effort: string): ReasoningLevel | undefined =>
+  reasoningLevels.find((level) => level === effort);
 
 /** Inserts config overrides before the `app-server` subcommand so they apply to the whole CLI. */
 function withConfigArgs(args: readonly string[], extra: readonly string[]): string[] {
@@ -303,10 +304,7 @@ export function codexDefaultReasoningEffortOverride(modelId: string): string | u
   return GPT_6_ASTRA_MODEL.test(modelId.trim()) ? "medium" : undefined;
 }
 
-/**
- * Effort Codex accepts for this model: uses the requested level when supported, otherwise falls
- * back to the model's catalog default effort (with any family override) when supported.
- */
+/** Fall back to a supported family override or the catalog default. */
 export function codexEffort(
   reasoning: string | undefined,
   model: CodexModel | undefined,
@@ -455,6 +453,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
         timeoutMs: options.probeTimeoutMs ?? 3_000,
         maxBytes: 4096,
         label: "Codex",
+        minimum: "0.156.0",
         streams: "stdout",
         parseVersion: (output) =>
           /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/u.exec(output)?.[1],
@@ -678,7 +677,7 @@ class CodexSession implements HarnessSession {
       const effort = codexEffort(spec.reasoning, this.launch.model);
       const config = {
         model_reasoning_effort: effort,
-        mcp_servers: spec.mcpServers && codexMcpConfig(spec.mcpServers),
+        mcp_servers: spec.noTools ? {} : spec.mcpServers && codexMcpConfig(spec.mcpServers),
         ...(spec.noTools && NO_TOOLS_CONFIG),
       };
       await initialize(this.#rpc);
@@ -699,7 +698,7 @@ class CodexSession implements HarnessSession {
           : spec.fullPermissions
             ? "danger-full-access"
             : "workspace-write",
-        approvalPolicy: spec.noTools || spec.fullPermissions ? "never" : "on-request",
+        ...codexApprovals(spec),
         config,
       };
       let rawResponse: unknown;
@@ -808,11 +807,7 @@ class CodexSession implements HarnessSession {
     const pending = this.#questions.get(requestId);
     if (!pending) throw new Error("No pending Codex question with that request ID");
     this.#questions.delete(requestId);
-    await pending.respond({
-      answers: Object.fromEntries(
-        Object.entries(answers).map(([id, answer]) => [id, { answers: [answer] }]),
-      ),
-    });
+    await pending.answer(answers);
   }
 
   close(): Promise<void> {
@@ -1035,11 +1030,13 @@ class CodexSession implements HarnessSession {
   ) {
     const params = object(raw);
     const turn = this.#turn;
+    // MCP elicitations may carry a thread ID only. Other requests must name the active turn.
+    const elicitation = method === "mcpServer/elicitation/request";
     const matchesTurn =
       turn?.providerId !== undefined &&
-      params.turnId === turn.providerId &&
+      (params.turnId === turn.providerId || (elicitation && params.turnId == null)) &&
       params.threadId === this.#providerSessionId;
-    const allowed = this.spec.fullPermissions && matchesTurn;
+    const allowed = !this.spec.noTools && this.spec.fullPermissions && matchesTurn;
     switch (method) {
       case "item/commandExecution/requestApproval":
         // Codex reserves these decisions for a person, even on a full-access thread.
@@ -1050,28 +1047,25 @@ class CodexSession implements HarnessSession {
         return respond({ decision: allowed ? "accept" : "decline" });
       case "item/permissions/requestApproval":
         return respond({ permissions: allowed ? object(params.permissions) : {}, scope: "turn" });
+      case "mcpServer/elicitation/request":
       case "item/tool/requestUserInput": {
-        if (!matchesTurn) throw new JsonRpcError(-32602, "No matching Codex turn for question");
-        const questions: HarnessQuestion[] = objects(params.questions).flatMap((entry) => {
-          const id = string(entry.id);
-          const question = string(entry.question);
-          if (!id || !question) return [];
-          const options = objects(entry.options).flatMap(({ label }) =>
-            typeof label === "string" ? [label] : [],
-          );
-          return [
-            {
-              id,
-              question,
-              header: string(entry.header),
-              options: options.length ? options : undefined,
-            },
-          ];
-        });
-        if (!questions.length) throw new JsonRpcError(-32602, "No valid Codex questions");
+        if (this.spec.noTools) return respond(elicitation ? { action: "cancel" } : { answers: {} });
+        if (!matchesTurn) {
+          if (elicitation) return respond({ action: "cancel" });
+          throw new JsonRpcError(-32602, "No matching Codex turn for question");
+        }
+        const form = elicitation ? codexElicitation(params) : codexUserInput(params);
+        if (!form) {
+          if (elicitation) return respond({ action: "cancel" });
+          throw new JsonRpcError(-32602, "No valid Codex questions");
+        }
         // Include the ID type so numeric and string JSON-RPC IDs cannot collide.
         const requestId = JSON.stringify(id);
-        this.#questions.set(requestId, { id, turn, respond });
+        this.#questions.set(requestId, {
+          id,
+          turn,
+          answer: (answers) => respond(form.response(answers)),
+        });
         signal.addEventListener(
           "abort",
           () => {
@@ -1084,9 +1078,10 @@ class CodexSession implements HarnessSession {
           type: "question.asked",
           turnId: turn.id,
           requestId,
-          ...(questions[0]?.header !== undefined ? { title: questions[0].header } : {}),
-          prompt: questions.map(({ question }) => question).join("\n"),
-          questions,
+          ...(elicitation ? { requiresPerson: true as const } : {}),
+          title: form.title,
+          prompt: form.prompt,
+          questions: form.questions,
         });
         return;
       }
@@ -1099,22 +1094,22 @@ class CodexSession implements HarnessSession {
 function toolEvent(item: WireObject, turnId: string, completed: boolean): HarnessEvent | undefined {
   const callId = string(item.id);
   if (!callId) return;
-  let name: string;
+  let name = String(item.type);
   let args: string | undefined;
   let output: string | undefined;
   let error: string | undefined;
   switch (item.type) {
     case "commandExecution":
-      name = "commandExecution";
       args = string(item.command);
       output = string(item.aggregatedOutput);
       if (typeof item.exitCode === "number" && item.exitCode !== 0)
         error = `Command exited with code ${item.exitCode}`;
       break;
     case "fileChange":
-      name = "fileChange";
-      args = render(item.changes);
-      output = args;
+      args = output = render(item.changes);
+      break;
+    case "imageGeneration":
+      output = string(item.savedPath);
       break;
     case "mcpToolCall":
       name = [string(item.server), string(item.tool)].filter(Boolean).join("/") || "mcpToolCall";

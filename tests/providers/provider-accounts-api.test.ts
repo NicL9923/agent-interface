@@ -539,7 +539,6 @@ it("expires a pending sign-in after its TTL and cancels it with the vendor", asy
 
 it("connects the host's existing CLI login in one step for admins, keeps it hidden from members, and refuses to sign it out", async () => {
   const s = await setup();
-  // Non-admins neither see host CLI login metadata nor may attach to the host's CLI login.
   const memberOverview = await s.app.inject({ url: "/api/provider-accounts", headers: s.member });
   expect(memberOverview.json().methods).toEqual([
     {
@@ -548,6 +547,7 @@ it("connects the host's existing CLI login in one step for admins, keeps it hidd
       vendor: "openai",
       cliAvailable: true,
       cliVersion: "0.171.0",
+      capabilities: expect.objectContaining({ nativeImages: "image_generation" }),
       sources: ["cli_login", "stored_key", "host_env"],
       defaultEnvVar: "OPENAI_API_KEY",
     },
@@ -565,13 +565,7 @@ it("connects the host's existing CLI login in one step for admins, keeps it hidd
   const overview = await s.app.inject({ url: "/api/provider-accounts", headers: s.admin });
   expect(overview.json().methods).toEqual([
     {
-      harness: "codex",
-      displayName: "Codex",
-      vendor: "openai",
-      cliAvailable: true,
-      cliVersion: "0.171.0",
-      sources: ["cli_login", "stored_key", "host_env"],
-      defaultEnvVar: "OPENAI_API_KEY",
+      ...memberOverview.json().methods[0],
       hostLoginDetected: true,
       hostLoginLabel: "host@example.invalid",
     },

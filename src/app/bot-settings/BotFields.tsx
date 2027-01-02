@@ -1,15 +1,21 @@
-import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useRef, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { Icon } from "../../components/Icon";
 import { ModelSelector } from "../../components/ModelSelector";
 import { SettingsConfirmation } from "../../components/SettingsConfirmation";
-import { request } from "../../client-api";
+import { routeUrl } from "../../shared/api";
+import { useResource } from "../use-resource";
+import { FallbackModels } from "./FallbackModels";
 import { interactiveReplyInstructions } from "../../shared/reply-cards";
-import { asksForNativeHarness, type NativeHarnessKind } from "../../shared/harness";
+import {
+  asksForNativeHarness,
+  sameFallbackModel,
+  type NativeHarnessKind,
+} from "../../shared/harness";
 import { BOT_LIMITS, limitMessage } from "../../shared/limits";
-import type { ProviderAccount } from "../../shared/provider-accounts";
+import type { ProviderAccountsOverview } from "../../shared/provider-accounts";
 import { NativeSelect } from "../../components/ui/native-select";
 import type { Bootstrap, Bot, ModelCatalog } from "../../shared/types";
 import { ProviderConnectDialog } from "../panels";
@@ -148,6 +154,8 @@ export function BehaviorFields({
   profile,
   savedHarness,
   existingCredential,
+  fallbackDefault,
+  fallbackCount,
   bootstrap,
   refreshToken: externalRefreshToken = 0,
   onModelChange,
@@ -160,6 +168,8 @@ export function BehaviorFields({
   /** The harness the assistant runs on now; undefined while creating one. */
   savedHarness: string | undefined;
   existingCredential?: Bot["credential"];
+  fallbackDefault?: Bot["fallbackDefault"];
+  fallbackCount?: Bot["fallbackCount"];
   bootstrap: Bootstrap;
   /** Increment from parent (e.g. after inline credential_required recovery) to refresh the catalog. */
   refreshToken?: number;
@@ -169,28 +179,19 @@ export function BehaviorFields({
   const [connectHarness, setConnectHarness] = useState<NativeHarnessKind | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [catalog, setCatalog] = useState<ModelCatalog>();
-  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
   const harnessChanged = Boolean(form.harness && savedHarness && form.harness !== savedHarness);
   const isNative = asksForNativeHarness(form.harness);
   const nativeAccountsAvailable =
     isNative &&
     Boolean(bootstrap.harnesses?.some((entry) => entry.id === form.harness && entry.available));
 
-  useEffect(() => {
-    if (!nativeAccountsAvailable) return;
-    const controller = new AbortController();
-    void request("GET /provider-accounts", { signal: controller.signal })
-      .then((overview) => {
-        if (!controller.signal.aborted && Array.isArray(overview?.accounts)) {
-          setAccounts(overview.accounts);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setAccounts([]);
-      });
-    return () => controller.abort();
-  }, [nativeAccountsAvailable, refreshToken, externalRefreshToken]);
-
+  const overview = useResource<ProviderAccountsOverview>(
+    bootstrap.harnesses?.length || form.fallbacks?.length
+      ? routeUrl("GET /provider-accounts", {})
+      : null,
+    { deps: [refreshToken, externalRefreshToken] },
+  );
+  const accounts = overview.data?.accounts ?? [];
   const matchingAccounts = nativeAccountsAvailable
     ? accounts.filter((account) => account.harnesses.includes(form.harness as NativeHarnessKind))
     : [];
@@ -275,6 +276,11 @@ export function BehaviorFields({
         refreshToken={refreshToken + externalRefreshToken}
         favorites={bootstrap.preferences.modelFavorites || []}
         disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
+        unavailableReason={(choice) =>
+          form.fallbacks?.some((target) => sameFallbackModel(target, choice))
+            ? "Already in the fallback order"
+            : undefined
+        }
         onCatalog={(loaded) => {
           setCatalog(loaded);
           if (harnessChanged && loaded.providers.length > 0) {
@@ -282,10 +288,15 @@ export function BehaviorFields({
               provider.models.some((model) => model.id === form.model && model.available),
             );
             if (!currentStillValid) {
+              const eligible = (model: { id: string; available: boolean }) =>
+                model.available &&
+                !form.fallbacks?.some((target) =>
+                  sameFallbackModel(target, { harness: form.harness, model: model.id }),
+                );
               const firstProvider = loaded.providers.find((provider) =>
-                provider.models.some((model) => model.available),
+                provider.models.some(eligible),
               );
-              const firstModel = firstProvider?.models.find((model) => model.available);
+              const firstModel = firstProvider?.models.find(eligible);
               if (firstProvider && firstModel) {
                 setForm({
                   ...form,
@@ -319,6 +330,31 @@ export function BehaviorFields({
         onFavoritesSaved={onFavoritesSaved}
         onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
       />
+      {bootstrap.harnesses?.length ||
+      form.fallbacks !== undefined ||
+      fallbackDefault !== undefined ? (
+        <FallbackModels
+          context={{
+            kind: "assistant",
+            form,
+            bootstrap,
+            fallbackCount,
+            onFavoritesSaved,
+            hiddenOrder: !!profile && fallbackDefault !== undefined && form.fallbacks === undefined,
+          }}
+          fallbackDefault={fallbackDefault}
+          overview={overview}
+          disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
+          onChange={(fallbacks) => {
+            setForm({ ...form, fallbacks });
+            onModelChange();
+          }}
+          onConnected={() => {
+            setRefreshToken((n) => n + 1);
+            onFavoritesSaved();
+          }}
+        />
+      ) : null}
       {(showsHarness || showsAccount) && (
         // Closed unless something here needs attention, so a problem is never hidden.
         <details className="advanced-fields group" open={needsAttention}>
@@ -387,6 +423,7 @@ export function BehaviorFields({
           <ProviderConnectDialog
             userId={bootstrap.user?.id}
             harness={connectHarness}
+            forAssistant={form.shared ? "shared" : "personal"}
             onClose={() => setConnectHarness(null)}
             onConnected={(account) => {
               setConnectHarness(null);

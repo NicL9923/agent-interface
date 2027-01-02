@@ -7,6 +7,15 @@
       "vendor": "openai",
       "cliAvailable": true,
       "cliVersion": "0.120.0",
+      "capabilities": {
+        "mcp": true,
+        "imageInput": true,
+        "reasoning": true,
+        "speed": true,
+        "resume": true,
+        "steering": true,
+        "nativeImages": "image_generation"
+      },
       "sources": ["cli_login", "stored_key", "host_env"],
       "defaultEnvVar": "OPENAI_API_KEY",
       "hostLoginDetected": true,

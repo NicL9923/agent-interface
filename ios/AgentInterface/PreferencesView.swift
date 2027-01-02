@@ -302,7 +302,7 @@ struct PreferencesView: View {
             settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
           }.accessibilityIdentifier("integrations")
           NavigationLink { ProviderAccountsView() } label: {
-            settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
+            settingsRow("Model accounts", icon: "cpu", detail: "Providers, fallbacks and billing")
           }.accessibilityIdentifier("modelAccounts")
         } header: { Text("Advanced") }
         Section {

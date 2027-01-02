@@ -1,3 +1,4 @@
+import { imageTool } from "../household-routing.js";
 import { inlineUiInstructions, progressLineInstructions } from "../../shared/inline-ui.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { entryLine, formatSkillIndex, oneLine, selectMemory, skillLine } from "../memory-prompt.js";
@@ -163,7 +164,7 @@ export function createPromptBuilder({
         [
           "# Files and outputs",
           "- To share a file with the user, call `file_share` with either a `path` inside your workspace directory or UTF-8 text `content` with a `name` (for larger or binary files, write the file in your workspace first and pass `path`).",
-          "- `file_share` and `image_generate` return a signed `file` reference with a `/api/files/...` `url` and automatically add the file to the conversation's Outputs panel and reply file chips.",
+          "- `file_share` returns a signed `file` reference with a `/api/files/...` `url` and automatically adds the file to the conversation's Outputs panel and reply file chips.",
           "- Link shared files in your reply with Markdown `[filename](url)` (or embed generated or shared images inline with `![alt](url)`). Never link raw local filesystem paths because household members cannot open them from the app.",
         ].join("\n"),
       );
@@ -178,14 +179,27 @@ export function createPromptBuilder({
         "- When the user's Mac Link is connected, use `mac_*` tools (starting with `mac_list`) to inspect or work on their Mac.",
       );
       baseSections.push(computerLines.join("\n"));
-      if (imageGenerationAvailable) {
+      const tool = imageTool(
+        bot.harness,
+        store.managedBots.routing().images,
+        imageGenerationAvailable,
+      );
+      if (tool === "image_generate") {
         baseSections.push(
           [
             "# Image generation",
             "- Use `image_generate` to create and share images directly; it saves a signed artifact and attaches it to the reply so you can also embed it with `![alt](url)`.",
           ].join("\n"),
         );
+      } else if (tool) {
+        baseSections.push(
+          `# Image generation\nUse the harness's native ${tool} tool for images when available. Save or copy the result into this workspace and use file_share to attach it. If unavailable, say so. Do not substitute a paid API.`,
+        );
       }
+      if (bot.harness === "grok")
+        baseSections.push(
+          "For requested video, use image_to_video or reference_to_video if offered. Copy the result into the workspace and attach it with file_share.",
+        );
     }
     const policy = delegationScopeFor(bot);
     const hasReachableBots =

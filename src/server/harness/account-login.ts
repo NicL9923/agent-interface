@@ -102,26 +102,39 @@ function findUrl(output: string, accepts: (url: URL) => boolean): string | undef
  * code goes to the CLI's input, and the CLI writes the token in its own account.
  */
 export async function startPasteCodeLogin(login: PasteCodeLogin): Promise<HarnessLoginFlow> {
+  return startCodeLogin(login, "paste_code");
+}
+
+export function startBrowserLogin(login: PasteCodeLogin): Promise<HarnessLoginFlow> {
+  return startCodeLogin(login, "device_code");
+}
+
+async function startCodeLogin(
+  login: PasteCodeLogin,
+  kind: "device_code" | "paste_code",
+): Promise<HarnessLoginFlow> {
   const running = start(login);
-  const url = await new Promise<string | undefined>((resolve) => {
-    const done = (value?: string) => {
+  const read = (output: string) => findUrl(output, login.signInUrl);
+  const prompt = await new Promise<ReturnType<typeof read>>((resolve) => {
+    const done = (value?: ReturnType<typeof read>) => {
       clearTimeout(timer);
       stop();
       resolve(value);
     };
     const stop = running.onOutput(() => {
-      const found = findUrl(running.output(), login.signInUrl);
+      const found = read(running.output());
       if (found) done(found);
     });
     const timer = setTimeout(done, login.promptTimeoutMs ?? PROMPT_TIMEOUT_MS);
-    void running.exit.then(() => done(findUrl(`${running.output()}\n`, login.signInUrl)));
+    void running.exit.then(() => done(read(`${running.output()}\n`)));
   });
-  if (!url) {
+  if (!prompt) {
     await running.close().catch(() => undefined);
     throw new Error(
       "The sign-in did not start. Check that the CLI is installed for every account.",
     );
   }
+  const url = prompt;
   let cancelled = false;
   const expiry = setTimeout(() => void running.close(), login.ttlMs ?? LOGIN_TTL_MS);
   expiry.unref?.();
@@ -132,23 +145,25 @@ export async function startPasteCodeLogin(login: PasteCodeLogin): Promise<Harnes
     const status = await login.status();
     if (status.state === "connected") return status;
     throw new Error(
-      code === 0
+      code === 0 || kind === "device_code"
         ? "The sign-in did not finish. Start it again."
         : "That code was not accepted. Start the sign-in again to get a new one.",
     );
   });
   completion.catch(() => undefined);
+  async function cancel() {
+    cancelled = true;
+    clearTimeout(expiry);
+    await running.close();
+  }
+  if (kind === "device_code") return { kind, url, completion, cancel };
   return {
     kind: "paste_code",
     url,
+    completion,
+    cancel,
     submit(code) {
       running.child.stdin.end(`${code}\n`);
-    },
-    completion,
-    async cancel() {
-      cancelled = true;
-      clearTimeout(expiry);
-      await running.close();
     },
   };
 }

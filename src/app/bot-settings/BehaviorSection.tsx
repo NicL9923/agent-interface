@@ -45,6 +45,8 @@ export function BehaviorSection({
         profile={existing.id}
         savedHarness={savedHarness}
         existingCredential={existing.credential}
+        fallbackDefault={existing.fallbackDefault}
+        fallbackCount={existing.fallbackCount}
         bootstrap={bootstrap}
         refreshToken={catalogRefresh}
         onModelChange={onModelChange}

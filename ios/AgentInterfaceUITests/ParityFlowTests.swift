@@ -186,6 +186,38 @@ import UIKit
     XCTAssertTrue(app.buttons["Fixture fast model"].waitForExistence(timeout: 5))
     try capture("assistant-model-catalog")
   }
+  func testAssistantFallbacksUseTheSelectedOpenRouterAccountAndPersist() {
+    let app = XCUIApplication.fixture()
+    func openFallbacks() {
+      app.openAssistantSettings("Ranch hand")
+      app.selectSettingsTab("Behavior")
+      // The floating save bar can cover a row that XCTest reports as hittable.
+      let behavior = app.collectionViews["settings.behavior"]
+      XCTAssertTrue(behavior.waitForExistence(timeout: 10))
+      let add = app.buttons["addFallback"]
+      if !add.exists || add.frame.maxY >= app.buttons["saveChanges"].frame.minY {
+        behavior.swipeUp()
+      }
+    }
+    openFallbacks()
+    app.buttons["addFallback"].tapWhenReady()
+    app.buttons["fallbackAccount"].tapWhenReady()
+    app.buttons["OpenCode · Ranch OpenRouter"].tapWhenReady()
+    app.buttons["DeepSeek Flash"].firstMatch.tapWhenReady()
+    let row = app.buttons["fallback.0"]
+    XCTAssertTrue(row.wait(until: "label CONTAINS %@", "Ranch OpenRouter"))
+    app.buttons["saveChanges"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["settingsNotice"].waitForExistence(timeout: 10))
+    closeSettings(app)
+    openFallbacks()
+    XCTAssertTrue(row.wait(until: "label CONTAINS %@", "Ranch OpenRouter"))
+    app.buttons["fallbackActions.0"].tapWhenReady()
+    app.buttons["Remove"].tapWhenReady()
+    XCTAssertFalse(row.waitForExistence(timeout: 1))
+    app.buttons["inheritFallback"].tapWhenReady()
+    XCTAssertTrue(app.buttons["disableFallback"].waitForExistence(timeout: 5))
+  }
+
   func testComputerRowReportsWhoHasControlAndDisablesWhenUnavailable() throws {
     let app = XCUIApplication.fixture(["COMPUTER_UNAVAILABLE", "TERMINAL_UNAVAILABLE"], home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
@@ -390,6 +422,48 @@ import UIKit
     XCTAssertTrue(toggle.exists)
     XCTAssertEqual(toggle.value as? String, "0"); XCTAssertTrue(toggle.isEnabled)
   }
+  func testHouseholdImagePreferencePersistsAcrossRoutingSheets() {
+    let app = XCUIApplication.fixture(home: true)
+    app.openSettingsFromProfileMenu()
+    app.revealInSettings("modelAccounts").tapWhenReady()
+    let defaults = app.buttons["householdRouting"]
+    defaults.tapWhenReady()
+    let picker = app.buttons["imageRouting"]
+    scroll(app, to: picker)
+    picker.tapWhenReady()
+    app.buttons["Native tools only"].tapWhenReady()
+    app.buttons["saveHouseholdRouting"].tapWhenReady()
+    XCTAssertTrue(defaults.wait(until: "label CONTAINS %@", "Native tools only"))
+    defaults.tapWhenReady()
+    scroll(app, to: picker)
+    XCTAssertTrue(picker.wait(until: "value CONTAINS %@ OR label CONTAINS %@", "Native tools only", "Native tools only"))
+  }
+
+  func testProviderUpdatesFromHomeShowProgressAndClearTheBanner() {
+    let app = XCUIApplication.fixture(["PROVIDER_UPDATES"], home: true)
+    let banner = app.buttons["providerUpdatesBanner"]
+    banner.tapWhenReady(timeout: 10)
+    XCTAssertTrue(app.staticTexts["v0.119.0 → v0.120.0"].waitForExistence(timeout: 5))
+    app.buttons["startProviderUpdates"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Updating…"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Updated Codex to v0.120.0."].waitForExistence(timeout: 10))
+    app.buttons["closeProviderUpdates"].tapWhenReady()
+    XCTAssertTrue(banner.waitForDisappearance())
+  }
+
+  func testUpdateAllStartsFromModelAccounts() {
+    let app = XCUIApplication.fixture(["PROVIDER_UPDATES"], home: true)
+    app.openSettingsFromProfileMenu()
+    app.revealInSettings("modelAccounts").tapWhenReady()
+    let action = app.buttons["updateAllProviders"]
+    scroll(app, to: action)
+    action.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Updated Codex to v0.120.0."].waitForExistence(timeout: 10))
+    app.buttons["closeProviderUpdates"].tapWhenReady()
+    XCTAssertTrue(action.waitForDisappearance())
+    XCTAssertFalse(app.buttons["updateProviderCli.codex"].exists)
+  }
+
   func testProviderAccountsShowsCliUpdatesAndInstallsUpdate() {
     let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))

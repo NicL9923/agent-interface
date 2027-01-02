@@ -489,7 +489,7 @@ const directory = mkdtempSync(join(tmpdir(), "wildbots-household-"));
 const firstPreview = readdirSync("public/voice-previews")[0];
 if (!firstPreview) throw new Error("Expected at least one voice preview file.");
 const speech = readFileSync(join("public/voice-previews", firstPreview));
-// Voice goes through the app's real OpenAI client, whose requests end here.
+// Keep voice HTTP requests local. Read-aloud uses a socket, stubbed separately below.
 process.env.OPENAI_API_KEY = "demo-key-that-reaches-nothing";
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
@@ -500,7 +500,6 @@ globalThis.fetch = async (input, init) => {
     await pause(800);
     return Response.json({ text: "Remind me to check the north gate" });
   }
-  if (url.pathname === "/v1/audio/speech") return new Response(speech);
   if (url.pathname === "/v1/realtime/client_secrets")
     return Response.json({ value: "ek_demo", expires_at: Math.floor(Date.now() / 1000) + 600 });
   throw new TypeError(`The demo household does not reach ${url.hostname}.`);
@@ -544,6 +543,10 @@ const server = await composeServerRuntime({
   files: fileSigner(store.files.fileKeys()),
   drivers,
 });
+server.runtime.synthesizeVoice = async () => {
+  if (provider !== "ok") throw new Error("Speech unavailable.");
+  return { data: speech, mime: "audio/mp4", provider: "openai" };
+};
 const { app, macs } = await createApp(config, server.runtime, {
   store,
   probeHarnesses: server.probeHarnesses,

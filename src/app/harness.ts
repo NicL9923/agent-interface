@@ -18,6 +18,7 @@ const labels: Record<HarnessId, string> = {
   "claude-code": "Claude Code",
   grok: "Grok",
   pi: "Pi",
+  opencode: "OpenCode",
 };
 
 /** A readable name. An id this client does not know shows as sent. */

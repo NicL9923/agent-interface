@@ -682,7 +682,7 @@ describe("RT-07 and RT-13 provider updater", () => {
         resolveBinary: async () => link,
         fetchImpl: async (url) => {
           const u = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-          if (u.endsWith("/latest")) return Response.json({ version: "0.179.0" });
+          if (u.endsWith("/latest")) return Response.json({ tag_name: "rust-v0.179.0" });
           if (u.endsWith("SHA256SUMS"))
             return new Response(
               `${createHash("sha256").update(body).digest("hex")}  codex-package-x86_64-unknown-linux-musl.tar.gz\n`,
@@ -724,7 +724,7 @@ describe("RT-07 and RT-13 provider updater", () => {
         resolveBinary: async () => link,
         fetchImpl: async () => {
           if (fail) return new Response("err", { status: 503 });
-          return Response.json({ version: "0.181.0" });
+          return Response.json({ tag_name: "rust-v0.181.0" });
         },
         runCommand: async () => {
           throw new Error("should not run command");

@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_CLI_PROBE_MAX_BYTES } from "../../src/server/harness/cli-probe.js";
+import { OPENROUTER_BACKUP_MODELS } from "../../src/server/harness/openrouter-models.js";
 import type {
   HarnessEvent,
   HarnessSession,
@@ -197,7 +198,15 @@ async function openRecorded(d: ReturnType<typeof driver>, s = spec()) {
 
 describe("probe", () => {
   it("reports the version printed by --version", async () => {
-    await expect(driver().probe()).resolves.toEqual({ available: true, version: "0.79.10" });
+    const pi = (PI_MOCK_VERSION: string) => driver({ PI_MOCK_VERSION });
+    await expect(pi("0.84.3").probe()).resolves.toEqual({ available: true, version: "0.84.3" });
+    const old = pi("0.84.2");
+    await expect(old.openSession(spec({ reasoning: "high" }))).rejects.toThrow("0.84.3");
+    expect(await commands("set_thinking_level")).toEqual([]);
+    await expect(old.probe()).resolves.toMatchObject({
+      available: false,
+      reason: expect.stringContaining("0.84.3"),
+    });
   });
 
   it("reports a missing binary, a hang and a failing exit with distinct reasons", async () => {
@@ -229,28 +238,40 @@ describe("listModels", () => {
       { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro", available: true },
     ]);
     // A model without a name falls back to its id.
-    expect(providers[3]!.models).toEqual([{ id: "llama3.1", name: "llama3.1", available: true }]);
+    expect(providers[3]!.models).toEqual([
+      { id: "llama3.1", name: "llama3.1", available: true, reasoning: { levels: [] } },
+    ]);
     const start = (await readLog()).find((entry) => entry.kind === "start");
     expect(start?.argv).toEqual(
       expect.arrayContaining(["--no-session", "--no-extensions", "--offline"]),
     );
   });
 
+  it("offers only reasoning levels supported by each configured Pi model", async () => {
+    const providers = await driver().listModels();
+    const levels = Object.fromEntries(
+      providers.flatMap((p) => p.models.map((m) => [m.id, m.reasoning?.levels])),
+    );
+    const basic = ["none", "minimal", "low", "medium", "high"];
+    expect(levels["claude-sonnet-4-5"]).toEqual(basic);
+    expect(levels.extended).toEqual([...basic, "xhigh", "max"]);
+    expect(levels.limited).toEqual([...basic, "xhigh"]);
+    expect(levels["gemini-2.5-flash"]).toEqual(["low", "high"]);
+    expect(levels["llama3.1"]).toEqual([]);
+  });
+
   it("falls back to an unauthenticated catalog with the reason when Pi rejects the request", async () => {
     const providers = await driver({ PI_MOCK_MODELS: "fail" }).listModels();
-    expect(providers.map((p) => p.id)).toEqual([
-      "openrouter",
-      "google",
-      "anthropic",
-      "openai",
-      "ollama",
-    ]);
-    expect(
-      providers.every(
-        (p) => !p.authenticated && p.models.length > 0 && p.models.every((m) => !m.available),
-      ),
-    ).toBe(true);
-    expect(providers[0]!.warning).toContain("models unavailable");
+    const ids = providers.map((p) => p.id);
+    expect(ids).toEqual(["openrouter", "google", "anthropic", "openai", "ollama"]);
+    expect(providers[0]!.models).toEqual(
+      OPENROUTER_BACKUP_MODELS.map((model) => ({ ...model, available: false })),
+    );
+    for (const provider of providers) {
+      expect(provider.authenticated).toBe(false);
+      expect(provider.warning).toContain("models unavailable");
+      if (provider.id !== "openrouter") expect(provider.models).toEqual([]);
+    }
   });
 
   it("falls back when the Pi binary is missing", async () => {
@@ -264,8 +285,8 @@ describe("piThinkingLevel", () => {
   it.each([
     ["none", "off"],
     ["high", "high"],
-    ["max", "xhigh"],
-    ["ultra", "xhigh"],
+    ["max", "max"],
+    ["ultra", "max"],
     ["turbo", undefined],
     [undefined, undefined],
   ])("maps %s to %s", (input, expected) => {
@@ -301,12 +322,30 @@ describe("openSession", () => {
         "google/gemini-2.5-pro",
       ]),
     );
-    expect(start.argv![start.argv!.indexOf("--thinking") + 1]).toBe("xhigh");
+    expect(await commands("set_thinking_level")).toEqual([
+      expect.objectContaining({ level: "high" }),
+    ]);
     expect(start.appendSystemPrompt).toBe(prompt);
     expect(start.argv!.join(" ")).not.toContain("Remember the ranch");
     // No MCP and full permissions: no bridge extension.
     expect(start.argv).not.toContain("--extension");
   });
+
+  it.each([
+    ["anthropic", "extended", "max", "max"],
+    ["anthropic", "limited", "max", "xhigh"],
+    ["google", "gemini-2.5-flash", "medium", "high"],
+    ["google", "gemini-2.5-flash", "none", "low"],
+    ["ollama", "llama3.1", "max", undefined],
+  ])(
+    "applies %s/%s's available thinking level for %s",
+    async (provider, model, reasoning, level) => {
+      await openRecorded(driver(), spec({ provider, model, reasoning }));
+      expect(await commands("set_thinking_level")).toEqual(
+        level ? [expect.objectContaining({ level })] : [],
+      );
+    },
+  );
 
   it("resumes a session file and re-applies the requested model over the saved one", async () => {
     const first = await openRecorded(driver(), spec());
@@ -315,13 +354,21 @@ describe("openSession", () => {
 
     const second = await openRecorded(
       driver(),
-      spec({ resumeSessionId: sessionFile, provider: "google", model: "gemini-2.5-flash" }),
+      spec({
+        resumeSessionId: sessionFile,
+        provider: "google",
+        model: "gemini-2.5-flash",
+        reasoning: "medium",
+      }),
     );
     expect((await second.waitFor("session.ready")).providerSessionId).toBe(sessionFile);
     const starts = (await readLog()).filter((entry) => entry.kind === "start");
     expect(starts[1]!.argv).toEqual(expect.arrayContaining(["--session", sessionFile]));
     expect(await commands("set_model")).toEqual([
       expect.objectContaining({ provider: "google", modelId: "gemini-2.5-flash" }),
+    ]);
+    expect(await commands("set_thinking_level")).toEqual([
+      expect.objectContaining({ level: "high" }),
     ]);
   });
 
@@ -620,6 +667,29 @@ describe("extension dialogs", () => {
 });
 
 describe("compaction", () => {
+  it.each(["already", "race", "cancel"])(
+    "holds prompts across background compaction (%s)",
+    async (mode) => {
+      const gate = await createMockGate();
+      const { session, waitFor } = await openRecorded(
+        driver({ ...gate.env, PI_MOCK_COMPACTION: mode === "already" ? mode : "race" }),
+      );
+      const started = session.startTurn({ turnId: "next", text: "hello" });
+      void started.catch(() => undefined);
+      await gate.reached("background");
+      if (mode === "cancel") {
+        await waitFor("activity");
+        await session.interrupt("next");
+      }
+      gate.release("background");
+      await started;
+      expect((await waitFor("turn.completed")).stopReason).toBe(
+        mode === "cancel" ? "interrupted" : "end_turn",
+      );
+      expect(await commands("prompt")).toHaveLength(mode === "race" ? 2 : 1);
+    },
+  );
+
   it.each([
     ["during a turn", "compact", [{ type: "context.compacted", turnId: "t1" }]],
     ["between turns", "compact-later", [{ type: "context.compacted" }]],
@@ -767,29 +837,17 @@ describe("bridge extension and cleanup", () => {
         ) => Promise<{ content: Array<{ type: string; text?: string }> }>;
       }> = [];
       const warnings: string[] = [];
-      const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>();
-      const fakePi = {
-        on(name: string, fn: (event: unknown, ctx: unknown) => Promise<void>) {
-          const list = handlers.get(name) ?? [];
-          list.push(fn);
-          handlers.set(name, list);
+      const startup: Array<(event: unknown, ctx: unknown) => Promise<void>> = [];
+      await mod.default({
+        on(name: string, fn: (typeof startup)[number]) {
+          if (name === "session_start") startup.push(fn);
         },
         registerTool(tool: (typeof registered)[number]) {
           registered.push(tool);
         },
-      };
-
-      await mod.default(fakePi);
-      for (const fn of handlers.get("session_start") ?? []) {
-        await fn(
-          {},
-          {
-            ui: {
-              notify: (msg: string) => warnings.push(msg),
-            },
-          },
-        );
-      }
+      });
+      const ui = { notify: (msg: string) => warnings.push(msg) };
+      for (const fn of startup) await fn({}, { ui });
 
       expect(warnings).toEqual([]);
       const toolNames = registered.map((t) => t.name);
@@ -891,7 +949,8 @@ describe("close", () => {
 describe("listModels caching and runOnce bounds", () => {
   it("caches listModels for modelCacheTtlMs, dedupes concurrent calls, isolates cacheKey, and skips caching fallbacks", async () => {
     let clock = 1_000;
-    const d = driver({}, { modelCacheTtlMs: 60_000, now: () => clock });
+    const cache = { modelCacheTtlMs: 60_000, now: () => clock };
+    const d = driver({}, cache);
     const [first, concurrent] = await Promise.all([d.listModels(), d.listModels()]);
     expect(concurrent).toBe(first);
     expect(await commands("get_available_models")).toHaveLength(1);
@@ -914,10 +973,7 @@ describe("listModels caching and runOnce bounds", () => {
     expect(await commands("get_available_models")).toHaveLength(3);
 
     // Failed RPC fallback responses must not be cached.
-    const failing = driver(
-      { PI_MOCK_MODELS: "fail" },
-      { modelCacheTtlMs: 60_000, now: () => clock },
-    );
+    const failing = driver({ PI_MOCK_MODELS: "fail" }, cache);
     const failA = await failing.listModels();
     const failB = await failing.listModels();
     expect(failA[0]?.authenticated).toBe(false);
@@ -931,12 +987,7 @@ describe("listModels caching and runOnce bounds", () => {
       noisyScript,
       `process.stdout.write("x".repeat(${DEFAULT_CLI_PROBE_MAX_BYTES + 1024}));\n`,
     );
-    const noisyDriver = createPiDriver({
-      command: process.execPath,
-      args: [noisyScript],
-      probeTimeoutMs: 2_000,
-    });
-    const probed = await noisyDriver.probe();
+    const probed = await driver({}, { args: [noisyScript] }).probe();
     expect(probed.available).toBe(false);
     expect(probed.reason).toContain("exceeded the size limit");
   });

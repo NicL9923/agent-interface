@@ -1,7 +1,9 @@
+import { DEFAULT_OPENROUTER_MODEL } from "./harness/openrouter-models.js";
 import { dirname, join } from "node:path";
 import type { DirectRouteKind } from "../shared/api.js";
 import {
   NATIVE_HARNESS_KINDS,
+  PROVIDER_METHOD_DEFAULTS,
   normalizeHarnessId,
   type NativeHarnessKind,
 } from "../shared/harness.js";
@@ -60,7 +62,7 @@ export interface Config {
   /** Shared secret authenticating Mac link relay requests. Unset turns Mac links off. */
   macLinkKey?: string;
   /**
-   * Native agent harnesses (Antigravity, Codex, Claude Code, Grok, Pi) with their workspaces and uploads under
+   * Native agent harnesses with their workspaces and uploads under
    * `workspaceRoot`. Present whenever the database is on disk or `WILDBOTS_WORKSPACE_ROOT` is set.
    */
   nativeHarness?: {
@@ -412,7 +414,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.WILDBOTS_FALLBACK_MODEL?.trim().toLowerCase() === "off";
     const fallbackRequested =
       !fallbackDisabled &&
-      Boolean(env.WILDBOTS_FALLBACK_MODEL?.trim() || env.OPENROUTER_API_KEY?.trim());
+      Boolean(
+        env.WILDBOTS_FALLBACK_ENABLED === "true" ||
+        env.WILDBOTS_FALLBACK_CREDENTIAL?.trim() ||
+        env.WILDBOTS_FALLBACK_MODEL?.trim() ||
+        env.OPENROUTER_API_KEY?.trim(),
+      );
     let fallback: HarnessFallbackConfig | undefined;
     if (fallbackRequested) {
       const rawHarness = env.WILDBOTS_FALLBACK_HARNESS?.trim() || "pi";
@@ -424,8 +431,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
       fallback = {
         harness: normalizedHarness,
-        model: env.WILDBOTS_FALLBACK_MODEL?.trim() || "deepseek/deepseek-v4.1-flash",
-        provider: env.WILDBOTS_FALLBACK_PROVIDER?.trim() || "openrouter",
+        model: env.WILDBOTS_FALLBACK_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL,
+        provider:
+          env.WILDBOTS_FALLBACK_PROVIDER?.trim() ||
+          PROVIDER_METHOD_DEFAULTS[normalizedHarness].vendor,
         ...(env.WILDBOTS_FALLBACK_CREDENTIAL?.trim()
           ? { credentialId: env.WILDBOTS_FALLBACK_CREDENTIAL.trim() }
           : {}),

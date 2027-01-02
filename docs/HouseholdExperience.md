@@ -136,7 +136,8 @@ retry sends a failed recording to the server.
 The speaker button on a completed reply plays server-generated speech through a short-lived,
 single-use URL bound to the signed-in account. Pause or resume the current reply, drag to
 another point, or choose a speed from 0.75× to 2×. **Stop speaking** releases the recording.
-Provider credentials stay on the server.
+Server transcription (`gpt-transcribe`) and read-aloud (`gpt-realtime-2.1-mini`) use the
+server's OpenAI API key. Spoken replies may paraphrase.
 
 ### Live Talk
 

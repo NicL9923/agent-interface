@@ -99,9 +99,13 @@ async function streamTurn() {
       },
     ],
     [
+      { type: "imageGeneration", id: "img", status: "inProgress" },
+      { status: "completed", savedPath: "out/cat.png", result: "private-base64" },
+    ],
+    [
       { type: "mcpToolCall", id: "mcp", server: "local", tool: "lookup", arguments: { value: 10 } },
       {
-        result: { content: [{ type: "text", text: "found" }] },
+        result: { content: [{ type: "text", text: "found", _meta: { "openai/downloadUrl": "https://example.invalid/private-token" } }] },
         status: "completed",
       },
     ],
@@ -335,7 +339,7 @@ for await (const line of input) {
     case "thread/start":
     case "thread/resume": {
       assert.equal(params.cwd, process.cwd());
-      if (scenario === "contract") {
+      if (scenario === "contract" || scenario === "elicitation") {
         notify("thread/started", { thread: { id: threadId } });
         reply(id, { thread: { id: threadId } });
         break;
@@ -363,7 +367,13 @@ for await (const line of input) {
       assert.equal(process.env.CODEX_MOCK_SESSION_ENV, "session override");
       if (scenario === "turn") {
         assert.equal(params.sandbox, "danger-full-access");
-        assert.equal(params.approvalPolicy, "never");
+        assert.equal(params.approvalsReviewer, "user");
+        assert.deepEqual(params.approvalPolicy, {
+          granular: {
+            mcp_elicitations: true, request_permissions: false, rules: false,
+            sandbox_approval: false, skill_approval: false,
+          },
+        });
         assert.equal(params.serviceTier, "priority");
         assert.deepEqual(params.config, {
           model_reasoning_effort: "high",
@@ -399,6 +409,19 @@ for await (const line of input) {
     case "turn/start":
       assert.equal(params.threadId, threadId);
       assert.equal(turnId, undefined);
+      if (scenario === "elicitation") {
+        turnId = `provider-turn-${++turnNumber}`;
+        reply(id, { turn: { id: turnId, status: "inProgress" } });
+        notify("turn/started", { turn: { id: turnId, status: "inProgress" } });
+        const requestId = `form-${turnNumber}`;
+        contractAnswers.set(requestId, () => complete("completed"));
+        send({
+          id: requestId,
+          method: "mcpServer/elicitation/request",
+          params: { threadId, turnId, serverName: "calendar", ...JSON.parse(params.input[0].text) },
+        });
+        break;
+      }
       if (scenario === "contract") {
         turnId = `provider-turn-${++turnNumber}`;
         reply(id, { turn: { id: turnId, status: "inProgress" } });

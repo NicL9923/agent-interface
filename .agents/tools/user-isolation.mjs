@@ -37,7 +37,7 @@ export const GROUP = floor.AGENTS_GROUP;
 export const SUDOERS = "/etc/sudoers.d/wildbots-harness";
 export const MANIFEST = "/etc/agent-interface/user-isolation.json";
 export const DEFAULT_SHARED = "wildbots-shared";
-export const CLIS = ["codex", "claude", "agy", "pi", "grok"];
+export const CLIS = ["codex", "claude", "agy", "pi", "grok", "opencode"];
 const ACCOUNT_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
 /** The app's assistant ids. Anything else is never turned into a path. */
 const ASSISTANT_ID = /^[a-z0-9_-]+$/;

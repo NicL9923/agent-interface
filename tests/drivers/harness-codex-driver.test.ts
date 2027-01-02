@@ -24,9 +24,8 @@ import {
   openJsonRpcStdio,
 } from "../../src/server/harness/json-rpc-stdio.js";
 
-const fixture = fileURLToPath(
-  new URL("../fixtures/harness/codex-mock-server.mjs", import.meta.url),
-);
+const mockServer = new URL("../fixtures/harness/codex-mock-server.mjs", import.meta.url);
+const fixture = fileURLToPath(mockServer);
 const cwd = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const launches = {
   command: process.execPath,
@@ -301,6 +300,8 @@ describe("Codex app-server HarnessDriver", () => {
       { type: "tool.completed", callId: "cmd", output: "hello\n" },
       { type: "tool.started", callId: "file", name: "fileChange" },
       { type: "tool.completed", callId: "file", error: "Codex tool failed" },
+      { type: "tool.started", callId: "img", name: "imageGeneration" },
+      { type: "tool.completed", callId: "img", output: "out/cat.png" },
       { type: "tool.started", callId: "mcp", name: "local/lookup", arguments: '{"value":10}' },
       {
         type: "tool.completed",
@@ -308,11 +309,10 @@ describe("Codex app-server HarnessDriver", () => {
         output: '{"content":[{"type":"text","text":"found"}]}',
       },
     ]);
-    // Command output and unmapped items still show that the turn is working.
-    expect(events.filter((event) => event.type === "activity")).toEqual([
-      { type: "activity", turnId: "local-turn" },
-      { type: "activity", turnId: "local-turn" },
-    ]);
+    expect(JSON.stringify(events)).not.toContain("private-base64");
+    expect(events.filter((event) => event.type === "activity")).toEqual(
+      Array(2).fill({ type: "activity", turnId: "local-turn" }),
+    );
     expect(await wait("usage.reported")).toEqual({
       type: "usage.reported",
       turnId: "local-turn",

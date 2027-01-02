@@ -25,7 +25,7 @@ if (argv.includes("--version")) {
     process.stderr.write("Grok version unavailable\n");
     process.exitCode = 2;
   } else {
-    console.log("grok 1.0.92 (abcdef) [stable]");
+    console.log(scenario === "legacy" ? "grok 1.0.122" : "grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]");
   }
 } else {
   // The options of a no-tools session come first; their values are the test's to check.
@@ -64,7 +64,8 @@ async function serve() {
   let deaf = false;
 let pendingClientRequest;
   let contractAnswer;
-  let authenticated = scenario !== "headless-auth";
+  const keyChallenge = scenario === "key-challenge";
+  let authenticated = !keyChallenge && scenario !== "headless-auth";
   const modelState = () => ({ currentModelId, availableModels: models });
   const modelConfig = () => ({
     id: "model",
@@ -132,18 +133,16 @@ let pendingClientRequest;
         initialized = true;
         result = {
           protocolVersion: scenario === "bad-version" ? 99 : 1,
-          agentInfo: { name: "grok", version: "1.0.92" },
           agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
-          authMethods: scenario === "headless-auth" ? [{ id: "cached_token", type: "agent" }] : [],
+          authMethods: scenario === "browser-only" ? [{ id: "grok.com", name: "Grok Build" }] : scenario === "both-auth" || keyChallenge ? [{id:"xai.api_key"},{id:"cached_token"}] : scenario === "headless-auth" ? [{ id: "cached_token", type: "agent" }] : [],
           _meta:
             scenario === "catalog-fallback"
               ? {}
-              : { modelState: modelState(), defaultAuthMethodId: "cached_token" },
+              : { agentVersion: scenario === "legacy" ? "1.0.122" : "2.0.31", modelState: modelState(), defaultAuthMethodId: scenario === "browser-only" ? null : keyChallenge ? "xai.api_key" : "cached_token" },
         };
         break;
       case "authenticate":
-        assert.equal(scenario, "headless-auth");
-        assert.equal(params.methodId, "cached_token");
+        assert.equal(params.methodId, scenario === "both-auth" || keyChallenge ? "xai.api_key" : "cached_token");
         authenticated = true;
         result = {};
         break;
@@ -315,7 +314,7 @@ let pendingClientRequest;
           process.stdout.write(output.subarray(0, split));
           await delay(15);
           process.stdout.write(output.subarray(split));
-          complete("end_turn", { inputTokens: 31, outputTokens: 8 });
+          complete("end_turn", { inputTokens: 31, cachedReadTokens: 10, cacheCreationTokens: 4, costUsdTicks: 100000000, outputTokens: 8 });
         }
         continue;
       }

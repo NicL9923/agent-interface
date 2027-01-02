@@ -1,9 +1,13 @@
+import { providerUpdateActions } from "./provider-update-batch.js";
+import { createHouseholdRouting, methodCapabilities } from "./household-routing.js";
+import type { HarnessFallbackConfig } from "./config.js";
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   credentialSourceOf,
+  supportsIsolatedCliLogin,
   MAX_ACCOUNT_LABEL,
   type CredentialRecord,
   type CredentialSource,
@@ -15,7 +19,6 @@ import type {
   ProviderAccountsOverview,
   ProviderLoginFlow,
   ProviderMethodInfo,
-  ProviderUpdateResult,
   UpdateProviderAccountInput,
 } from "../shared/provider-accounts.js";
 import type { ProviderUsageAccountTarget } from "./provider-usage.js";
@@ -38,15 +41,13 @@ import {
   type HarnessDriverId,
   type HarnessProbeResult,
 } from "./harness/driver.js";
-import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import { httpError } from "./http-error.js";
 import { keyHintOf, providerKeyScope, providerKeySecretName } from "./provider-keys.js";
 import { quietLog, type Log } from "./logging.js";
 import { holdsSharedSignIn } from "./shared-sign-in.js";
 import {
-  API_KEY_MAX_LENGTH,
-  API_KEY_MIN_LENGTH,
-  ENV_VAR_NAME_PATTERN,
+  validApiKey,
+  validEnvVar,
   inferVendorFromEnvVar,
   PROVIDER_METHODS,
 } from "./provider-methods.js";
@@ -59,6 +60,8 @@ export interface ProviderAccountActor {
 }
 
 export interface ProviderAccountsOptions {
+  fallback?: HarnessFallbackConfig | undefined;
+  media?: { openaiConfigured: boolean; xaiConfigured: boolean } | undefined;
   store: Store;
   drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
   /** The native harness workspace root; isolated logins live in `<workspaceRoot>/auth/<id>`. */
@@ -78,7 +81,7 @@ export interface ProviderAccountsOptions {
   onSignedOut?: (credential: CredentialRecord, since: number) => void;
   log?: Log;
   /** The Unix accounts assistants run as, when isolation is on: CLI sign-ins are kept there. */
-  accounts?: LoginAccounts;
+  accounts?: LoginAccounts | undefined;
 }
 
 type FlowRecord = {
@@ -104,7 +107,6 @@ const ROUTINE_SWEEP_MS = 60 * 60_000;
 const ROUTINE_FIRST_SWEEP_MS = 5 * 60_000;
 /** A settled flow stays readable this long, so the person who started it sees how it ended. */
 const SETTLED_FLOW_KEEP_MS = 5 * 60_000;
-const keyEnvName = /_API_KEY$|_TOKEN$/;
 const MAX_SIGN_IN_CODE = 4096;
 const SOURCE_LABELS: Record<CredentialSource, string> = {
   cli_login: "sign-in",
@@ -149,8 +151,11 @@ export function createProviderAccounts({
   onChanged,
   onSignedOut,
   accounts,
+  fallback,
+  media,
   log = quietLog,
 }: ProviderAccountsOptions) {
+  const routing = createHouseholdRouting({ store, drivers, accounts, fallback, media });
   const authRoot = join(resolve(workspaceRoot), "auth");
   const flows = new Map<string, FlowRecord>();
   const starting = new Set<string>();
@@ -478,6 +483,7 @@ export function createProviderAccounts({
     return {
       harness,
       displayName: driver.displayName,
+      capabilities: methodCapabilities(driver),
       vendor: method.vendor,
       cliAvailable: probed.available,
       ...(probed.version ? { cliVersion: probed.version } : {}),
@@ -495,34 +501,6 @@ export function createProviderAccounts({
         : {}),
       ...(update ? { update } : {}),
     };
-  }
-
-  function validEnvVar(harness: NativeHarnessKind, value: string | undefined): string {
-    const name = value?.trim();
-    const method = PROVIDER_METHODS[harness];
-    if (
-      !name ||
-      !ENV_VAR_NAME_PATTERN.test(name) ||
-      reservedHarnessEnvironment(name) ||
-      !keyEnvName.test(name) ||
-      !method.hostEnvPattern.test(name)
-    )
-      throw new InvalidInput(
-        `Enter a valid ${method.vendor} API-key environment variable name (for example ${method.envVar}).`,
-      );
-    return name;
-  }
-
-  function validApiKey(value: string | undefined): string {
-    const key = value?.trim();
-    if (
-      !key ||
-      key.length < API_KEY_MIN_LENGTH ||
-      key.length > API_KEY_MAX_LENGTH ||
-      /\s/.test(key)
-    )
-      throw new InvalidInput("Paste the whole API key.");
-    return key;
   }
 
   /** Refuses a key the vendor rejects. A vendor that cannot be reached leaves the key unchecked. */
@@ -624,10 +602,8 @@ export function createProviderAccounts({
       throw new Conflict(errorMessage(error, "Sign-in could not start."));
     });
     if (login?.kind === "device_code" || login?.kind === "paste_code") {
-      const expiresAt = Math.min(
-        (login.kind === "device_code" ? login.expiresAt : undefined) ?? ttlEnd,
-        ttlEnd,
-      );
+      const expiry = login.kind === "device_code" ? login.expiresAt : undefined;
+      const expiresAt = Math.min(expiry ?? ttlEnd, ttlEnd);
       entry.expiresAt = expiresAt;
       entry.cancel = () => login.cancel();
       if (login.kind === "paste_code") entry.submit = (code) => login.submit(code);
@@ -636,10 +612,12 @@ export function createProviderAccounts({
         kind: login.kind,
         status: "pending",
         url: login.url,
-        ...(login.kind === "device_code" ? { userCode: login.userCode } : {}),
+        ...(login.kind === "device_code" && login.userCode ? { userCode: login.userCode } : {}),
         message:
           login.kind === "device_code"
-            ? `Open the link and enter the code to sign in to ${driver.displayName}.`
+            ? login.userCode
+              ? `Open the link and enter the code to sign in to ${driver.displayName}.`
+              : `Sign in to ${driver.displayName} in your browser. This page updates automatically.`
             : `Open the link, sign in to ${driver.displayName}, then paste the code it shows you.`,
         expiresAt: new Date(expiresAt).toISOString(),
       };
@@ -754,6 +732,7 @@ export function createProviderAccounts({
   // --- Public operations -----------------------------------------------------------------------
 
   return {
+    updateRouting: routing.updateRouting,
     async listOverview(
       actor: ProviderAccountActor,
       options: { refresh?: boolean; autoCheck?: boolean } = {},
@@ -793,6 +772,7 @@ export function createProviderAccounts({
       const listed = checkedCredentials.map((credential) => toAccount(credential, actor));
       return {
         accounts: listed,
+        ...(actor.canManageHousehold ? { routing: routing.read() } : {}),
         methods,
         canManageHousehold: actor.canManageHousehold,
         ...(accounts
@@ -806,27 +786,7 @@ export function createProviderAccounts({
       };
     },
 
-    async updateProvider(
-      actor: ProviderAccountActor,
-      harnessInput: string,
-    ): Promise<ProviderUpdateResult> {
-      if (!actor.canManageHousehold) {
-        throw forbidden("Only a household admin can update provider CLIs.");
-      }
-      const harness = normalizeHarnessId(harnessInput);
-      const driver = harness && drivers[harness];
-      if (!harness || !driver) throw new NotFound("Provider not found.");
-      if (!updater) {
-        throw new Conflict("Provider updates are unavailable on this runtime.");
-      }
-      const before = await driver.probe().catch((): HarnessProbeResult => ({ available: false }));
-      const outcome = await updater.update(harness, before.version);
-      probes.delete(harness);
-      hostLogins.delete(harness);
-      driver.invalidateModels?.();
-      const method = await methodFor(driver, actor.canManageHousehold, true);
-      return { method, message: outcome.message };
-    },
+    ...providerUpdateActions(registered, updater, methodFor),
 
     resolveUsageTarget(
       actor: ProviderAccountActor,
@@ -881,9 +841,14 @@ export function createProviderAccounts({
       const hostHome = !account && input.useHostHome === true;
       if (input.source === "cli_login" && hostHome && !actor.canManageHousehold)
         throw forbidden("Only a household admin can use the server's own CLI sign-in.");
-      if (input.source === "cli_login" && !account && !hostHome && harness === "antigravity")
+      if (
+        input.source === "cli_login" &&
+        !account &&
+        !hostHome &&
+        !supportsIsolatedCliLogin(harness)
+      )
         throw new InvalidInput(
-          "Antigravity CLI sign-in uses the server's own login. Ask a household admin to connect the server sign-in, or use a Gemini API key.",
+          `${driver.displayName} CLI sign-in uses the server's own login. Ask a household admin to connect the server sign-in, or use an API key.`,
         );
       if (input.vendor !== undefined && input.vendor !== method.vendor && harness !== "pi")
         throw new InvalidInput(`${driver.displayName} uses ${method.vendor} accounts.`);
@@ -1009,6 +974,7 @@ export function createProviderAccounts({
 
     async deleteAccount(actor: ProviderAccountActor, id: string): Promise<void> {
       const credential = managedAccount(id, actor);
+      store.managedBots.assertNotHouseholdFallback(id);
       const users = store.managedBots.botsUsingCredential(id);
       if (users.length) {
         const seen = users.filter((bot) => bot.shared || bot.ownerId === actor.userId);

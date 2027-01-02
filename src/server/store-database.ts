@@ -160,6 +160,7 @@ const additions = `
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS household_routing(id INTEGER PRIMARY KEY CHECK(id=1), fallbacks TEXT, images TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS managed_bots(
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
@@ -859,10 +860,8 @@ export class StoreDatabase {
     // Provider account metadata. Rollback-safe: older releases ignore these nullable columns.
     addColumn(this.db, "bot_credentials", "source", "TEXT");
     addColumn(this.db, "bot_credentials", "use_host_home", "INTEGER");
-    addColumn(this.db, "bot_credentials", "key_hint", "TEXT");
-    addColumn(this.db, "bot_credentials", "account_label", "TEXT");
-    addColumn(this.db, "bot_credentials", "last_state", "TEXT");
-    addColumn(this.db, "bot_credentials", "last_detail", "TEXT");
+    for (const column of ["key_hint", "account_label", "last_state", "last_detail"])
+      addColumn(this.db, "bot_credentials", column, "TEXT");
     addColumn(this.db, "bot_credentials", "checked_at", "INTEGER");
     // Rollback-safe: older releases neither read nor write it.
     addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
@@ -870,6 +869,7 @@ export class StoreDatabase {
     addColumn(this.db, "reminders", "snoozed_at", "INTEGER");
     addColumn(this.db, "bot_queue", "edit_revision", "INTEGER NOT NULL DEFAULT 1");
     this.migrateManagedBotsTable();
+    addColumn(this.db, "managed_bots", "fallbacks", "TEXT");
     this.migrateTranscriptSyncTable();
     this.db.exec("UPDATE managed_bots SET owner_id='' WHERE shared=1 AND owner_id<>''");
     this.db.exec(

@@ -72,6 +72,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     voiceRecordingURLs = [:]
     // Another account's rooms never show.
     groupCatalog = nil
+    providerUpdates = nil
+    providerUpdateError = nil
+    startingProviderUpdates = false
+    providerUpdateRead = nil
     accountUsage = nil
     accountUsageReadAt = nil
     clearModelCache()
@@ -507,6 +511,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var groupCatalog: GroupCatalog?
   /// The provider accounts' limits and credits, read for the profile menu and the Usage sheet. Nil until the first read for this account.
   var accountUsage: UsageOverview?
+  var providerUpdates: ProviderUpdates?
+  var providerUpdateError: String?
+  var startingProviderUpdates = false
+  @ObservationIgnored var providerUpdateRead: UUID?
   /// Bumped by every reset, so a read that started before one never replaces the account it changed.
   @ObservationIgnored var accountUsageGeneration = 0
   /// When `accountUsage` was last read, for refreshing it once it is a minute old.

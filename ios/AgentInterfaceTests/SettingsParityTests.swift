@@ -25,14 +25,17 @@ final class SettingsParityTests: XCTestCase {
   /// The same rules as `harnessChoices` in src/app/harness.ts.
   func testHarnessChoicesOfferNativeHarnesses() {
     let ids = { (choices: [Harness.Choice]) in choices.map { "\($0.id)\($0.available ? "" : "-off")" } }
-    XCTAssertEqual(ids(Harness.choices(nil, saved: nil)), ["antigravity-off", "codex-off", "claude-code-off", "grok-off", "pi-off"])
+    XCTAssertEqual(ids(Harness.choices(nil, saved: nil)), ["antigravity-off", "codex-off", "claude-code-off", "grok-off", "pi-off", "opencode-off"])
     XCTAssertEqual(Harness.defaultChoice(nil), "antigravity")
     let advertised = [HarnessOption(id: "codex", available: true), HarnessOption(id: "grok", available: false, reason: "Sign in first."),
       HarnessOption(id: "opencode", available: true)]
     XCTAssertEqual(ids(Harness.choices(advertised, saved: nil)), ["antigravity-off", "codex", "claude-code-off", "grok-off", "pi-off", "opencode"])
     XCTAssertEqual(Harness.defaultChoice(advertised), "codex")
     XCTAssertEqual(Harness.choices(advertised, saved: nil).first { $0.id == "grok" }?.reason, "Sign in first.")
-    XCTAssertEqual(Harness.label("opencode"), "opencode")
+    XCTAssertEqual(Harness.label("opencode"), "OpenCode")
+    XCTAssertFalse(Harness.supportsCliLogin("opencode"))
+    XCTAssertFalse(Harness.supportsIsolatedCliLogin("opencode"))
+    XCTAssertEqual(Harness.label("unlisted"), "unlisted")
   }
   func testBotQueueFollowsCapabilities() throws {
     var bot = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)

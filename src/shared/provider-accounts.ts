@@ -1,4 +1,5 @@
 import type {
+  FallbackTarget,
   CredentialHealthState,
   CredentialRecord,
   CredentialSource,
@@ -44,7 +45,26 @@ export interface ProviderUpdateInfo {
   manualCommand?: string;
 }
 
+export const IMAGE_ROUTES = ["prefer_native", "native_only", "openai"] as const;
+export interface HouseholdRouting {
+  fallbacks: FallbackTarget[] | null;
+  serverDefault: Omit<FallbackTarget, "credentialId"> | null;
+  images: (typeof IMAGE_ROUTES)[number];
+  openaiConfigured: boolean;
+  xaiConfigured: boolean;
+}
+export type RoutingSettings = Pick<HouseholdRouting, "fallbacks" | "images">;
 export interface ProviderMethodInfo {
+  capabilities?: {
+    mcp: boolean;
+    imageInput: boolean;
+    reasoning: boolean;
+    speed: boolean;
+    nativeImages?: string;
+    nativeVideo?: string;
+    steering?: boolean;
+    resume?: boolean;
+  };
   harness: NativeHarnessKind;
   displayName: string;
   vendor: CredentialRecord["vendor"];
@@ -64,12 +84,26 @@ export interface ProviderMethodInfo {
   update?: ProviderUpdateInfo;
 }
 
+export interface ProviderUpdateBatch {
+  id: string;
+  items: Array<{
+    harness: NativeHarnessKind;
+    state: "queued" | "running" | "succeeded" | "failed";
+    message?: string;
+  }>;
+}
+export interface ProviderUpdatesOverview {
+  methods: ProviderMethodInfo[];
+  batch?: ProviderUpdateBatch;
+}
+
 export interface ProviderUpdateResult {
   method: ProviderMethodInfo;
   message: string;
 }
 
 export interface ProviderAccountsOverview {
+  routing?: HouseholdRouting;
   accounts: ProviderAccount[];
   methods: ProviderMethodInfo[];
   canManageHousehold: boolean;

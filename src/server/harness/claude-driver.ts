@@ -81,11 +81,7 @@ export const CLAUDE_MODEL_CATALOG: readonly ClaudeCatalogModel[] = [
     minVersion: "2.1.280",
     fastMode: true,
   },
-  {
-    id: "claude-sonnet-5-5",
-    name: "Claude Sonnet 5.5",
-    minVersion: "2.1.284",
-  },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", minVersion: "2.1.284" },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.293" },
   {
     id: "claude-fable-5-2",
@@ -505,11 +501,11 @@ async function openClaudeSession(
   if (spec.model.trim()) args.push("--model", spec.model.trim());
   const effort = spec.reasoning ? EFFORT_BY_REASONING[spec.reasoning] : undefined;
   if (effort) args.push("--effort", effort);
-  // Fast mode serves only some models; a model the catalog knows without it runs at normal speed.
+  // Explicitly disable fast mode on normal turns, even if the host has enabled it globally.
   const known = ctx.catalog.find((model) => model.id === spec.model.trim());
-  if ((spec.speed === "fast" || spec.speed === "ultrafast") && (!known || known.fastMode)) {
-    args.push("--settings", JSON.stringify({ fastMode: true }));
-  }
+  const fastMode =
+    (spec.speed === "fast" || spec.speed === "ultrafast") && (!known || known.fastMode === true);
+  args.push("--settings", JSON.stringify({ fastMode }));
   if (spec.fullPermissions) {
     args.push("--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions");
   }
@@ -529,7 +525,7 @@ async function openClaudeSession(
       privateFiles.push(file);
       args.push("--append-system-prompt-file", file);
     }
-    if (spec.mcpServers && spec.mcpServers.length > 0) {
+    if (!spec.noTools && spec.mcpServers?.length) {
       const file = join(await ensureTempDir(), "mcp.json");
       // Headers and env can carry tokens, so the file is private to the session user.
       await writeFile(file, JSON.stringify(claudeMcpConfig(spec.mcpServers)), { mode: fileMode });
@@ -537,6 +533,8 @@ async function openClaudeSession(
       args.push("--mcp-config", file, "--strict-mcp-config");
       // WildBots supplies memory through its own MCP server.
       env = env.with({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+      // Otherwise a resumed conversation can send its first request before tools connect.
+      if (spec.resumeSessionId) env = env.with({ MCP_CONNECTION_NONBLOCKING: "0" });
     }
     if (sudoUser) {
       for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
@@ -1285,6 +1283,7 @@ class ClaudeSession implements HarnessSession {
       this.emit({
         type: "turn.failed",
         turnId: turn.id,
+        ...(this.resumed && isNoConversation ? { resumeFailed: true } : {}),
         message:
           errors.join("\n") ||
           (typeof frame.result === "string" && frame.result) ||

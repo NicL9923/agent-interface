@@ -20,12 +20,13 @@
  * SOFTWARE.
  */
 
-import type { ModelProvider } from "../../shared/types.js";
+import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import {
   ACP_CANCEL_SETTLE_GRACE_MS,
   ACP_CANCELLED,
   acpCancelUnsettled,
   acpToolError,
+  acpTokenCount,
   ACP_PROMPT_TIMEOUT_MS,
   acpAdvertisedValues,
   acpAttachmentBlock,
@@ -44,8 +45,10 @@ import {
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
+import { unsupportedCliVersion } from "./cli-version-policy.js";
 import { probeCliVersion } from "./cli-probe.js";
 import { checkVendorKey, deliverHarnessEvent } from "./driver.js";
+import { runAsAccount, startBrowserLogin } from "./account-login.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAuthContext,
@@ -103,7 +106,34 @@ async function initialize(client: AcpStdio) {
       `Grok returned an unsupported ACP protocol version: ${String(response?.protocolVersion)}`,
     );
   }
+  const version = acpString(
+    acpRecord(response._meta)?.agentVersion ?? acpRecord(response.agentInfo)?.version,
+  );
+  const reason = version && unsupportedCliVersion("grok", version);
+  if (reason) throw new Error(reason);
   return response;
+}
+
+function supportsKey(response: AcpObject) {
+  return (
+    acpRecord(response._meta)?.defaultAuthMethodId === "xai.api_key" ||
+    acpRecords(response.authMethods).some((method) => method.id === "xai.api_key")
+  );
+}
+
+function grokAuth(response: AcpObject, ctx?: HarnessAuthContext): HarnessAuthStatus {
+  if (ctx?.env?.XAI_API_KEY)
+    return supportsKey(response)
+      ? { state: "connected", accountLabel: "API key" }
+      : {
+          state: "unavailable",
+          detail:
+            "This Grok CLI cannot use the selected API key. Please sign in with Grok instead.",
+        };
+  const method = acpRecord(response._meta)?.defaultAuthMethodId;
+  return method === "grok.com" || method === "cached_token"
+    ? { state: "connected", accountLabel: "Grok subscription" }
+    : { state: "signed_out", detail: "Grok is not signed in." };
 }
 
 async function setupSession(
@@ -114,6 +144,17 @@ async function setupSession(
   env: ChildEnv,
 ) {
   const params = { cwd: spec.cwd, mcpServers };
+  const apiKey = Boolean(env.get("XAI_API_KEY")?.trim());
+  const current = acpRecord(initialized._meta)?.defaultAuthMethodId;
+  // Grok can prefer a cached subscription even with an explicit key in its environment.
+  const switchToKey = apiKey && current !== "xai.api_key";
+  if (switchToKey) {
+    if (!supportsKey(initialized))
+      throw new Error("Grok could not authenticate the selected API key.");
+    await client.request("authenticate", { methodId: "xai.api_key" });
+  }
+  if (!apiKey && current === "xai.api_key")
+    throw new Error("Sign in to Grok to use the selected subscription.");
   const setup = () =>
     spec.resumeSessionId
       ? client.request("session/load", { ...params, sessionId: spec.resumeSessionId })
@@ -121,8 +162,8 @@ async function setupSession(
   try {
     return acpRecord(await setup()) ?? {};
   } catch (error) {
-    if (!(error instanceof AcpRpcError) || error.code !== -32000) throw error;
-    const methodId = env.get("XAI_API_KEY")?.trim() ? "xai.api_key" : "cached_token";
+    if (switchToKey || !(error instanceof AcpRpcError) || error.code !== -32000) throw error;
+    const methodId = apiKey ? "xai.api_key" : "cached_token";
     const advertised = acpRecords(initialized.authMethods).find((method) => method.id === methodId);
     // An unconfigured login can require a browser. Only retry headless methods.
     if (!advertised || (advertised.type != null && advertised.type !== "agent")) throw error;
@@ -500,7 +541,24 @@ class GrokSession implements HarnessSession {
 
   private emitUsage(turnId: string, value: unknown) {
     const event = acpUsageEvent(turnId, value);
-    if (event) this.emit(event);
+    const usage = acpRecord(value);
+    const cached = acpTokenCount(usage?.cachedReadTokens);
+    const ticks = acpTokenCount(usage?.costUsdTicks);
+    if (!event && cached === undefined && ticks === undefined) return;
+    // Grok includes cache reads in input. WildBots keeps cache writes in ordinary input.
+    const report = event ?? { type: "usage.reported" as const, turnId };
+    this.emit({
+      ...report,
+      ...(cached === undefined
+        ? {}
+        : {
+            cachedInputTokens: cached,
+            ...(event?.inputTokens === undefined
+              ? {}
+              : { inputTokens: Math.max(0, event.inputTokens - cached) }),
+          }),
+      ...(ticks === undefined ? {} : { cost: { usd: ticks / 1e10 } }),
+    });
   }
 
   private completeTurn(turn: ActiveTurn, result?: AcpObject) {
@@ -573,6 +631,9 @@ const NO_TOOLS_ARGS = [
     "monitor",
     "Agent",
     "image_gen",
+    "image_edit",
+    "image_to_video",
+    "reference_to_video",
     "AskUserQuestion",
     "CallMcpTool",
   ].join(","),
@@ -595,21 +656,30 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       unset: unsetEnv,
       values: sessionEnv,
     }).with({ GROK_DISABLE_AUTOUPDATER: "1" });
-  /** Grok reports its default sign-in method during the ACP handshake. */
-  async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
-    if (ctx?.env?.XAI_API_KEY) return { state: "connected", accountLabel: "API key" };
-    const client = new AcpStdio({
+  const accountCommand = (osUser: string, ...tail: string[]) => ({
+    command,
+    osUser,
+    args: args(tail),
+    env: { GROK_DISABLE_AUTOUPDATER: "1" },
+  });
+  function authClient(ctx?: HarnessAuthContext) {
+    const osUser = otherHarnessUser(ctx?.osUser);
+    if (osUser && !options.allowUserSwitch) throw new Error("Grok account switching is disabled.");
+    return new AcpStdio({
       command,
       args: sessionArgs(false),
-      env: environment(ctx?.env, ctx?.unsetEnv),
+      env: osUser
+        ? childEnv({ inherit: "nothing", values: { GROK_DISABLE_AUTOUPDATER: "1" } })
+        : environment(ctx?.env, ctx?.unsetEnv),
+      ...(osUser ? { osUser, cwd: "/" } : {}),
       requestTimeoutMs: options.requestTimeoutMs,
     });
+  }
+  /** Grok reports its default sign-in method during the ACP handshake. */
+  async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
+    const client = authClient(ctx);
     try {
-      const response = await initialize(client);
-      const method = acpString(acpRecord(response._meta)?.defaultAuthMethodId);
-      return method
-        ? { state: "connected", accountLabel: method }
-        : { state: "signed_out", detail: "Grok is not signed in." };
+      return grokAuth(await initialize(client), ctx);
     } catch (error) {
       return { state: "unavailable", detail: acpErrorMessage(error) };
     } finally {
@@ -643,6 +713,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         timeoutMs: options.probeTimeoutMs ?? 10_000,
         maxBytes: 4096,
         label: "Grok",
+        unsupportedVersion: (version) => unsupportedCliVersion("grok", version),
         streams: "both",
         parseVersion: (output) => /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(output)?.[0],
         messages: {
@@ -655,24 +726,34 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       return modelCache.get(ctx?.cacheKey ?? "", async () => {
-        const client = new AcpStdio({
-          command,
-          args: sessionArgs(false),
-          env: environment(ctx?.env, ctx?.unsetEnv),
-          requestTimeoutMs: options.requestTimeoutMs,
-        });
+        const client = authClient(ctx);
         let authenticated = false;
         let warning: string | undefined;
         const models: ModelProvider["models"] = [];
         try {
           const response = await initialize(client);
           const meta = acpRecord(response._meta);
-          authenticated =
-            Boolean(ctx?.env?.XAI_API_KEY) || Boolean(acpString(meta?.defaultAuthMethodId));
+          const auth = grokAuth(response, ctx);
+          authenticated = auth.state === "connected";
+          if (auth.state === "unavailable") warning = auth.detail;
           const modelState = acpRecord(response.models ?? meta?.modelState);
           for (const model of acpRecords(modelState?.availableModels)) {
             const id = acpString(model.modelId);
-            if (id) models.push({ id, name: acpString(model.name) ?? id, available: true });
+            if (!id) continue;
+            const info = acpRecord(model._meta);
+            const options = acpRecords(info?.reasoningEfforts);
+            const levels = reasoningLevels.filter((level) =>
+              options.some((option) => (option.value ?? option.id) === level),
+            );
+            const preferred = levels.find((level) => level === info?.reasoningEffort);
+            models.push({
+              id,
+              name: acpString(model.name) ?? id,
+              available: true,
+              ...(levels.length
+                ? { reasoning: { levels, ...(preferred ? { default: preferred } : {}) } }
+                : {}),
+            });
           }
         } catch (error) {
           warning = acpErrorMessage(error);
@@ -698,8 +779,45 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     },
     auth: {
       status: authStatus,
-      validateKey: (key, signal) => checkVendorKey("xai", key, signal),
+      async validateKey(key, signal) {
+        const result = await checkVendorKey("xai", key, signal);
+        return result.state === "connected" ? authStatus({ env: { XAI_API_KEY: key } }) : result;
+      },
     },
+    ...(options.allowUserSwitch
+      ? {
+          accountAuth: {
+            status: authStatus,
+            startLogin: (ctx) =>
+              startBrowserLogin({
+                ...accountCommand(ctx.osUser, "login", "--device-auth"),
+                signInUrl: (url) => {
+                  // Unified Grok uses Cursor's CLI challenge. Do not forward other login redirects.
+                  if (
+                    url.origin !== "https://cursor.com" ||
+                    url.pathname !== "/api/auth/login" ||
+                    url.username ||
+                    url.password
+                  )
+                    return false;
+                  const redirect = url.searchParams.get("redirect_uri");
+                  if (!redirect?.startsWith("/loginDeepControl?")) return false;
+                  const params = new URL(redirect, url.origin).searchParams;
+                  return (
+                    params.get("redirectTarget") === "cli" &&
+                    !!params.get("challenge") &&
+                    !!params.get("uuid")
+                  );
+                },
+                status: () => authStatus(ctx),
+              }),
+            async logout(ctx) {
+              const result = await runAsAccount(accountCommand(ctx.osUser, "logout"));
+              if (result.code !== 0) throw new Error("Grok could not sign out of this account.");
+            },
+          },
+        }
+      : {}),
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);
       if (otherUser && !options.allowUserSwitch) {

@@ -127,7 +127,7 @@ async function serve() {
         initialized = true;
         result = {
           protocolVersion: 1,
-          agentInfo: { name: "Antigravity ACP Server", version: "1.5.16" },
+          agentInfo: { name: "Antigravity ACP Server", version: process.env.AGY_FIXTURE_VERSION ?? "1.5.16" },
           agentCapabilities: {
             loadSession: true,
             promptCapabilities: { image: true, audio: false, embeddedContext: true },

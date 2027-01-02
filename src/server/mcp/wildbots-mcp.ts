@@ -4,6 +4,7 @@ import { addAbortListener, once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Conflict, InvalidInput, NotFound, RuntimeRefusal } from "../../shared/errors.js";
 import type { FileRef } from "../../shared/types.js";
+import { imageTool } from "../household-routing.js";
 import { visible } from "../bot-access.js";
 import { assertBotHandoffAllowed } from "../credential-policy.js";
 import type { HarnessMcpServerSpec } from "../harness/driver.js";
@@ -373,7 +374,16 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
         throw new Error("Duplicate WildBots MCP tool.");
       tools.set(definition.name, { definition, provider });
     };
-    for (const { definition } of builtIns.values()) add(definition);
+    for (const { definition } of builtIns.values()) {
+      // Recheck on dispatch so a previously advertised tool cannot bypass a changed billing policy.
+      if (
+        definition.name === "image_generate" &&
+        ctx.harness &&
+        imageTool(ctx.harness, store.managedBots.routing().images, true) !== definition.name
+      )
+        continue;
+      add(definition);
+    }
     for (const provider of extraToolProviders)
       for (const definition of provider.listTools(ctx)) add(definition, provider);
     return tools;

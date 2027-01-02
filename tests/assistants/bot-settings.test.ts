@@ -237,6 +237,7 @@ it("refuses to save an empty name from any section and takes you to it", async (
 });
 
 describe("harness", () => {
+  const ids = ["antigravity", "codex", "claude-code", "grok", "pi", "opencode"];
   const field = () => h.container.querySelector<HTMLSelectElement>("#assistant-harness");
   const options = () =>
     Array.from(field()!.options).map((option) => [option.value, option.disabled]);
@@ -262,13 +263,7 @@ describe("harness", () => {
     await h.render({
       bootstrap: { ...bootstrap, preferences: { ...defaultPreferences, presentation: "advanced" } },
     });
-    expect(options()).toEqual([
-      ["antigravity", true],
-      ["codex", true],
-      ["claude-code", true],
-      ["grok", true],
-      ["pi", true],
-    ]);
+    expect(options()).toEqual(ids.map((id) => [id, true]));
     expect(field()!.value).toBe("antigravity");
   });
 
@@ -278,13 +273,7 @@ describe("harness", () => {
     await click("Behavior");
     // The harness it runs on is not set up, so Advanced is already open to show why.
     expect(field()!.closest("details")!.open).toBe(true);
-    expect(options()).toEqual([
-      ["antigravity", true],
-      ["codex", false],
-      ["claude-code", false],
-      ["grok", true],
-      ["pi", true],
-    ]);
+    expect(options()).toEqual(ids.map((id) => [id, id !== "codex" && id !== "claude-code"]));
     expect(field()!.value).toBe("antigravity");
     await h.editInstructions("New instructions");
     await click("Save changes");
@@ -301,13 +290,7 @@ describe("harness", () => {
     await h.render({ bot: "new", bootstrap: native });
     await typeInto(h.container.querySelector<HTMLInputElement>("#create-name")!, "Ranch hand");
     await click("Next");
-    expect(options().map(([id]) => id)).toEqual([
-      "antigravity",
-      "codex",
-      "claude-code",
-      "grok",
-      "pi",
-    ]);
+    expect(options().map(([id]) => id)).toEqual(ids);
     expect(field()!.value).toBe("codex");
     const advanced = field()!.closest("details")!;
     expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");

@@ -30,6 +30,74 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+it("leaves Homebrew symlinks and user wrappers alone", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-owned-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const real = join(root, "Cellar", "agy", "bin", "agy");
+  mkdirSync(join(real, ".."), { recursive: true });
+  writeFileSync(real, "brew");
+  const agy = join(root, "agy");
+  symlinkSync(real, agy);
+  const runCommand = vi.fn(async () => ({ stdout: "", stderr: "" }));
+  const updater = createProviderUpdater({
+    resolveBinary: async (bin) => (bin === "agy" ? agy : "/home/test/.local/bin/claude"),
+    runCommand,
+  });
+  for (const harness of ["antigravity", "claude-code"] as const) {
+    expect((await updater.inspect(harness, undefined)).canUpdate).toBe(false);
+    await expect(updater.update(harness, "1.0.0")).rejects.toThrow("unavailable");
+  }
+  expect(runCommand).not.toHaveBeenCalled();
+});
+
+it("checks the standalone Codex channel and lets Codex maintain its own installation", async () => {
+  const binary = "/home/test/.codex/packages/standalone/releases/0.172.0-linux/bin/codex";
+  const runCommand = vi.fn(async () => ({ stderr: "", stdout: "codex-cli 0.173.0" }));
+  const fetchImpl = vi.fn(async (_input: string | URL | Request) =>
+    Response.json({ tag_name: "rust-v0.173.0" }),
+  );
+  const updater = createProviderUpdater({
+    resolveBinary: async () => binary,
+    runCommand,
+    fetchImpl,
+  });
+  expect(await updater.inspect("codex", "0.172.0")).toMatchObject({
+    canUpdate: true,
+    latestVersion: "0.173.0",
+  });
+  expect(fetchImpl.mock.calls[0]?.[0]).toBe("https://releases.openai.com/codex/channels/latest");
+  await updater.update("codex", "0.172.0");
+  expect(runCommand).toHaveBeenCalledWith(binary, ["update"], { codexHome: "/home/test/.codex" });
+});
+
+function setupAntigravityInstall(root: string) {
+  const oldBin = join(root, "runtime", "antigravity-v1.5.16", "antigravity");
+  mkdirSync(join(oldBin, ".."), { recursive: true });
+  writeFileSync(oldBin, "old-agy");
+  const link = join(root, "bin", "agy");
+  mkdirSync(join(link, ".."), { recursive: true });
+  symlinkSync(oldBin, link);
+  return { oldBin, link };
+}
+
+function setupCodexInstall(root: string) {
+  const oldBin = join(
+    root,
+    "runtime",
+    "codex",
+    "releases",
+    "0.172.0-x86_64-unknown-linux-musl",
+    "bin",
+    "codex",
+  );
+  mkdirSync(join(oldBin, ".."), { recursive: true });
+  writeFileSync(oldBin, "old-codex");
+  const link = join(root, "bin", "codex");
+  mkdirSync(join(link, ".."), { recursive: true });
+  symlinkSync(oldBin, link);
+  return { oldBin, link };
+}
+
 describe("provider CLI updates", () => {
   it("compares semver and validates Antigravity manifests and SHA-256 sums", () => {
     expect(compareSemver("1.5.16", "1.5.17")).toBe(-1);
@@ -98,7 +166,8 @@ describe("provider CLI updates", () => {
     const fetchMock = vi.fn(async () => new Response("2.1.335\n", { status: 200 }));
     const updater = createProviderUpdater({
       fetchImpl: fetchMock as unknown as typeof fetch,
-      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      resolveBinary: async (bin) =>
+        bin === "claude" ? "/home/test/.local/share/claude/versions/2.1.330" : undefined,
       runCommand,
     });
 
@@ -241,35 +310,6 @@ describe("provider CLI updates", () => {
     const out = join(root, `archive-${Math.random().toString(36).slice(2)}.tar.gz`);
     execFileSync("tar", ["-czf", out, "-C", src, ...names]);
     return readFileSync(out);
-  }
-
-  function setupAntigravityInstall(root: string) {
-    const oldBin = join(root, "runtime", "antigravity-v1.5.16", "antigravity");
-    mkdirSync(join(oldBin, ".."), { recursive: true });
-    writeFileSync(oldBin, "old-agy");
-    const link = join(root, "bin", "agy");
-    mkdirSync(join(link, ".."), { recursive: true });
-    symlinkSync(oldBin, link);
-    return { oldBin, link };
-  }
-
-  function setupCodexInstall(root: string) {
-    const oldBin = join(
-      root,
-      ".codex",
-      "packages",
-      "standalone",
-      "releases",
-      "0.172.0-x86_64-unknown-linux-musl",
-      "bin",
-      "codex",
-    );
-    mkdirSync(join(oldBin, ".."), { recursive: true });
-    writeFileSync(oldBin, "old-codex");
-    const link = join(root, "bin", "codex");
-    mkdirSync(join(link, ".."), { recursive: true });
-    symlinkSync(oldBin, link);
-    return { oldBin, link };
   }
 
   it("verifies checksums and non-empty bodies before unpacking downloaded provider archives", async () => {
@@ -449,9 +489,8 @@ describe("provider CLI updates", () => {
       const res = await updater.update("codex", "0.172.0");
       const expectedBin = join(
         caseRoot,
-        ".codex",
-        "packages",
-        "standalone",
+        "runtime",
+        "codex",
         "releases",
         "0.173.0-x86_64-unknown-linux-musl",
         "bin",
@@ -498,7 +537,8 @@ describe("provider CLI updates", () => {
     // 1. Stalled version check body resolves inspect instead of hanging forever.
     const stalledInspect = createProviderUpdater({
       checkTimeoutMs: 40,
-      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      resolveBinary: async (bin) =>
+        bin === "claude" ? "/home/test/.local/share/claude/versions/2.1.330" : undefined,
       fetchImpl: async (_input: string | URL | Request, init?: RequestInit) =>
         stalledBodyResponse(init?.signal),
     });
@@ -616,7 +656,8 @@ describe("provider CLI updates", () => {
     let fetches = 0;
     const updater = createProviderUpdater({
       now: () => clock,
-      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      resolveBinary: async (bin) =>
+        bin === "claude" ? "/home/test/.local/share/claude/versions/2.1.330" : undefined,
       fetchImpl: async () => {
         const next = responses[fetches];
         fetches += 1;
@@ -655,7 +696,8 @@ describe("provider CLI updates", () => {
     let missFetches = 0;
     const coldUpdater = createProviderUpdater({
       now: () => missClock,
-      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      resolveBinary: async (bin) =>
+        bin === "claude" ? "/home/test/.local/share/claude/versions/2.1.330" : undefined,
       fetchImpl: async () => {
         missFetches += 1;
         return missFetches === 1
@@ -728,7 +770,8 @@ describe("provider CLI updates", () => {
       latestVersion: "1.4.0",
       updateAvailable: true,
       canUpdate: true,
-      manualCommand: "npm install --prefix /opt/runtime @earendil-works/pi-coding-agent@latest",
+      manualCommand:
+        "npm install --prefix /opt/runtime --ignore-scripts @earendil-works/pi-coding-agent@latest",
     });
 
     expect(requests).toEqual([
@@ -761,7 +804,13 @@ describe("provider CLI updates", () => {
 
     expect(runCommand.mock.calls.filter(([cmd]) => cmd === "npm").map(([, args]) => args)).toEqual([
       ["install", "--prefix", "/opt/runtime", "@openai/codex@latest"],
-      ["install", "--prefix", "/opt/runtime", "@earendil-works/pi-coding-agent@latest"],
+      [
+        "install",
+        "--prefix",
+        "/opt/runtime",
+        "--ignore-scripts",
+        "@earendil-works/pi-coding-agent@latest",
+      ],
     ]);
 
     runCommand.mockClear();
@@ -778,13 +827,78 @@ describe("provider CLI updates", () => {
       "npm install -g @openai/codex@latest",
     );
     expect((await globalUpdater.inspect("pi", "1.3.0")).manualCommand).toBe(
-      "npm install -g @earendil-works/pi-coding-agent@latest",
+      "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest",
     );
     await globalUpdater.update("codex", "0.172.0");
     await globalUpdater.update("pi", "1.3.0");
     expect(runCommand.mock.calls.filter(([cmd]) => cmd === "npm").map(([, args]) => args)).toEqual([
       ["install", "-g", "@openai/codex@latest"],
-      ["install", "-g", "@earendil-works/pi-coding-agent@latest"],
+      ["install", "-g", "--ignore-scripts", "@earendil-works/pi-coding-agent@latest"],
     ]);
   });
 });
+
+it("uses the configured stable Claude channel for a native install", async () => {
+  const config = mkdtempSync(join(tmpdir(), "wb-claude-channel-"));
+  cleanups.push(() => rmSync(config, { recursive: true, force: true }));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+  try {
+    writeFileSync(join(config, "settings.json"), JSON.stringify({ autoUpdatesChannel: "stable" }));
+    const fetchImpl = vi.fn(async (_input: string | Request | URL) => new Response("2.1.353"));
+    const updater = createProviderUpdater({
+      resolveBinary: async () => "/home/test/.local/share/claude/versions/2.1.353",
+      fetchImpl,
+    });
+    expect(await updater.inspect("claude-code", "2.1.353")).toMatchObject({
+      updateAvailable: false,
+      canUpdate: true,
+    });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      "https://downloads.claude.ai/claude-code-releases/stable",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each(["antigravity", "opencode"] as const)(
+  "uses %s self-update for its writable native binary but leaves scripts alone",
+  async (harness) => {
+    const home = mkdtempSync(join(tmpdir(), "wb-native-home-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    vi.stubEnv("HOME", home);
+    try {
+      const agy = harness === "antigravity";
+      const binary = join(home, agy ? ".local/bin/agy" : ".opencode/bin/opencode");
+      mkdirSync(join(binary, ".."), { recursive: true });
+      writeFileSync(binary, "#!/bin/sh\n", { mode: 0o755 });
+      const runCommand = vi.fn(async () => ({ stdout: agy ? "1.5.20" : "2.7.0", stderr: "" }));
+      const updater = createProviderUpdater({
+        resolveBinary: async () => binary,
+        runCommand,
+        platform: "linux",
+        arch: "x64",
+        fetchImpl: async () =>
+          Response.json(
+            agy
+              ? {
+                  version: "1.5.20",
+                  sha512: "a".repeat(128),
+                  url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-12345/linux-x64/cli_linux_x64.tar.gz",
+                }
+              : { version: "2.7.0" },
+          ),
+      });
+      const version = agy ? "1.5.19" : "2.6.0";
+      expect((await updater.inspect(harness, version)).canUpdate).toBe(false);
+      writeFileSync(binary, Buffer.from("7f454c46", "hex"));
+      await updater.update(harness, version);
+      expect(runCommand).toHaveBeenCalledWith(
+        binary,
+        agy ? ["update"] : ["upgrade", "2.7.0", "--method", "curl"],
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

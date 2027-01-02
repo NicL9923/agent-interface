@@ -8,6 +8,7 @@ import { useMinute } from "../components/When";
 import { formatListDate } from "../time";
 import type { View } from "./view";
 import type { AppUpdate } from "./use-browser";
+import { ProviderUpdateBanner } from "../components/ProviderUpdates";
 import { UpdateNotice } from "./UpdateNotice";
 import { BotMenu } from "./BotMenu";
 import { prefetchFirstPage } from "./conversation-page";
@@ -329,6 +330,7 @@ export const Sidebar = memo(function Sidebar({
             )}
           </nav>
         </div>
+        {boot.canManageHousehold && !offline && (!mobile || open) && <ProviderUpdateBanner />}
         {suggestMain && (
           <section
             className="home-main-suggestion mt-1.5 mb-3.5 grid gap-2.5 rounded-2xl border border-dashed border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] p-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.5] [&_p]:text-ink"

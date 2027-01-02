@@ -5,7 +5,12 @@ import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { isConversationReply } from "../shared/message-origin.js";
 import type { Message, Runtime } from "../shared/types.js";
 import type { VoiceTranscript } from "../shared/voice.js";
-import { MAX_SPOKEN_TEXT, MAX_VOICE_BYTES, VOICE_MIMES } from "../shared/voice.js";
+import {
+  MAX_SPOKEN_BYTES,
+  MAX_SPOKEN_TEXT,
+  MAX_VOICE_BYTES,
+  VOICE_MIMES,
+} from "../shared/voice.js";
 import { formatBytes } from "../shared/uploads.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
@@ -26,7 +31,7 @@ type VoiceRuntime = Runtime & {
 };
 const botParams = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/) });
 const AUDIO_TTL = 5 * 60_000;
-const MAX_CACHED_AUDIO = 32 * 1024 * 1024;
+const MAX_CACHED_AUDIO = 2 * MAX_SPOKEN_BYTES;
 
 /** Install after authentication and multipart plugins. Audio never becomes a shared artifact. */
 export async function registerVoiceRoutes(
@@ -144,11 +149,11 @@ export async function registerVoiceRoutes(
           !VOICE_MIMES.has(mime) ||
           !Buffer.isBuffer(result.data) ||
           !result.data.length ||
-          result.data.length > MAX_VOICE_BYTES
+          result.data.length > MAX_SPOKEN_BYTES
         )
           throw httpError(
             502,
-            `The voice service did not return a supported audio reply under ${formatBytes(MAX_VOICE_BYTES)}.`,
+            `The voice service did not return a supported audio reply under ${formatBytes(MAX_SPOKEN_BYTES)}.`,
           );
         prune();
         const userId = signedIn(req).id;

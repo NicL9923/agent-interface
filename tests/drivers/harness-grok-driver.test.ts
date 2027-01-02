@@ -73,7 +73,7 @@ function watch(session: HarnessSession) {
 
 it("probes the version without allowing auto-updates and reports clean failures", async () => {
   const { driver, messages } = await fixture();
-  await expect(driver.probe()).resolves.toEqual({ available: true, version: "1.0.92" });
+  await expect(driver.probe()).resolves.toEqual({ available: true, version: "2.0.31" });
   expect(await messages()).toEqual([
     expect.objectContaining({ argv: ["--no-auto-update", "--version"], updaterDisabled: "1" }),
   ]);
@@ -95,6 +95,16 @@ it("probes the version without allowing auto-updates and reports clean failures"
   });
 });
 
+it("rejects a legacy Grok binary at discovery and when opening a saved bot", async () => {
+  const { driver, open, messages } = await fixture("legacy");
+  await expect(driver.probe()).resolves.toMatchObject({
+    available: false,
+    reason: expect.stringContaining("2.x"),
+  });
+  await expect(open()).rejects.toThrow(/Grok.*2\.x/);
+  expect((await messages()).some((m) => m.method === "session/new")).toBe(false);
+});
+
 it("discovers models without creating or authenticating a session and falls back to Grok Build", async () => {
   const { driver, messages } = await fixture();
   await expect(driver.listModels()).resolves.toEqual([
@@ -104,7 +114,12 @@ it("discovers models without creating or authenticating a session and falls back
       authenticated: true,
       models: [
         { id: "grok-4.6", name: "Grok 4.6", available: true },
-        { id: "grok-4.5", name: "Grok 4.5", available: true },
+        {
+          id: "grok-4.5",
+          name: "Grok 4.5",
+          available: true,
+          reasoning: { levels: ["low", "high"], default: "high" },
+        },
       ],
     },
   ]);
@@ -281,7 +296,14 @@ it("streams split UTF-8 text, thought, tools and usage while sending system cont
     { type: "activity", turnId: "one" },
     { type: "tool.completed", turnId: "one", callId: "lookup", name: "Lookup", output: "Done" },
     { type: "usage.reported", turnId: "one", contextTokens: 0, contextWindow: 500_000 },
-    { type: "usage.reported", turnId: "one", inputTokens: 31, outputTokens: 8 },
+    {
+      type: "usage.reported",
+      turnId: "one",
+      inputTokens: 21,
+      cachedInputTokens: 10,
+      cost: { usd: 0.01 },
+      outputTokens: 8,
+    },
     { type: "turn.completed", turnId: "one", text: "Hello 🌵 there", stopReason: "end_turn" },
   ]);
   await session.startTurn({ turnId: "two", text: "Extension" });
@@ -554,5 +576,48 @@ rl.on("line", (line) => {
       inputTokens: 250,
       outputTokens: 50,
     },
+  ]);
+});
+
+it("does not report a connected key when Grok only offers a browser login", async () => {
+  const { driver } = await fixture("browser-only");
+  const ctx = { env: { XAI_API_KEY: "synthetic" } };
+  await expect(driver.auth!.status!(ctx)).resolves.toMatchObject({
+    state: "unavailable",
+    detail: expect.stringContaining("sign in"),
+  });
+  expect((await driver.listModels(ctx))[0]).toMatchObject({
+    authenticated: false,
+    warning: expect.stringContaining("sign in"),
+  });
+  const both = await fixture("both-auth");
+  await expect(both.driver.auth!.status!(ctx)).resolves.toMatchObject({
+    state: "connected",
+    accountLabel: "API key",
+  });
+});
+
+it("pins a selected xAI key before opening a session and blocks native media on no-tool turns", async () => {
+  const { open, messages } = await fixture("both-auth");
+  const env = { XAI_API_KEY: "synthetic" };
+  await open({ env, noTools: true });
+  const [start, , auth, opened] = await messages();
+  expect(auth).toMatchObject({ method: "authenticate", params: { methodId: "xai.api_key" } });
+  expect(opened.method).toBe("session/new");
+  expect(start.argv[start.argv.indexOf("--disallowed-tools") + 1].split(",")).toEqual(
+    expect.arrayContaining(["image_gen", "image_edit", "image_to_video", "reference_to_video"]),
+  );
+  const other = await fixture();
+  await expect(other.open({ env })).rejects.toThrow(/selected API key/);
+  expect((await other.messages()).some((m) => m.method === "session/new")).toBe(false);
+});
+
+it("answers a session challenge with the selected key even when Grok already defaults to it", async () => {
+  const { open, messages } = await fixture("key-challenge");
+  await open({ env: { XAI_API_KEY: "synthetic" } });
+  expect((await messages()).slice(2, 5)).toMatchObject([
+    { method: "session/new" },
+    { method: "authenticate", params: { methodId: "xai.api_key" } },
+    { method: "session/new" },
   ]);
 });

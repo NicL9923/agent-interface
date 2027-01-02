@@ -189,3 +189,58 @@ import XCTest
     XCTAssertEqual(String(data: off, encoding: .utf8), #"{"monthlyTokens":null}"#)
   }
 }
+
+extension AccountUsageTests {
+  func testProviderUpdatesRequireAdminAndCannotBeStartedTwice() async throws {
+    let server = FakeServer(), value = try store(server)
+    defer { clean(server, value) }
+    server.reply = .init(body: try Self.fixtureResponse("provider-updates"))
+    for allowed in [nil, false] as [Bool?] {
+      value.bootstrap?.canManageHousehold = allowed
+      await value.refreshProviderUpdates()
+      XCTAssertTrue(server.requests.isEmpty)
+    }
+    value.bootstrap?.canManageHousehold = true
+    await value.refreshProviderUpdates()
+    XCTAssertEqual(value.providerUpdates?.banner, "1 provider update available")
+    XCTAssertEqual(server.lastRequest?.httpMethod, "GET")
+    server.reply = .init(body: try Self.fixtureResponse("provider-updates-start"))
+    await value.refreshProviderUpdates(start: true)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "POST")
+    XCTAssertEqual(server.lastRequest?.url?.path, "/api/provider-accounts/updates")
+    XCTAssertEqual(value.providerUpdates?.running, true)
+    await value.refreshProviderUpdates(start: true)
+    XCTAssertEqual(server.requests.count, 2)
+    value.bootstrap = nil
+    XCTAssertNil(value.providerUpdates)
+  }
+
+  func testBatchSummaryOnlyOffersAutomaticUpdatesAndRetriesFailures() throws {
+    var updates = try JSONDecoder().decode(ProviderUpdates.self, from: Data(Self.fixtureResponse("provider-updates-start").utf8))
+    var signedIn = updates.methods[0]
+    signedIn.hostLoginLabel = "own account"
+    updates.methods[0].hostLoginLabel = nil
+    updates.methods[0].cliVersion = "1.0"
+    let merged = updates.applyingVersions(to: [signedIn])
+    XCTAssertEqual(merged.first?.hostLoginLabel, "own account")
+    XCTAssertEqual(merged.first?.cliVersion, "1.0")
+    updates.methods[1].update?.updateAvailable = true
+    updates.methods[0].update?.canUpdate = false
+    updates.batch?.items[0].state = .queued
+    XCTAssertTrue(updates.running)
+    XCTAssertNotNil(updates.banner)
+    updates.batch?.items[0].state = .succeeded
+    updates.methods[0].update?.updateAvailable = false
+    XCTAssertNil(updates.banner)
+    XCTAssertEqual(updates.summary.map(\.harness), ["codex", "claude-code"])
+    updates.batch?.items[0].state = .failed
+    updates.methods[0].cliAvailable = false
+    XCTAssertEqual(updates.result(for: updates.summary[0])?.state, .failed)
+    XCTAssertEqual(updates.banner, "Provider update failed")
+    updates.methods[0].cliAvailable = true
+    updates.methods[0].update?.canUpdate = true
+    updates.methods[0].update?.updateAvailable = true
+    XCTAssertEqual(updates.available.map(\.harness), ["codex"])
+    XCTAssertEqual(updates.banner, "1 provider update available")
+  }
+}

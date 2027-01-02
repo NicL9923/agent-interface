@@ -267,12 +267,11 @@ export function createSubmissionController({
     if (!bot.shared && bot.ownerId !== input.senderId) throw missingBot();
     const previous = known(input);
     if (previous) return previous;
-    const hasFallback = launchPolicy.resolveFallback(bot) !== undefined;
     try {
       launchPolicy.requireDriver(bot);
       launchPolicy.resolveCredentialEnv(launchPolicy.credentialFor(bot), bot.harness);
     } catch (error) {
-      if (!hasFallback) throw error;
+      if (!launchPolicy.resolveFallback(bot)) throw error;
     }
     if (!input.reviewedInterruption && turnEngine.activity(bot).state === "interrupted")
       throw new Conflict(interruptionPendingMessage, "interruption_pending");

@@ -397,6 +397,8 @@ export type HarnessEvent =
     }
   | {
       type: "question.asked";
+      /** Unattended turns must cancel these requests instead of submitting placeholder text. */
+      requiresPerson?: true;
       turnId: string;
       requestId: string;
       title?: string | undefined;
@@ -427,7 +429,7 @@ export type HarnessEvent =
       type: "turn.completed";
       turnId: string;
       text?: string | undefined;
-      stopReason?: "end_turn" | "interrupted" | "error" | undefined;
+      stopReason?: "end_turn" | "refusal" | "interrupted" | "error" | undefined;
     }
   | {
       type: "turn.failed";
@@ -485,7 +487,8 @@ export type HarnessLoginFlow =
   | {
       kind: "device_code";
       url: string;
-      userCode: string;
+      /** Some device links already include the authorization challenge. */
+      userCode?: string;
       expiresAt?: number;
       /** Resolves when the vendor reports completion. Rejects with a user-facing reason. */
       completion: Promise<HarnessAuthStatus>;
@@ -631,7 +634,7 @@ export interface HarnessSession {
 export const BACKGROUND_HOLD_MS = 30 * 60_000;
 
 /**
- * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi, Antigravity).
+ * Contract for one wrapped agent harness.
  * Pattern adapted from pingdotgg/t3code (MIT License, Copyright (c) 2026 T3 Tools Inc.).
  */
 export interface HarnessDriver {

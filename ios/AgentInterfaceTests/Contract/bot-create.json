@@ -5,7 +5,6 @@
     "name": "Pantry",
     "harness": "claude-code",
     "description": "Tracks pantry staples.",
-    "instructions": "Keep an updated list of staples.",
     "model": "claude-sonnet",
     "modelName": "Claude Sonnet",
     "provider": "anthropic",
@@ -13,6 +12,7 @@
     "ownerId": "local-one",
     "activity": "idle",
     "sessionId": "pantry",
+    "instructions": "Keep an updated list of staples.",
     "enabledMcpServers": [],
     "enabledSkills": [],
     "enabledTools": [],
@@ -22,6 +22,9 @@
       "label": "Household Claude",
       "source": "cli_login",
       "state": "connected"
-    }
+    },
+    "fallbacks": null,
+    "fallbackDefault": null,
+    "fallbackCount": 0
   }
 }

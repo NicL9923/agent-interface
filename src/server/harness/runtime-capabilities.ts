@@ -1,3 +1,5 @@
+import { imageTool } from "../household-routing.js";
+import type { RoutingSettings } from "../../shared/provider-accounts.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type {
   Capabilities,
@@ -24,7 +26,7 @@ export interface HarnessVoiceDelegate {
 export interface HarnessRuntimeCapabilitiesOptions {
   registered: readonly HarnessDriver[];
   voice?: HarnessVoiceDelegate | undefined;
-  imageGenerationAvailable: boolean;
+  images: () => { mode: RoutingSettings["images"]; openai: boolean };
   isClosed: () => boolean;
   getBot: (botId: string) => ManagedBotRecord | undefined;
   requireBot: (botId: string) => ManagedBotRecord;
@@ -46,7 +48,7 @@ export interface HarnessRuntimeCapabilities {
 export function createHarnessRuntimeCapabilities({
   registered,
   voice,
-  imageGenerationAvailable,
+  images: imageSettings,
   isClosed,
   getBot,
   requireBot,
@@ -87,6 +89,8 @@ export function createHarnessRuntimeCapabilities({
       const closed = isClosed();
       const driver = botId === undefined ? registered[0] : driverFor(requireBot(botId));
       const configured = !!driver && !closed;
+      const settings = closed ? undefined : imageSettings();
+      const images = driver && settings && imageTool(driver.id, settings.mode, settings.openai);
       return {
         chat: supported(configured),
         steering: supported(configured && driver.capabilities.nativeSteering),
@@ -100,9 +104,11 @@ export function createHarnessRuntimeCapabilities({
         durableEvents: supported(true),
         idempotency: supported(true),
         imageGeneration: supported(
-          !closed && imageGenerationAvailable,
-          !closed && !imageGenerationAvailable
-            ? "Configure OPENAI_API_KEY to enable image generation."
+          Boolean(images),
+          !closed && !images
+            ? settings?.mode === "native_only"
+              ? "Choose a harness with native image generation."
+              : "Configure OPENAI_API_KEY to enable image generation."
             : undefined,
         ),
         stop: supported(configured),

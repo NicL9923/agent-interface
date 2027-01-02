@@ -254,9 +254,9 @@ describe("runtime prompt instructions and capabilities", () => {
     expect(enabledSpec.systemPrompt).toContain("computer_request_handoff");
     expect(enabledSpec.systemPrompt).toContain("mac_*");
     expect(enabledSpec.systemPrompt).toContain("# Image generation");
-    expect(enabledSpec.systemPrompt).toContain("image_generate");
+    expect(enabledSpec.systemPrompt).toContain("generate_image");
+    expect(enabledSpec.systemPrompt).not.toContain("image_generate");
 
-    // Disabled/omitted configuration omits Shared computer/Mac and Image generation sections.
     const disabled = await setup({
       withWildbotsMcp: false,
       computer: fakeComputer(false),
@@ -379,9 +379,9 @@ describe("runtime prompt instructions and capabilities", () => {
 
   it("reports imageGeneration capability accurately based on imageGenerationAvailable and runtime state", async () => {
     const off = await setup();
-    const offCaps = await off.runtime.capabilities(off.agyBot.id);
-    expect(offCaps.imageGeneration.supported).toBe(false);
-    expect(offCaps.imageGeneration.reason).toBeTruthy();
+    expect((await off.runtime.capabilities(off.agyBot.id)).imageGeneration.supported).toBe(true);
+    const claude = await off.runtime.capabilities(off.claudeBot.id);
+    expect(claude.imageGeneration.supported).toBe(false);
 
     const on = await setup({ imageGenerationAvailable: true });
     const onCaps = await on.runtime.capabilities(on.agyBot.id);

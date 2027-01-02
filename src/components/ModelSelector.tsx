@@ -49,6 +49,52 @@ function connectionBadge(provider: ModelProvider): {
   }
 }
 
+const choiceFor = (provider: ModelProvider, model: ModelProvider["models"][number]) => ({
+  provider: provider.id,
+  model: model.id,
+  ...(provider.harness ? { harness: provider.harness } : {}),
+});
+
+function matchesTerms(
+  terms: string[],
+  provider: ModelProvider,
+  modelName: string,
+  modelId: string,
+) {
+  if (!terms.length) return true;
+  const haystack = [
+    provider.harness ? harnessLabel(provider.harness) : "",
+    provider.harness ?? "",
+    provider.name,
+    provider.id,
+    ...(provider.aliases ?? []),
+    modelName,
+    modelId,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return terms.every((term) => haystack.includes(term));
+}
+
+function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const choices = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>(".model-choice:not(:disabled)"),
+  ).filter((button) => !button.closest("details:not([open])"));
+  if (!choices.length) return;
+  const currentIndex = choices.indexOf(document.activeElement as HTMLButtonElement);
+  event.preventDefault();
+  const nextIndex =
+    event.key === "ArrowDown"
+      ? currentIndex < 0
+        ? 0
+        : (currentIndex + 1) % choices.length
+      : currentIndex <= 0
+        ? choices.length - 1
+        : currentIndex - 1;
+  choices[nextIndex]?.focus();
+}
+
 export function ModelSelector({
   value,
   profile,
@@ -56,6 +102,8 @@ export function ModelSelector({
   harness,
   currentHarness,
   crossHarnessDisabled = false,
+  unavailableReason,
+  onlyProvider,
   credentialId,
   shared,
   refreshToken = 0,
@@ -68,7 +116,7 @@ export function ModelSelector({
   onConnectProvider,
 }: {
   value: ModelChoice;
-  /** Renders only the searchable list, for the chat header's model popover. */
+  /** Renders the searchable list inside an existing popover or dialog. */
   inline?: boolean | undefined;
   profile?: string | undefined;
   /** Pass "all" to load models across every registered harness. */
@@ -79,6 +127,8 @@ export function ModelSelector({
   currentHarness?: string | undefined;
   /** Disables switching to a different harness (e.g. while a turn is running). */
   crossHarnessDisabled?: boolean | undefined;
+  unavailableReason?: (choice: ModelChoice) => string | undefined;
+  onlyProvider?: string | undefined;
   /** Preview models for a specific model account. */
   credentialId?: string | undefined;
   /** Whether the assistant being created or edited is shared with the household. */
@@ -88,13 +138,12 @@ export function ModelSelector({
   favorites: ModelChoice[];
   disabled: boolean;
   onChange: (choice: ModelChoice) => void;
-  onFavoritesSaved: () => void;
+  onFavoritesSaved?: (() => void) | undefined;
   onCatalog?: ((catalog: ModelCatalog) => void) | undefined;
   onConnectProvider?: ((harness: NativeHarnessKind, provider: ModelProvider) => void) | undefined;
 }) {
   const labelId = useId();
   const searchId = useId();
-  const listRef = useRef<HTMLDivElement>(null);
   const queryParams = useMemo(() => {
     const sharedParam: "1" | "0" = shared ? "1" : "0";
     return {
@@ -227,23 +276,9 @@ export function ModelSelector({
 
   const terms = useMemo(() => search.trim().toLowerCase().split(/\s+/).filter(Boolean), [search]);
   const query = search.trim();
-  const matchesTerms = (provider: ModelProvider, modelName: string, modelId: string) => {
-    if (!terms.length) return true;
-    const haystack = [
-      provider.harness ? harnessLabel(provider.harness) : "",
-      provider.harness ?? "",
-      provider.name,
-      provider.id,
-      ...(provider.aliases ?? []),
-      modelName,
-      modelId,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return terms.every((term) => haystack.includes(term));
-  };
-
-  const allProviders = catalog?.providers ?? [];
+  const allProviders = (catalog?.providers ?? []).filter(
+    (entry) => !onlyProvider || matchesProvider(entry, onlyProvider),
+  );
   const selectedProvider = allProviders.find((provider) =>
     providerMatchesChoice(provider, value, effectiveHarness),
   );
@@ -266,7 +301,9 @@ export function ModelSelector({
     .filter((provider) => effectiveFilter === "all" || providerKey(provider) === effectiveFilter)
     .map((provider) => ({
       ...provider,
-      models: provider.models.filter((model) => matchesTerms(provider, model.name, model.id)),
+      models: provider.models.filter((model) =>
+        matchesTerms(terms, provider, model.name, model.id),
+      ),
     }))
     .filter((provider) => provider.models.length > 0 || !query);
 
@@ -275,7 +312,7 @@ export function ModelSelector({
       providerMatchesChoice(entry, choice, choice.harness ? undefined : effectiveHarness),
     );
     const model = provider?.models.find((entry) => entry.id === choice.model);
-    if (!provider || !model || !matchesTerms(provider, model.name, model.id)) return [];
+    if (!provider || !model || !matchesTerms(terms, provider, model.name, model.id)) return [];
     if (effectiveFilter !== "all" && providerKey(provider) !== effectiveFilter) return [];
     return [
       { choice: { ...choice, harness: choice.harness ?? provider.harness }, provider, model },
@@ -311,7 +348,7 @@ export function ModelSelector({
     try {
       const result = await request("PUT /preferences/models", { body: { modelFavorites: next } });
       setFavorites(result.modelFavorites);
-      onFavoritesSaved();
+      onFavoritesSaved?.();
     } catch (e) {
       setFavoriteError((e as Error).message);
     } finally {
@@ -319,30 +356,6 @@ export function ModelSelector({
     }
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const choices = Array.from(
-      listRef.current?.querySelectorAll<HTMLButtonElement>(".model-choice:not(:disabled)") ?? [],
-    ).filter((button) => !button.closest("details:not([open])"));
-    if (!choices.length) return;
-    const currentIndex = choices.indexOf(document.activeElement as HTMLButtonElement);
-    event.preventDefault();
-    const nextIndex =
-      event.key === "ArrowDown"
-        ? currentIndex < 0
-          ? 0
-          : (currentIndex + 1) % choices.length
-        : currentIndex <= 0
-          ? choices.length - 1
-          : currentIndex - 1;
-    choices[nextIndex]?.focus();
-  };
-
-  const choiceFor = (provider: ModelProvider, model: ModelProvider["models"][number]) => ({
-    provider: provider.id,
-    model: model.id,
-    ...(provider.harness ? { harness: provider.harness } : {}),
-  });
   const isSelected = (choice: ModelChoice) => {
     const resolvedHarness = value.harness ?? effectiveHarness;
     return sameChoice(
@@ -376,6 +389,7 @@ export function ModelSelector({
   ) => {
     const choice: ModelChoice = choiceFor(provider, model);
     const selected = isSelected(choice);
+    const showId = provider.id === "openrouter" && model.id !== model.name;
     const savedFavorite = favorites.find((item) => sameChoice(item, choice));
     const favorite = !!savedFavorite;
     // Keep an existing provider alias until the user explicitly chooses another model.
@@ -383,9 +397,11 @@ export function ModelSelector({
     const isCrossHarness = Boolean(
       currentHarness && provider.harness && provider.harness !== currentHarness,
     );
-    const unavailableText =
-      model.unavailableReason || "Check provider credentials to use this model";
-    const rowDisabled = disabled || !model.available || (isCrossHarness && crossHarnessDisabled);
+    const reason =
+      unavailableReason?.(choice) ||
+      (!model.available &&
+        (model.unavailableReason || "Check provider credentials to use this model"));
+    const rowDisabled = disabled || !!reason || (isCrossHarness && crossHarnessDisabled);
     const providerSubtitle =
       provider.harness &&
       provider.name.toLowerCase() !== harnessLabel(provider.harness).toLowerCase()
@@ -399,7 +415,7 @@ export function ModelSelector({
         <Button
           className="model-choice flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[9px] text-left font-normal hover:enabled:bg-accent-soft aria-pressed:bg-accent-soft aria-pressed:text-brand aria-pressed:[&_small]:text-inherit data-[unavailable='true']:disabled:cursor-not-allowed data-[unavailable='true']:disabled:bg-transparent data-[unavailable='true']:disabled:text-muted-text data-[unavailable='true']:disabled:opacity-100 [&>.icon]:shrink-0 [&_small]:text-[0.8125rem] [&_small]:text-muted-text"
           aria-pressed={selected}
-          data-unavailable={!model.available || undefined}
+          data-unavailable={!!reason || undefined}
           disabled={rowDisabled}
           onClick={() => onChange(choice)}
         >
@@ -409,26 +425,29 @@ export function ModelSelector({
                 <ProviderIcon provider={provider.id} harness={provider.harness} size={14} />
               )}
               <span className="model-name [overflow-wrap:anywhere]">{model.name}</span>
-              {isCrossHarness && model.available && (
+              {isCrossHarness && !reason && (
                 <span className="model-badge inline-flex items-center whitespace-nowrap rounded-full border border-line px-1.5 py-px text-[0.6875rem] font-semibold text-muted-text">
                   New session
                 </span>
               )}
             </span>
+            {showId && <small className="[overflow-wrap:anywhere]">{model.id}</small>}
             {showProvider && <small>{providerSubtitle}</small>}
-            {!model.available && <small>{unavailableText}</small>}
+            {reason && <small>{reason}</small>}
           </span>
           {selected && <Icon name="check" size={18} />}
         </Button>
-        <Button
-          className="model-favorite grid min-h-[44px] w-[44px] shrink-0 place-items-center rounded-lg border-0 bg-transparent p-0 text-muted-text hover:enabled:bg-accent-soft data-[favorite='true']:text-brand"
-          data-favorite={favorite || undefined}
-          aria-label={`${favorite ? "Remove" : "Add"} ${model.name} ${favorite ? "from" : "to"} favorites`}
-          disabled={savingFavorite || (favorites.length >= MODEL_FAVORITE_LIMIT && !favorite)}
-          onClick={() => void toggleFavorite(favoriteChoice)}
-        >
-          <Icon name="star" size={18} filled={favorite} />
-        </Button>
+        {onFavoritesSaved && (
+          <Button
+            className="model-favorite grid min-h-[44px] w-[44px] shrink-0 place-items-center rounded-lg border-0 bg-transparent p-0 text-muted-text hover:enabled:bg-accent-soft data-[favorite='true']:text-brand"
+            data-favorite={favorite || undefined}
+            aria-label={`${favorite ? "Remove" : "Add"} ${model.name} ${favorite ? "from" : "to"} favorites${showId ? ", " + model.id : ""}`}
+            disabled={savingFavorite || (favorites.length >= MODEL_FAVORITE_LIMIT && !favorite)}
+            onClick={() => void toggleFavorite(favoriteChoice)}
+          >
+            <Icon name="star" size={18} filled={favorite} />
+          </Button>
+        )}
       </div>
     );
   };
@@ -443,7 +462,6 @@ export function ModelSelector({
         "model-picker-content max-h-[min(440px,55dvh)] overflow-y-auto overscroll-contain border-t border-line p-3",
         inline && "max-h-none overflow-visible border-t-0 p-0",
       )}
-      ref={listRef}
       role="group"
       aria-label="Model choices"
       onKeyDown={handleKeyDown}
@@ -459,6 +477,7 @@ export function ModelSelector({
             placeholder="Search models, providers, or IDs"
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
+              if (event.key === "Enter") event.preventDefault();
               if (event.key === "Escape" && search) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -553,7 +572,14 @@ export function ModelSelector({
           <details
             className="model-provider border-t border-line open:[&>summary>.icon]:rotate-90"
             key={`${providerKey(provider)}:${!!query}:${effectiveFilter}`}
-            open={query || effectiveFilter !== "all" || isCurrentProvider ? true : undefined}
+            open={
+              query ||
+              effectiveFilter !== "all" ||
+              isCurrentProvider ||
+              (inline && providers.length === 1)
+                ? true
+                : undefined
+            }
           >
             <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 px-0.5 py-2 font-semibold [&::-webkit-details-marker]:hidden [&>small]:text-[0.8125rem] [&>small]:font-normal [&>small]:text-muted-text [&>svg]:shrink-0">
               <Icon name="chevron" size={16} />
@@ -679,6 +705,9 @@ export function ModelSelector({
             <ProviderIcon provider={value.provider} harness={effectiveHarness} size={18} />
             <span>
               <strong>{selectedModelDisplay}</strong>
+              {selectedProvider?.id === "openrouter" && value.model !== selectedModelDisplay && (
+                <small className="[overflow-wrap:anywhere]">{value.model}</small>
+              )}
               <small>{selectedProviderLabel}</small>
             </span>
           </span>

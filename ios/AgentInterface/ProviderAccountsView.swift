@@ -16,6 +16,8 @@ struct ProviderAccountsView: View {
   @State private var renamingAccount: ProviderAccount?
   @State private var renamedLabel = ""
   @State private var removingAccount: ProviderAccount?
+  @State private var editingRouting = false
+  @State private var reviewingUpdates = false
   private var accounts: [ProviderAccount] { overview?.accounts ?? [] }
   private var methods: [ProviderMethodInfo] { overview?.methods ?? [] }
   private var personal: [ProviderAccount] { accounts.filter { $0.scope == "personal" } }
@@ -28,6 +30,20 @@ struct ProviderAccountsView: View {
         if loading && overview == nil {
           Section { ProgressView("Loading model accounts…") }
         }
+        if let overview {
+          Section {
+            if overview.canManageHousehold, let routing = overview.routing {
+              routingButton(routing)
+            }
+            DisclosureGroup("How usage is billed") {
+              Text("Model turns, fallbacks and native media tools use the selected provider account. Its plan and usage limits apply.")
+              Text("WildBots uses the OpenAI API for its image_generate tool, speech and transcription. Live Talk uses OpenAI or xAI. These API calls are billed separately.")
+              if overview.canManageHousehold, let routing = overview.routing {
+                RoutingKeyStatus(routing: routing)
+              }
+            }.font(.subheadline)
+          }
+        }
         Section {
           quickConnectButton(harness: "codex")
           quickConnectButton(harness: "claude-code")
@@ -39,11 +55,22 @@ struct ProviderAccountsView: View {
         } header: {
           Text("Connect a provider")
         } footer: {
-          Text("Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API keys.")
+          Text("Use a CLI sign-in or encrypted API key. OpenCode uses an OpenRouter key.")
         }
         if !methods.isEmpty {
-          Section("Provider CLIs") {
+          Section {
+            if overview?.canManageHousehold == true, store.canUpdateProviders,
+              let updates = store.providerUpdates, updates.banner != nil {
+              let canStart = !updates.running && !updates.available.isEmpty
+              Button(canStart ? "Update all" : "View update status") {
+                reviewingUpdates = true
+                if canStart { Task { await store.refreshProviderUpdates(start: true) } }
+              }.disabled(busyId != nil || store.startingProviderUpdates || refreshing)
+                .accessibilityIdentifier("updateAllProviders")
+            }
             ForEach(methods) { method in providerCliRow(method) }
+          } header: { Text("Provider CLIs") } footer: {
+            Text("Features and native media tools depend on the installed CLI, model and account.")
           }
         }
         if !personal.isEmpty {
@@ -58,7 +85,7 @@ struct ProviderAccountsView: View {
         }
         if !loading && error == nil && accounts.isEmpty {
           Section {
-            Text("No model accounts connected yet. Connect Codex or Claude above.")
+            Text("Connect a provider above to choose its models.")
               .font(.footnote).foregroundStyle(Palette.muted)
           }
         }
@@ -82,6 +109,21 @@ struct ProviderAccountsView: View {
     .task(id: store.scope) { await load() }
     .refreshable { await load(refresh: true) }
     .readsAgainOnReconnect(after: error) { await load() }
+    .sheet(isPresented: $reviewingUpdates) { ProviderUpdatesSheet() }
+    .onChange(of: store.providerUpdates) { _, next in
+      guard let next, overview?.canManageHousehold == true else { return }
+      let merged = next.applyingVersions(to: methods)
+      overview?.methods = merged
+    }
+    .sheet(isPresented: $editingRouting) {
+      if overview?.canManageHousehold == true, let routing = overview?.routing {
+        HouseholdRoutingView(saved: routing) { result in
+          overview?.routing = result
+          notice = "Household defaults saved."
+          Task { await load() }
+        }
+      }
+    }
     .sheet(item: $connectTarget) { target in
       ProviderConnectSheet(harness: target.harness, existingAccount: target.existingAccount) {
         connectTarget = nil
@@ -124,6 +166,21 @@ struct ProviderAccountsView: View {
       }
       Button("Keep account", role: .cancel) { removingAccount = nil }
     }
+  }
+  private func routingButton(_ routing: HouseholdRouting) -> some View {
+    Button { editingRouting = true } label: {
+      HStack(spacing: 12) {
+        Image(systemName: "arrow.triangle.branch").foregroundStyle(Palette.accent)
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Household defaults").foregroundStyle(.primary)
+          Text(routing.summary).font(.footnote).foregroundStyle(Palette.muted)
+          Text("Images · \(routing.images.title)").font(.footnote).foregroundStyle(Palette.muted)
+        }
+        Spacer()
+        Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(Palette.muted)
+      }.frame(minHeight: 44)
+    }.buttonStyle(.plain).accessibilityIdentifier("householdRouting")
+      .disabled(loading || refreshing || busyId != nil)
   }
   @ViewBuilder private func quickConnectButton(harness: String) -> some View {
     let info = methods.first { $0.harness == harness }
@@ -177,13 +234,16 @@ struct ProviderAccountsView: View {
             .overlay(Capsule().stroke(tint, lineWidth: 1))
         }
       }
+      if let capabilities = method.capabilities {
+        ProviderCapabilitySummary(method: method, capabilities: capabilities)
+      }
       if canUpdate {
         Button(ProviderUpdateRules.updateButtonLabel(for: method, updating: updating)) {
           Task { await updateProviderCli(method) }
         }
         .buttonStyle(.accentProminent)
         .font(.footnote)
-        .disabled(updating || busyId != nil)
+        .disabled(updating || busyId != nil || store.startingProviderUpdates || store.providerUpdates?.running == true)
         .accessibilityIdentifier("updateProviderCli.\(method.harness)")
       }
     }.padding(.vertical, 4)
@@ -215,7 +275,8 @@ struct ProviderAccountsView: View {
       if account.canManage {
         WrapLayout(spacing: 12, lineSpacing: 8) {
           if account.source == "cli_login" && account.state != "connected",
-            let harness = account.harnesses.first
+            let harness = account.harnesses.first,
+            harness != "grok" || overview?.signInAccounts != nil || (account.useHostHome == true && overview?.canManageHousehold == true)
           {
             Button("Sign in") {
               connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
@@ -259,6 +320,7 @@ struct ProviderAccountsView: View {
     let path = refresh ? "/provider-accounts?refresh=1" : "/provider-accounts"
     if let next: ProviderAccountsOverview = await store.run(error: $error, { try await $0.api.get(path) }) {
       overview = next
+      if next.canManageHousehold { store.syncProviderVersions(next.methods) }
     }
     loading = false
     refreshing = false
@@ -276,6 +338,7 @@ struct ProviderAccountsView: View {
       if var current = overview {
         current.methods = current.methods.map { $0.harness == method.harness ? result.method : $0 }
         overview = current
+        store.syncProviderVersions(current.methods, resetBatch: true)
       }
     }
   }
@@ -400,6 +463,7 @@ enum ConnectFlowPhase: Equatable {
 struct ProviderConnectSheet: View {
   var harness: String
   var existingAccount: ProviderAccount? = nil
+  var fallbackShared: Bool? = nil
   var onConnected: () -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -412,7 +476,8 @@ struct ProviderConnectSheet: View {
   /// The sign-in whose code has been sent, so it is not sent twice.
   @State private var sentFlowId: String?
   private var effectiveScope: String {
-    source == "cli_login" || overview?.canManageHousehold != true ? "personal" : scope
+    if source == "cli_login" || overview?.canManageHousehold != true { return "personal" }
+    return fallbackShared == true ? "household" : scope
   }
   @State private var scope = "personal"
   @State private var label = ""
@@ -537,14 +602,21 @@ struct ProviderConnectSheet: View {
     Section("Connection method") {
       if let accounts = overview?.signInAccounts {
         // Assistants run as their own accounts, so the sign-in is made in one of those.
-        ForEach(ProviderAccountChoice.available(method, accounts)) { option($0.rawValue, $0.title) }
-        if method.sources.contains("cli_login") && ProviderAccountChoice.available(method, accounts).isEmpty {
+        let options = ProviderAccountChoice.available(method, accounts).filter {
+          fallbackShared == nil || ($0 == .shared) == fallbackShared
+        }
+        ForEach(options) { option($0.rawValue, $0.title) }
+        if method.sources.contains("cli_login") && options.isEmpty {
           Text("A subscription sign-in is not available for your assistants here yet. Ask whoever runs the server, or use an API key.")
             .font(.footnote).foregroundStyle(Palette.muted)
         }
-      } else if method.sources.contains("cli_login") {
+      } else if method.sources.contains("cli_login") && fallbackShared != true {
         if overview?.canManageHousehold == true && method.hostLoginDetected == true {
           option("host_cli", "Use existing host sign-in")
+        }
+        if harness == "grok" && !(overview?.canManageHousehold == true && method.hostLoginDetected == true) {
+          Text("A household administrator can connect an existing Grok sign-in on the server. You can also use an xAI API key.")
+            .font(.footnote).foregroundStyle(Palette.muted)
         }
         if Harness.supportsIsolatedCliLogin(harness) {
           option("cli_login", harness == "codex" ? "Sign in with ChatGPT (device code)" : "Sign in with \(Harness.label(harness)) CLI")
@@ -559,12 +631,19 @@ struct ProviderConnectSheet: View {
       Section {
         HintField("Optional label", text: $label)
         if source == "stored_key" {
-          HintField(secure: harness == "claude-code" ? "Anthropic API key" : harness == "codex" ? "OpenAI API key" : "\(Harness.label(harness)) API key", text: $apiKey)
+          let name = switch harness {
+          case "claude-code": "Anthropic"
+          case "codex": "OpenAI"
+          case "opencode": "OpenRouter"
+          case "grok": "xAI"
+          default: Harness.label(harness)
+          }
+          HintField(secure: "\(name) API key", text: $apiKey)
         } else if source == "host_env" {
           HintField("Environment variable", hint: method.defaultEnvVar ?? "API_KEY", text: $envVar)
             .textInputAutocapitalization(.characters).autocorrectionDisabled()
         }
-        if source != "cli_login" && overview?.canManageHousehold == true {
+        if source != "cli_login" && overview?.canManageHousehold == true && fallbackShared != true {
           Picker("Scope", selection: $scope) {
             Text("Personal").tag("personal")
             Text("Household").tag("household")

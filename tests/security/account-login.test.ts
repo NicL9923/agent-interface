@@ -139,3 +139,44 @@ it("gives up on a command that never finishes", async () => {
   );
   expect(result.code).toBeNull();
 });
+
+it("signs in to Grok with a split browser link and checks and clears only that Unix login", async () => {
+  const { createGrokDriver } = await import("../../src/server/harness/grok-driver.js");
+  const driver = createGrokDriver({
+    command: process.execPath,
+    args: [cli],
+    allowUserSwitch: true,
+  });
+  const account = driver.accountAuth!;
+  const ctx = { osUser, cacheKey: "grok-cli" };
+  writeFileSync(
+    cli,
+    `const fs=require('node:fs');
+    const path=process.env.FAKE_ACCOUNT_HOME+"/token";
+    const args=process.argv.slice(2).join(" ");
+    if(args==="--no-auto-update login --device-auth"){
+      console.error("https://example.invalid/ignore");
+      console.error("https://cursor.com/api/auth/login?redirect_uri=https%3A%2F%2Fexample.invalid");
+      process.stderr.write("  https://cursor.com/api/auth/log");
+      setTimeout(()=>{console.error("in?redirect_uri=%2FloginDeepControl%3Fchallenge%3Dfixture%26uuid%3D123%26redirectTarget%3Dcli");fs.writeFileSync(path,"ok");},25);
+    } else if(args==="--no-auto-update logout") fs.rmSync(path);
+    else if(args.endsWith("agent stdio")){
+      require('node:readline').createInterface({input:process.stdin}).on("line",line=>{
+        const {id,method}=JSON.parse(line);
+        if(method!=="initialize")process.exit(2);
+        console.log(JSON.stringify({jsonrpc:"2.0",id,result:{protocolVersion:1,_meta:{agentVersion:"2.0.31",defaultAuthMethodId:fs.existsSync(path)?"grok.com":null}}}));
+      });
+    } else process.exit(2);`,
+  );
+  expect((await account.status(ctx)).state).toBe("signed_out");
+  const flow = await account.startLogin(ctx);
+  if (flow.kind !== "device_code") throw new Error("Expected a device code");
+  expect(flow.userCode).toBeUndefined();
+  expect(new URL(flow.url).origin).toBe("https://cursor.com");
+  expect(new URL(flow.url).searchParams.get("redirect_uri")).toContain("challenge=fixture");
+  expect((await flow.completion).state).toBe("connected");
+  expect((await driver.listModels(ctx))[0]?.authenticated).toBe(true);
+  await account.logout(ctx);
+  expect((await account.status(ctx)).state).toBe("signed_out");
+  expect(launches.every((launch) => launch.osUser === osUser)).toBe(true);
+});

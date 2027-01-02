@@ -1,0 +1,17 @@
+{
+  "request": "PATCH /api/provider-accounts/routing",
+  "response": {
+    "images": "native_only",
+    "serverDefault": null,
+    "fallbacks": [
+      {
+        "harness": "opencode",
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "credentialId": "router-household"
+      }
+    ],
+    "openaiConfigured": true,
+    "xaiConfigured": false
+  }
+}

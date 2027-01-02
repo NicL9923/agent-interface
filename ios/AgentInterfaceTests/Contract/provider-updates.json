@@ -1,0 +1,49 @@
+{
+  "request": "GET /api/provider-accounts/updates",
+  "response": {
+    "methods": [
+      {
+        "harness": "codex",
+        "displayName": "Codex",
+        "vendor": "openai",
+        "cliAvailable": true,
+        "cliVersion": "0.119.0",
+        "capabilities": {
+          "mcp": true,
+          "imageInput": true,
+          "reasoning": true,
+          "speed": true,
+          "resume": true,
+          "steering": true,
+          "nativeImages": "image_generation"
+        },
+        "sources": ["cli_login", "stored_key", "host_env"],
+        "defaultEnvVar": "OPENAI_API_KEY",
+        "hostLoginDetected": true,
+        "hostLoginLabel": "one@localhost.invalid",
+        "update": {
+          "latestVersion": "0.120.0",
+          "updateAvailable": true,
+          "canUpdate": true,
+          "state": "idle",
+          "message": "Update available: v0.120.0"
+        }
+      },
+      {
+        "harness": "claude-code",
+        "displayName": "Claude Code",
+        "vendor": "anthropic",
+        "cliAvailable": true,
+        "cliVersion": "2.1.50",
+        "sources": ["cli_login", "stored_key", "host_env"],
+        "defaultEnvVar": "ANTHROPIC_API_KEY",
+        "update": {
+          "latestVersion": "2.1.50",
+          "updateAvailable": false,
+          "canUpdate": false,
+          "state": "idle"
+        }
+      }
+    ]
+  }
+}

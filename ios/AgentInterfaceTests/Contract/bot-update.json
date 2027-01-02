@@ -5,7 +5,6 @@
     "name": "Household",
     "harness": "claude-code",
     "description": "Plans meals and errands",
-    "instructions": "Be concise.",
     "model": "claude-sonnet",
     "modelName": "claude-sonnet",
     "provider": "anthropic",
@@ -16,6 +15,7 @@
       "text": "Keep it vegetarian",
       "at": "2026-10-01T11:06:00.000Z"
     },
+    "instructions": "Be concise.",
     "enabledMcpServers": ["calendar"],
     "enabledSkills": ["meal-planning"],
     "enabledTools": ["terminal", "web"],
@@ -26,6 +26,16 @@
       "source": "cli_login",
       "state": "connected"
     },
+    "fallbacks": [
+      {
+        "harness": "opencode",
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "credentialId": "cred-openrouter"
+      }
+    ],
+    "fallbackDefault": null,
+    "fallbackCount": 0,
     "avatar": {
       "mode": "geometric",
       "shape": "pebble",
