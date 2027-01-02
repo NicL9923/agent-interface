@@ -795,17 +795,13 @@ describe("legacy Hermes managed_bots and transcript_sync migration", () => {
       credentialId: "cred-1",
     });
     expect(activeBot?.archivedAt).toBeUndefined();
+    expect(activeBot?.fallbacks).toBeUndefined();
 
-    // New CHECK rejects unarchived rows with NULL credential even if harness='hermes'.
+    // A migrated Hermes bot still needs a credential before it can be reactivated.
     expect(() =>
       migrated.db
-        .prepare(
-          `INSERT INTO managed_bots VALUES(
-            'illegal','Illegal','','','hermes','gpt-4o','openai','none','normal',
-            '','',1,NULL,'[]','[]','[]',100,200,NULL
-          )`,
-        )
-        .run(),
+        .prepare("UPDATE managed_bots SET archived_at = NULL WHERE id = ?")
+        .run("legacy-hermes"),
     ).toThrow(/CHECK constraint failed/);
 
     // transcript_sync rows migrated to canonical_source='local' while retaining unused legacy
