@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import { rawDataText } from "./raw-data-text.js";
-import { MAX_VOICE_BYTES, type OpenAiTalkVoice } from "../shared/voice.js";
+import { MAX_SPOKEN_BYTES, MAX_VOICE_BYTES, type OpenAiTalkVoice } from "../shared/voice.js";
 import { httpError } from "./http-error.js";
 
 const SAMPLE_RATE = 24_000;
@@ -27,6 +27,7 @@ function wave(chunks: Buffer[], length: number) {
 interface SpeechOptions {
   baseUrl: string;
   apiKey: string;
+  upstreamError: (status: number) => Error;
   model: string;
   timeoutMs: number;
   voice: OpenAiTalkVoice;
@@ -72,6 +73,10 @@ export function synthesizeSpeech(options: SpeechOptions): Promise<Buffer> {
     );
     timer.unref?.();
     socket.on("error", fail);
+    socket.once("unexpected-response", (_request, response) => {
+      response.destroy();
+      finish(options.upstreamError(response.statusCode ?? 502));
+    });
     socket.once("close", fail);
     socket.once("open", () => {
       socket.send(
@@ -109,7 +114,7 @@ export function synthesizeSpeech(options: SpeechOptions): Promise<Buffer> {
             return fail();
           const chunk = Buffer.from(event.delta, "base64");
           length += chunk.length;
-          if (!chunk.length || length + HEADER_BYTES > MAX_VOICE_BYTES) return fail();
+          if (!chunk.length || length + HEADER_BYTES > MAX_SPOKEN_BYTES) return fail();
           chunks.push(chunk);
         } else if (event.type === "response.done") {
           if (event.response?.status !== "completed" || !length || length % 2) return fail();

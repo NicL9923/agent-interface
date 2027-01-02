@@ -329,6 +329,8 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
         baseUrl,
         apiKey,
         model: ttsModel,
+        upstreamError: (status) =>
+          upstreamError(target.vendor, target.keyName, target.label, status),
         timeoutMs: options.timeoutMs ?? 50_000,
         voice: chosen,
         text: input,

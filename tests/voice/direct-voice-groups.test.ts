@@ -286,6 +286,30 @@ describe("direct OpenAI voice", () => {
     expect(result.data.subarray(44).toString()).toBe("abcd");
   });
 
+  it.each([401, 403, 429])(
+    "maps speech handshake HTTP %i without exposing provider details",
+    async (status) => {
+      openai.server.on("upgrade", (_req, socket) =>
+        socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\n\r\n${KEY}`),
+      );
+      await expect(service({ timeoutMs: 1000 }).synthesizeVoice("scout", "Test")).rejects.toEqual(
+        status === 429
+          ? refusal(503, /limiting voice requests/)
+          : refusal(502, /Check OPENAI_API_KEY/),
+      );
+    },
+  );
+
+  it("assembles WAV replies beyond the recording upload limit", async () => {
+    const chunk = speechDelta("a".repeat(256 * 1024));
+    const server = await speechServer([...Array(33).fill(chunk), speechComplete]);
+    const result = await service({ baseUrl: server.baseUrl }).synthesizeVoice(
+      "scout",
+      "Read the story",
+    );
+    expect(result.data.readUInt32LE(40)).toBe(33 * 256 * 1024);
+  });
+
   it("refuses empty text and an unknown voice before synthesis", async () => {
     const voice = service();
     await expect(voice.synthesizeVoice("scout", "  ")).rejects.toEqual(refusal(400, /with text/));

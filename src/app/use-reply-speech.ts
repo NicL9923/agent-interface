@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { request as apiRequest } from "../client-api";
-import { MAX_SPOKEN_TEXT, MAX_VOICE_BYTES, STOP_SPEECH } from "../shared/voice";
+import { MAX_SPOKEN_TEXT, MAX_SPOKEN_BYTES, STOP_SPEECH } from "../shared/voice";
 import { talkLive } from "./talk-live";
 import { useStableCallback } from "./use-stable-callback";
 
@@ -126,7 +126,7 @@ export function useReplySpeech(botId: string, disabled: boolean): ReplySpeech {
         throw new Error("This audio reply expired. Select Listen to reply to prepare it again.");
       const blob = await response.blob();
       if (generation.current !== run) return;
-      if (!blob.size || blob.size > MAX_VOICE_BYTES)
+      if (!blob.size || blob.size > MAX_SPOKEN_BYTES)
         throw new Error("The spoken reply could not be loaded.");
       url.current = URL.createObjectURL(blob);
       const audio = new Audio(url.current);

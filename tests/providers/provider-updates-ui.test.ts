@@ -246,3 +246,25 @@ it("clears a stale running flag after a failed recheck without an update field",
   expect(container.textContent).not.toContain("View progress");
   expect(container.textContent).not.toContain("v1.5.0");
 });
+
+it("clears old batch failures when starting again from Model accounts", async () => {
+  const { render, container } = mountRoot();
+  await render(createElement(ProviderAccountsPanel, {}));
+  await click("Update all");
+  next = {
+    methods: [ready, grok],
+    batch: {
+      id: "first",
+      items: [{ harness: "grok", state: "failed", message: "Previous failure" }],
+    },
+  };
+  await advance(2500);
+  const dialog = container.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Previous failure");
+  await click("Close", dialog);
+  vi.mocked(write).mockRejectedValueOnce(new Error("Could not start."));
+  await click("Update all");
+  const fresh = container.querySelector("dialog")!;
+  expect(fresh.textContent).toContain("Could not start.");
+  expect(fresh.textContent).not.toContain("Previous failure");
+});

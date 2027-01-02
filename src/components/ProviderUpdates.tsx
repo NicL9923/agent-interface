@@ -139,6 +139,7 @@ export function useProviderUpdates(admin: boolean, accounts?: Accounts) {
     }
   }
   const start = () => {
+    if (accounts && data && !active(data)) setData(null);
     setOpen(true);
     void action.run(() => request("POST /provider-accounts/updates", {}), {
       onSuccess(next) {

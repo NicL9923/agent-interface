@@ -9,7 +9,7 @@ import SwiftUI
 /// Screen and Control Center show it with pause, play and stop.
 @MainActor @Observable final class SpeechController: NSObject, AVAudioPlayerDelegate {
   static let maxSpokenText = 12_000
-  static let maxVoiceBytes = 8 * 1024 * 1024
+  static let maxVoiceBytes = 64 * 1024 * 1024
   /// Preparing is the request and download, ready is audio that has not started or has finished and
   /// can play again, speaking is playing.
   enum Phase: Equatable { case preparing, ready, speaking, paused }

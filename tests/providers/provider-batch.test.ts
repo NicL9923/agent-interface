@@ -1,3 +1,4 @@
+import { mkdirSync, symlinkSync } from "node:fs";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -164,4 +165,38 @@ it("allows the OpenCode launcher postinstall only in its npm prefix, preserving 
   expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({
     allowScripts: { other: false, "@opencode/cli": true },
   });
+});
+
+it("recognizes a Grok 2 agent-host install with redirected home and no installer field", async ({
+  onTestFinished,
+}) => {
+  const root = mkdtempSync(join(tmpdir(), "wb-grok-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "grok", "downloads");
+  mkdirSync(dir, { recursive: true });
+  const host = join(dir, "agent-host-2.0.30-macos-aarch64");
+  writeFileSync(host, "");
+  const binary = join(root, "grok-cli");
+  symlinkSync(host, binary);
+  const runCommand = vi.fn(async (_cmd: string, args: string[]) => ({
+    stdout: args.includes("--check")
+      ? JSON.stringify({
+          currentVersion: "2.0.30",
+          installedVersion: "2.0.30",
+          latestVersion: "2.0.31",
+          updateAvailable: true,
+        })
+      : "grok 2.0.31",
+    stderr: "",
+  }));
+  const updater = createProviderUpdater({ resolveBinary: async () => binary, runCommand });
+  expect(await updater.inspect("grok", "2.0.30")).toMatchObject({
+    canUpdate: true,
+    updateAvailable: true,
+    latestVersion: "2.0.31",
+  });
+  await expect(updater.update("grok", "2.0.30")).resolves.toMatchObject({ version: "2.0.31" });
+  expect(
+    runCommand.mock.calls.some(([cmd, args]) => cmd === binary && args.join(" ") === "update"),
+  ).toBe(true);
 });

@@ -324,7 +324,6 @@ import XCTest
 
   func testSharedConstantsStaySingleSource() {
     XCTAssertEqual(UploadRules.maxBytes, ShareImage.maxUploadBytes)
-    XCTAssertEqual(VoiceController.maxVoiceBytes, SpeechController.maxVoiceBytes)
     XCTAssertEqual(InlineDocument.maxBytes, 100_000)
     XCTAssertFalse(Harness.supportsIsolatedCliLogin("antigravity"))
     XCTAssertFalse(Harness.supportsIsolatedCliLogin("pi"))
@@ -370,6 +369,7 @@ import XCTest
       "searchQueryMax": DiscoveryView.queryLimit,
       "sectionMax": Preferences.sectionLimit,
       "sectionNameMax": Preferences.sectionNameLimit,
+      "spokenBytesMax": SpeechController.maxVoiceBytes,
       "spokenTextMax": SpeechController.maxSpokenText,
       "talkHeardMax": TalkLoop.maxHeard,
       "taskFeedbackMax": TaskLimits.feedbackMax,
@@ -377,7 +377,7 @@ import XCTest
       "taskTitleMax": TaskLimits.titleMax,
       "uploadAttachmentsMax": UploadRules.maxAttachments,
       "uploadBytesMax": UploadRules.maxBytes,
-      "voiceBytesMax": SpeechController.maxVoiceBytes,
+      "voiceBytesMax": VoiceController.maxVoiceBytes,
       "voiceRecordingSecondsMax": VoiceController.maxRecordingSeconds,
     ]
     XCTAssertEqual(actual, expected)

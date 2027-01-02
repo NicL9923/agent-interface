@@ -205,9 +205,9 @@ interface ProviderRecipe {
 }
 
 /** Where an installed CLI keeps its packages. Without these an update could not find them. */
-const updaterEnvironment = () =>
+const updaterEnvironment = (command?: string) =>
   childEnv({
-    driver: "claude-code",
+    driver: command && basename(command) === "grok" ? "grok" : "claude-code",
     pass: [
       "BUN_INSTALL",
       "COREPACK_HOME",
@@ -514,8 +514,9 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
   grok: {
     label: "Grok",
     binary: "grok",
-    detectNative: ({ commandPath, resolvedPath }) =>
-      /\/\.grok\/(?:bin|downloads)\/grok(?:-|$)/.test(resolvedPath)
+    detectNative: ({ commandPath, normalizedCmd, resolvedPath }) =>
+      normalizedCmd.endsWith("/.grok/bin/grok") ||
+      /\/\.?grok\/(?:bin|downloads)\/(?:grok|agent-host)(?:-|$)/.test(resolvedPath)
         ? { commandPath, resolvedPath, canUpdate: true, installKind: "native" }
         : null,
     latest: async (ctx) => {
@@ -532,7 +533,7 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
       return {
         latestVersion:
           !result.error &&
-          result.installer === "internal" &&
+          (result.installer === undefined || result.installer === "internal") &&
           typeof result.latestVersion === "string" &&
           SEMVER_RE.test(result.latestVersion)
             ? result.latestVersion
@@ -774,7 +775,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     options.runCommand ??
     (async (command: string, args: string[], opts?: { timeoutMs?: number }) => {
       const { stdout, stderr } = await execFileAsync(command, args, {
-        env: updaterEnvironment(),
+        env: updaterEnvironment(command),
         timeout: opts?.timeoutMs ?? updateTimeoutMs,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
