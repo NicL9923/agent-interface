@@ -1709,71 +1709,67 @@
           "canUpdate": false,
           "state": "idle",
         ]
-        object = [
-          "canManageHousehold": true,
-          "routing": Self.routing,
-          "accounts": [
-            [
-              "id": "fixture-router",
-              "label": "Ranch OpenRouter",
-              "vendor": "openrouter",
-              "harnesses": ["opencode"],
-              "source": "stored_key",
-              "scope": "household",
-              "mine": false,
-              "state": "connected",
-              "usedBy": 0,
-              "canManage": true,
-            ],
-            [
-              "id": "fixture-codex",
-              "label": "Household Codex",
-              "vendor": "openai",
-              "harnesses": ["codex"],
-              "source": "cli_login",
-              "useHostHome": true,
-              "scope": "household",
-              "mine": true,
-              "state": "connected",
-              "accountLabel": "test@localhost.invalid",
-              "usedBy": 1,
-              "canManage": true,
-            ],
+        let accounts: [[String: Any]] = [
+          [
+            "id": "fixture-router",
+            "label": "Ranch OpenRouter",
+            "vendor": "openrouter",
+            "harnesses": ["opencode"],
+            "source": "stored_key",
+            "scope": "household",
+            "mine": false,
+            "state": "connected",
+            "usedBy": 0,
+            "canManage": true,
           ],
-          "methods": [
-            [
-              "harness": "opencode",
-              "displayName": "OpenCode",
-              "capabilities": ["mcp": true, "imageInput": true, "reasoning": false, "speed": false],
-              "vendor": "openrouter",
-              "cliAvailable": true,
-              "sources": ["stored_key", "host_env"],
-            ],
-            [
-              "harness": "codex",
-              "displayName": "Codex",
-              "vendor": "openai",
-              "cliAvailable": true,
-              "cliVersion": codexVersion,
-              "sources": ["cli_login", "stored_key", "host_env"],
-              "defaultEnvVar": "OPENAI_API_KEY",
-              "hostLoginDetected": true,
-              "hostLoginLabel": "test@localhost.invalid",
-              "update": codexUpdate,
-            ],
-            [
-              "harness": "claude-code",
-              "displayName": "Claude Code",
-              "vendor": "anthropic",
-              "cliAvailable": true,
-              "cliVersion": "2.1.50",
-              "sources": ["cli_login", "stored_key"],
-              "update": claudeUpdate,
-            ],
+          [
+            "id": "fixture-codex",
+            "label": "Household Codex",
+            "vendor": "openai",
+            "harnesses": ["codex"],
+            "source": "cli_login",
+            "useHostHome": true,
+            "scope": "household",
+            "mine": true,
+            "state": "connected",
+            "accountLabel": "test@localhost.invalid",
+            "usedBy": 1,
+            "canManage": true,
           ],
         ]
-        if path == "/api/provider-accounts/updates", let overview = object as? [String: Any] {
-          var response = ["methods": overview["methods"]!]
+        let methods: [[String: Any]] = [
+          [
+            "harness": "opencode",
+            "displayName": "OpenCode",
+            "capabilities": ["mcp": true, "imageInput": true, "reasoning": false, "speed": false],
+            "vendor": "openrouter",
+            "cliAvailable": true,
+            "sources": ["stored_key", "host_env"],
+          ],
+          [
+            "harness": "codex",
+            "displayName": "Codex",
+            "vendor": "openai",
+            "cliAvailable": true,
+            "cliVersion": codexVersion,
+            "sources": ["cli_login", "stored_key", "host_env"],
+            "defaultEnvVar": "OPENAI_API_KEY",
+            "hostLoginDetected": true,
+            "hostLoginLabel": "test@localhost.invalid",
+            "update": codexUpdate,
+          ],
+          [
+            "harness": "claude-code",
+            "displayName": "Claude Code",
+            "vendor": "anthropic",
+            "cliAvailable": true,
+            "cliVersion": "2.1.50",
+            "sources": ["cli_login", "stored_key"],
+            "update": claudeUpdate,
+          ],
+        ]
+        if path == "/api/provider-accounts/updates" {
+          var response: [String: Any] = ["methods": methods]
           if Self.providerBatchStarted {
             let item = Self.providerCliUpdated
               ? ["harness": "codex", "state": "succeeded", "message": "Updated Codex to v0.120.0."]
@@ -1781,6 +1777,8 @@
             response["batch"] = ["id": "fixture", "items": [item]] as [String: Any]
           }
           object = response
+        } else {
+          object = ["canManageHousehold": true, "routing": Self.routing, "accounts": accounts, "methods": methods]
         }
       } else if path == "/api/provider-accounts/providers/codex/update", method == "POST" {
         Self.providerCliUpdated = true
@@ -1804,13 +1802,13 @@
           ],
         ]
       } else if path == "/api/models" {
-        let isRefresh = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "refresh" && $0.value == "1" }) == true
+        let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        let isRefresh = query.contains { $0.name == "refresh" && $0.value == "1" }
         if Self.designFixture?["failModels"] as? Bool == true, !isRefresh {
           status = 503; object = ["error": Self.designFixture?["catalogError"] ?? "Models could not be loaded."]
         } else if let catalog = Self.designFixture?["catalog"] as? [String: Any] {
           object = catalog
-        } else if URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(
-          where: { $0.name == "credentialId" && $0.value == "fixture-router" }) == true {
+        } else if query.contains(where: { $0.name == "credentialId" && $0.value == "fixture-router" }) {
           object = ["providers": [[
             "id": "openrouter", "name": "OpenRouter", "harness": "opencode", "authenticated": true,
             "connection": ["state": "connected", "accountId": "fixture-router", "accountLabel": "Ranch OpenRouter"],
