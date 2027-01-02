@@ -12,6 +12,11 @@ import type { ProviderUpdater } from "./provider-updates.js";
 import { httpError } from "./http-error.js";
 import { compareSemver } from "./provider-updates.js";
 
+export function requireUpdateAdmin(actor: ProviderAccountActor) {
+  if (!actor.canManageHousehold)
+    throw httpError(403, "Only a household admin can update provider CLIs.");
+}
+
 export function providerUpdateActions(
   registered: HarnessDriver[],
   updater: ProviderUpdater | undefined,
@@ -27,10 +32,6 @@ export function providerUpdateActions(
   let finishedAt = 0;
   const busy = () =>
     batch?.items.some((item) => item.state === "running" || item.state === "queued");
-  function requireAdmin(actor: ProviderAccountActor) {
-    if (!actor.canManageHousehold)
-      throw httpError(403, "Only a household admin can update provider CLIs.");
-  }
   // The home page needs release information only. Never start account checks or probe host logins.
   const methods = () => Promise.all(registered.map((driver) => methodFor(driver, false)));
   const snapshot = (methods: ProviderMethodInfo[]): ProviderUpdatesOverview => ({
@@ -103,11 +104,11 @@ export function providerUpdateActions(
 
   return {
     async providerUpdates(actor: ProviderAccountActor) {
-      requireAdmin(actor);
+      requireUpdateAdmin(actor);
       return read();
     },
     async updateAllProviders(actor: ProviderAccountActor) {
-      requireAdmin(actor);
+      requireUpdateAdmin(actor);
       if (!updater) throw new Conflict("Provider updates are unavailable on this runtime.");
       if (singleUpdates) throw new Conflict("A provider update is already running.");
       if (starting) return starting;
@@ -118,7 +119,7 @@ export function providerUpdateActions(
       return starting;
     },
     async updateProvider(actor: ProviderAccountActor, harness: string) {
-      requireAdmin(actor);
+      requireUpdateAdmin(actor);
       if (starting || busy()) throw new Conflict("Provider updates are already running.");
       const driver = registered.find((driver) => driver.id === harness);
       if (!driver) throw new NotFound("Provider not found.");

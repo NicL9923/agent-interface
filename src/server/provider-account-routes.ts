@@ -10,6 +10,7 @@ import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
 import type { ProviderAccountActor, ProviderAccountsService } from "./provider-accounts.js";
+import { requireUpdateAdmin } from "./provider-update-batch.js";
 import {
   API_KEY_MAX_LENGTH,
   API_KEY_MIN_LENGTH,
@@ -69,9 +70,13 @@ export function installProviderAccountRoutes(
     return options.service;
   };
 
-  apiRoute(app, "GET /provider-accounts/updates", {}, async (req) =>
-    service().providerUpdates(actor(req)),
-  );
+  apiRoute(app, "GET /provider-accounts/updates", {}, async (req) => {
+    const viewer = actor(req);
+    if (options.service) return options.service.providerUpdates(viewer);
+    // Home checks every runtime, including those with no installed harnesses to manage.
+    requireUpdateAdmin(viewer);
+    return { methods: [] };
+  });
   apiRoute(app, "POST /provider-accounts/updates", {}, async (req) =>
     service().updateAllProviders(actor(req)),
   );

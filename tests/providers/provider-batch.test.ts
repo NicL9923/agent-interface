@@ -13,10 +13,8 @@ import { fakeRuntime, signIn } from "../helpers/server.js";
 import type { NativeHarnessKind } from "../../src/shared/harness.js";
 import type { ProviderUpdatesOverview } from "../../src/shared/provider-accounts.js";
 
-it("limits updates to admins, coalesces clicks, skips manual installs and continues after a failure", async ({
-  onTestFinished,
-}) => {
-  const origin = "https://app.example.invalid";
+const origin = "https://app.example.invalid";
+function startApp(store: Store, providerAccounts?: ReturnType<typeof createProviderAccounts>) {
   const config = loadConfig({
     NODE_ENV: "production",
     APP_ORIGIN: origin,
@@ -25,6 +23,32 @@ it("limits updates to admins, coalesces clicks, skips manual installs and contin
     HOUSEHOLD_EMAILS: "one@example.invalid,two@example.invalid",
     INTEGRATION_ADMINS: "one@example.invalid",
   });
+  return createApp(config, fakeRuntime({ listBots: async () => [], close: async () => {} }), {
+    store,
+    ...(providerAccounts ? { providerAccounts } : {}),
+    background: false,
+  });
+}
+
+it("gives Home an empty admin update summary on runtimes without provider accounts", async ({
+  onTestFinished,
+}) => {
+  const store = new Store(":memory:");
+  const { app } = await startApp(store);
+  onTestFinished(() => app.close());
+  const admin = signIn(store, origin, "one");
+  const member = signIn(store, origin, "two");
+  const url = "/api/provider-accounts/updates";
+  const summary = await app.inject({ url, headers: admin });
+  expect(summary.statusCode).toBe(200);
+  expect(summary.json()).toEqual({ methods: [] });
+  expect((await app.inject({ url, headers: member })).statusCode).toBe(403);
+  expect((await app.inject({ method: "POST", url, headers: admin })).statusCode).toBe(409);
+});
+
+it("limits updates to admins, coalesces clicks, skips manual installs and continues after a failure", async ({
+  onTestFinished,
+}) => {
   const store = new Store(":memory:");
   const gate = Promise.withResolvers<void>();
   const updated = new Set<string>();
@@ -63,11 +87,7 @@ it("limits updates to admins, coalesces clicks, skips manual installs and contin
     },
   };
   const service = createProviderAccounts({ store, drivers, workspaceRoot: "/unused", updater });
-  const { app } = await createApp(
-    config,
-    fakeRuntime({ listBots: async () => [], close: async () => {} }),
-    { store, providerAccounts: service, background: false },
-  );
+  const { app } = await startApp(store, service);
   onTestFinished(async () => {
     gate.resolve();
     await app.close();
