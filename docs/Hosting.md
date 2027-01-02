@@ -129,13 +129,15 @@ Core `shared/app.env` settings:
 | `APP_BACKUP_DIR`                | Directory written by the backup timer so readiness checks the newest backup.     |
 | `MAC_LINK_KEY`                  | Enables Mac links; see [WildBots for Mac](MacLink.md#server-setup).              |
 
-Install harness CLIs on the service `PATH`, or system-wide with
-[separate assistant accounts](#separate-assistant-accounts).
+## Model accounts
 
-On `SIGINT`/`SIGTERM`, the listener stops accepting connections, drains active responses for 25
-seconds (closing finished connections), then logs remaining connections and destroys stuck TCP
-and WebSocket sockets before closing worker, runtime, and store hooks. A 30-second watchdog exits
-with failure if cleanup hangs.
+Install CLIs on the service `PATH` or [system-wide](#separate-assistant-accounts).
+OpenCode requires [`@opencode/cli` v2](https://opencode.ai/docs/). Select
+OpenRouter under OpenCode. Admins can review and update eligible CLIs from Home.
+
+On `SIGINT`/`SIGTERM`, the listener stops accepting connections and drains responses for 25
+seconds. It closes finished connections, logs and destroys stuck TCP and WebSocket connections,
+then closes worker, runtime and store hooks. A 30-second watchdog fails hung cleanup.
 
 ## Live Talk and voice
 
@@ -448,7 +450,7 @@ is safe to repeat, and `check` tries each account.
 5. Sign in again. Stored and environment API keys keep working. CLI sign-ins held by the server do
    not move, because a copied refresh token goes stale once either side renews it. In
    Settings > Model accounts, each person signs in for their own assistants, and an administrator
-   signs in for the shared ones. No shell is needed. Grok has no sign-in here; use an API key.
+   signs in for the shared ones. Grok uses a device code.
 
 A new member needs `apply` with their `--member`, then the new `app.env` entry and a restart.
 

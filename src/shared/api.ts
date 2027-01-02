@@ -89,8 +89,11 @@ import type {
   CreateProviderAccountInput,
   ProviderAccount,
   ProviderAccountsOverview,
+  HouseholdRouting,
+  RoutingSettings,
   ProviderLoginFlow,
   ProviderUpdateResult,
+  ProviderUpdatesOverview,
   UpdateProviderAccountInput,
 } from "./provider-accounts.js";
 import type {
@@ -368,6 +371,8 @@ export interface ApiRoutes {
     };
     response: ModelCatalog;
   };
+  "GET /provider-accounts/updates": { response: ProviderUpdatesOverview };
+  "POST /provider-accounts/updates": { response: ProviderUpdatesOverview };
   "GET /provider-accounts": {
     query: { refresh?: "1" };
     response: ProviderAccountsOverview;
@@ -375,6 +380,10 @@ export interface ApiRoutes {
   "POST /provider-accounts": {
     body: CreateProviderAccountInput;
     response: { account: ProviderAccount; flow?: ProviderLoginFlow };
+  };
+  "PATCH /provider-accounts/routing": {
+    body: Partial<RoutingSettings>;
+    response: HouseholdRouting;
   };
   "PATCH /provider-accounts/:id": {
     body: UpdateProviderAccountInput;

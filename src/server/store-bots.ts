@@ -2,6 +2,7 @@ import { assistantNotFoundMessage, Conflict, InvalidInput, NotFound } from "../s
 import { CREDENTIAL_HEALTH_STATES, CREDENTIAL_SOURCES, HARNESS_KINDS } from "../shared/harness.js";
 import type { CredentialRecord, HarnessKind, ManagedBotRecord } from "../shared/harness.js";
 import { assertCredentialConfiguration, assertCredentialPolicy } from "./credential-policy.js";
+import type { RoutingSettings } from "../shared/provider-accounts.js";
 import type { StoreDatabase } from "./store-database.js";
 
 type RecordInput<T extends { createdAt: number; updatedAt: number }> = Omit<
@@ -10,7 +11,7 @@ type RecordInput<T extends { createdAt: number; updatedAt: number }> = Omit<
 > &
   Partial<Pick<T, "createdAt" | "updatedAt">>;
 
-const botColumns = `id,name,description,instructions,harness,model,provider,reasoning,speed,
+const botColumns = `fallbacks,id,name,description,instructions,harness,model,provider,reasoning,speed,
   owner_id AS ownerId,owner_os_user AS ownerOsUser,shared,credential_id AS credentialId,
   enabled_tools AS enabledTools,enabled_skills AS enabledSkills,enabled_mcp_servers AS enabledMcpServers,
   created_at AS createdAt,updated_at AS updatedAt,archived_at AS archivedAt`;
@@ -31,8 +32,9 @@ const optionalCredentialFields = [
 
 type BotRow = Omit<
   ManagedBotRecord,
-  "shared" | "enabledTools" | "enabledSkills" | "enabledMcpServers" | "archivedAt"
+  "fallbacks" | "shared" | "enabledTools" | "enabledSkills" | "enabledMcpServers" | "archivedAt"
 > & {
+  fallbacks: string | null;
   shared: number;
   enabledTools: string;
   enabledSkills: string;
@@ -60,10 +62,21 @@ type CredentialRow = Omit<
 };
 
 function readBot(row: BotRow): ManagedBotRecord {
-  const { shared, enabledTools, enabledSkills, enabledMcpServers, archivedAt, ...fields } = row;
+  const {
+    fallbacks,
+    shared,
+    enabledTools,
+    enabledSkills,
+    enabledMcpServers,
+    archivedAt,
+    ...fields
+  } = row;
   return {
     ...fields,
     shared: shared === 1,
+    ...(fallbacks === null
+      ? {}
+      : { fallbacks: JSON.parse(fallbacks) as NonNullable<ManagedBotRecord["fallbacks"]> }),
     enabledTools: JSON.parse(enabledTools) as string[],
     enabledSkills: JSON.parse(enabledSkills) as string[],
     enabledMcpServers: JSON.parse(enabledMcpServers) as string[],
@@ -102,6 +115,29 @@ export class ManagedBotRepository {
 
   private get db() {
     return this.database.db;
+  }
+
+  routing(): RoutingSettings {
+    const row = this.db
+      .prepare("SELECT images,fallbacks FROM household_routing WHERE id=1")
+      .get() as { images: RoutingSettings["images"]; fallbacks: string | null } | undefined;
+    return {
+      images: row?.images ?? "prefer_native",
+      fallbacks: row?.fallbacks
+        ? (JSON.parse(row.fallbacks) as RoutingSettings["fallbacks"])
+        : null,
+    };
+  }
+
+  setRouting({ images, fallbacks }: RoutingSettings): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO household_routing(id,images,fallbacks) VALUES(1,?,?)")
+      .run(images, fallbacks ? JSON.stringify(fallbacks) : null);
+  }
+
+  assertNotHouseholdFallback(id: string): void {
+    if (this.routing().fallbacks?.some((target) => target.credentialId === id))
+      throw new Conflict("Remove this account from household fallbacks before deleting it.");
   }
 
   listManagedBots(): ManagedBotRecord[] {
@@ -160,13 +196,13 @@ export class ManagedBotRepository {
           `INSERT INTO managed_bots(
             id,name,description,instructions,harness,model,provider,reasoning,speed,owner_id,
             owner_os_user,shared,credential_id,enabled_tools,enabled_skills,enabled_mcp_servers,
-            created_at,updated_at,archived_at
-          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            created_at,updated_at,archived_at,fallbacks
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(id) DO UPDATE SET
             name=excluded.name,description=excluded.description,instructions=excluded.instructions,
             harness=excluded.harness,model=excluded.model,provider=excluded.provider,reasoning=excluded.reasoning,
             speed=excluded.speed,owner_id=excluded.owner_id,owner_os_user=excluded.owner_os_user,
-            shared=excluded.shared,credential_id=excluded.credential_id,enabled_tools=excluded.enabled_tools,
+            fallbacks=excluded.fallbacks,shared=excluded.shared,credential_id=excluded.credential_id,enabled_tools=excluded.enabled_tools,
             enabled_skills=excluded.enabled_skills,enabled_mcp_servers=excluded.enabled_mcp_servers,
             updated_at=excluded.updated_at,archived_at=excluded.archived_at
           RETURNING ${botColumns}`,
@@ -191,6 +227,7 @@ export class ManagedBotRepository {
           normalized.createdAt ?? now,
           normalized.updatedAt ?? now,
           normalized.archivedAt ?? null,
+          normalized.fallbacks ? JSON.stringify(normalized.fallbacks) : null,
         ) as BotRow;
       return readBot(row);
     });
@@ -372,18 +409,18 @@ export class ManagedBotRepository {
     return (
       this.db
         .prepare(
-          `SELECT ${botColumns} FROM managed_bots WHERE credential_id=? AND archived_at IS NULL ORDER BY created_at,id`,
+          `SELECT ${botColumns} FROM managed_bots WHERE archived_at IS NULL AND
+          (credential_id=? OR EXISTS (SELECT 1 FROM json_each(managed_bots.fallbacks)
+          WHERE json_extract(value,'$.credentialId')=?)) ORDER BY created_at,id`,
         )
-        .all(id) as BotRow[]
+        .all(id, id) as BotRow[]
     ).map(readBot);
   }
 
   deleteCredential(id: string): boolean {
     return this.database.transaction(() => {
-      const inUse = this.db
-        .prepare("SELECT 1 FROM managed_bots WHERE credential_id=? AND archived_at IS NULL LIMIT 1")
-        .get(id);
-      if (inUse)
+      this.assertNotHouseholdFallback(id);
+      if (this.botsUsingCredential(id).length)
         throw new Conflict("Change the credential on bots that use this one before deleting it.");
       this.db.prepare("DELETE FROM credential_logins WHERE credential_id=?").run(id);
       this.closeCredentialIncident(id);

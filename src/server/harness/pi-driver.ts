@@ -40,6 +40,7 @@ import {
   spawnHarnessProcess,
 } from "./process-spawn.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
+import { fallbackModelProviders, providerName } from "./pi-models.js";
 import { createModelCache } from "./model-cache.js";
 
 export interface PiDriverOptions {
@@ -70,99 +71,47 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
 const STDOUT_DRAIN_AFTER_EXIT_MS = 250;
 
-export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
-export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
-
-/**
- * Maps WildBots reasoning levels (`none`..`ultra`) onto Pi's `--thinking` levels.
- * Pi 0.79 tops out at `xhigh`, so `max` and `ultra` clamp to it. Unknown values send no flag
- * so Pi keeps the model's own default.
- */
-export function piThinkingLevel(reasoning: string | undefined): PiThinkingLevel | undefined {
-  if (reasoning === undefined) return undefined;
-  const value = reasoning.trim().toLowerCase();
-  if (value === "none" || value === "off" || value === "disabled") return "off";
-  if (value === "max" || value === "ultra") return "xhigh";
-  return PI_THINKING_LEVELS.find((level) => level === value);
-}
-
-const PROVIDER_NAMES: Record<string, string> = {
-  anthropic: "Anthropic",
-  google: "Google Gemini",
-  "google-vertex": "Google Vertex",
-  ollama: "Ollama",
-  openai: "OpenAI",
-  "openai-codex": "OpenAI Codex",
-  openrouter: "OpenRouter",
-  xai: "xAI",
-};
-
-function providerName(id: string): string {
-  return (
-    PROVIDER_NAMES[id] ??
-    id
-      .split(/[-_]/)
-      .filter(Boolean)
-      .map((part) => (part[0]?.toUpperCase() ?? "") + part.slice(1))
-      .join(" ")
-  );
-}
-
-/** Shown when Pi cannot report its configured models (not installed, crashed, or timed out). */
-export const PI_FALLBACK_CATALOG: ReadonlyArray<{
-  provider: string;
-  models: ReadonlyArray<{ id: string; name: string }>;
-}> = [
-  {
-    provider: "openrouter",
-    models: [
-      { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5 (OpenRouter)" },
-      { id: "openai/gpt-5", name: "GPT-5 (OpenRouter)" },
-      { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro (OpenRouter)" },
-    ],
-  },
-  {
-    provider: "google",
-    models: [
-      { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-      { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
-    ],
-  },
-  {
-    provider: "anthropic",
-    models: [
-      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
-      { id: "claude-opus-4-1", name: "Claude Opus 4.1" },
-    ],
-  },
-  {
-    provider: "openai",
-    models: [
-      { id: "gpt-5", name: "GPT-5" },
-      { id: "gpt-5-mini", name: "GPT-5 mini" },
-    ],
-  },
-  { provider: "ollama", models: [{ id: "llama3.1", name: "Llama 3.1 (Ollama)" }] },
-];
-
-function fallbackModelProviders(warning: string): ModelProvider[] {
-  return PI_FALLBACK_CATALOG.map((entry) => ({
-    id: entry.provider,
-    name: providerName(entry.provider),
-    authenticated: false,
-    warning,
-    models: entry.models.map((model) => ({ ...model, available: false })),
-  }));
-}
-
-const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
-  "none",
+export const PI_THINKING_LEVELS = [
+  "off",
   "minimal",
   "low",
   "medium",
   "high",
   "xhigh",
-];
+  "max",
+] as const;
+export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+
+/** Normalize the requested level before checking the active model's capabilities. */
+export function piThinkingLevel(reasoning: string | undefined): PiThinkingLevel | undefined {
+  if (reasoning === undefined) return undefined;
+  const value = reasoning.trim().toLowerCase();
+  if (value === "none" || value === "off" || value === "disabled") return "off";
+  if (value === "ultra") return "max";
+  return PI_THINKING_LEVELS.find((level) => level === value);
+}
+
+/** Pi opts models into xhigh and max explicitly. A null mapping disables any level. */
+function supportedThinkingLevels(model: unknown): PiThinkingLevel[] {
+  if (recordField(model, "reasoning") !== true) return [];
+  const map = recordField(model, "thinkingLevelMap");
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = recordField(map, level);
+    return level === "xhigh" || level === "max" ? typeof mapped === "string" : mapped !== null;
+  });
+}
+
+function modelThinkingLevel(
+  model: unknown,
+  reasoning: string | undefined,
+): PiThinkingLevel | undefined {
+  const requested = piThinkingLevel(reasoning);
+  if (!requested) return undefined;
+  const levels = supportedThinkingLevels(model);
+  // Match Pi's clampThinkingLevel for saved settings and cross-model fallbacks.
+  const index = PI_THINKING_LEVELS.indexOf(requested);
+  return levels.find((level) => PI_THINKING_LEVELS.indexOf(level) >= index) ?? levels.at(-1);
+}
 
 /** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 export function piModelProviders(models: unknown): ModelProvider[] {
@@ -178,14 +127,15 @@ export function piModelProviders(models: unknown): ModelProvider[] {
       byProvider.set(provider, entry);
     }
     if (entry.models.some((existing) => existing.id === id)) continue;
+    const levels = supportedThinkingLevels(model).map<ReasoningLevel>((level) =>
+      level === "off" ? "none" : level,
+    );
     entry.models.push({
       id,
       name: recordString(model, "name") || id,
       available: true,
-      // Pi reports whether a model thinks; its levels map onto WildBots reasoning names.
-      ...(recordField(model, "reasoning") === true
-        ? { reasoning: { levels: [...PI_REASONING_LEVELS] } }
-        : {}),
+      // An explicit empty list distinguishes non-reasoning models from those with unknown support.
+      ...(typeof recordField(model, "reasoning") === "boolean" ? { reasoning: { levels } } : {}),
     });
   }
   return [...byProvider.values()];
@@ -785,21 +735,23 @@ class PiHarnessSession implements HarnessSession {
     const { spec } = this.init;
     const state = await this.rpc.request({ type: "get_state" });
     // A resumed session restores its saved model; re-apply the requested one when they differ.
-    const model = recordField(state, "model");
+    let model = recordField(state, "model");
+    let currentThinking = recordString(state, "thinkingLevel");
     if (spec.provider !== undefined && spec.model.length > 0) {
       const current = `${recordString(model, "provider")}/${recordString(model, "id")}`;
       if (current !== `${spec.provider}/${spec.model}`) {
-        const applied = await this.rpc.request({
+        model = await this.rpc.request({
           type: "set_model",
           provider: spec.provider,
           modelId: spec.model,
         });
-        this.contextWindow = recordNumber(applied, "contextWindow");
+        currentThinking = undefined;
       }
     }
-    this.contextWindow ??= recordNumber(model, "contextWindow") || undefined;
-    const thinking = piThinkingLevel(spec.reasoning);
-    if (thinking !== undefined && recordString(state, "thinkingLevel") !== thinking) {
+    this.contextWindow = recordNumber(model, "contextWindow") || undefined;
+    // Defer the level until Pi reports what the effective model accepts, including on resume.
+    const thinking = modelThinkingLevel(model, spec.reasoning);
+    if (thinking !== undefined && currentThinking !== thinking) {
       await this.rpc.request({ type: "set_thinking_level", level: thinking });
     }
     const providerSessionId =
@@ -1316,8 +1268,6 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
     if (spec.provider !== undefined) args.push("--provider", spec.provider);
     if (spec.model.length > 0) args.push("--model", spec.model);
-    const thinking = piThinkingLevel(spec.reasoning);
-    if (thinking !== undefined) args.push("--thinking", thinking);
     // Cross-user spawns must never inherit ambient server environment variables.
     let env = otherUser
       ? childEnv({ inherit: "nothing", values: spec.env })

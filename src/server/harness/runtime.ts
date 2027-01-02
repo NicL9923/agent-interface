@@ -187,7 +187,7 @@ export function createHarnessRuntime({
   const capabilityState = createHarnessRuntimeCapabilities({
     registered,
     voice,
-    imageGenerationAvailable,
+    images: () => ({ mode: store.managedBots.routing().images, openai: imageGenerationAvailable }),
     isClosed: lifecycle.isClosed,
     getBot: lifecycle.getBot,
     requireBot: lifecycle.requireBot,

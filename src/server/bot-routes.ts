@@ -55,12 +55,18 @@ export class BotDirectory {
   }
   /** Omit another member's personal provider account id/label when returning bot details. */
   private redactCredential(bot: Bot, viewerId?: string): Bot {
-    if (!bot.credential) return bot;
-    const stored = this.store.managedBots.getCredential(bot.credential.id);
-    if (!stored?.ownerId || stored.ownerId === viewerId) return bot;
-    if (this.administersSharedSignIn?.(stored, viewerId)) return bot;
-    const { credential: _, ...rest } = bot;
-    return rest;
+    const hide = (id: string) => {
+      const stored = this.store.managedBots.getCredential(id);
+      return (
+        stored?.ownerId &&
+        stored.ownerId !== viewerId &&
+        !this.administersSharedSignIn?.(stored, viewerId)
+      );
+    };
+    const result = { ...bot };
+    if (bot.credential && hide(bot.credential.id)) delete result.credential;
+    if (bot.fallbacks?.some((target) => hide(target.credentialId))) delete result.fallbacks;
+    return result;
   }
   /** Applies household sharing, avatar, and Talk voice presentation stored in WildBots. */
   decorate(
@@ -88,6 +94,9 @@ export class BotDirectory {
     enabledTools,
     enabledSkills,
     credential,
+    fallbacks,
+    fallbackCount,
+    fallbackDefault,
     ...bot
   }: Bot): Bot {
     return bot;
@@ -273,6 +282,12 @@ export function installBotRoutes(
       (req.query as { roster?: string }).roster === "lean",
     );
   });
+  function checkAccounts(input: BotInput, userId: string) {
+    const ids = new Set(input.fallbacks?.map((target) => target.credentialId));
+    if (input.credentialId !== undefined) ids.add(input.credentialId);
+    for (const id of ids)
+      assertCredentialSelectableBy(store, id, userId, directory.administersSharedSignIn);
+  }
   // A new assistant is created on the runtime its harness names, or the default runtime.
   apiRoute(
     app,
@@ -290,13 +305,7 @@ export function installBotRoutes(
       const { confirmPrivate: _, confirmMainCleared: __, ...rawInput } = body;
       const input = stripUndefined(rawInput);
       const userId = signedIn(req).id;
-      if (input.credentialId !== undefined)
-        assertCredentialSelectableBy(
-          store,
-          input.credentialId,
-          userId,
-          directory.administersSharedSignIn,
-        );
+      checkAccounts(input, userId);
       const next: { shared: boolean; ownerId?: string } = input.shared
         ? { shared: true }
         : { shared: false, ownerId: userId };
@@ -326,16 +335,19 @@ export function installBotRoutes(
     // person saving it. Claiming one everyone could see hides it from them, so it needs a yes.
     const id = req.params.id,
       userId = signedIn(req).id;
-    if (input.credentialId !== undefined)
-      assertCredentialSelectableBy(
-        store,
-        input.credentialId,
-        userId,
-        directory.administersSharedSignIn,
-      );
+    checkAccounts(input, userId);
     const previous = store.presentations.presentation(id);
     // Another member may have made it theirs since this request was let in.
     if (!visible(previous, userId)) throw assistantNotFoundError();
+    if (input.fallbacks !== undefined) {
+      for (const target of store.managedBots.getManagedBot(id)?.fallbacks ?? [])
+        assertCredentialSelectableBy(
+          store,
+          target.credentialId,
+          userId,
+          directory.administersSharedSignIn,
+        );
+    }
     if (!input.shared && !(previous.shared === false && previous.ownerId) && !confirmPrivate)
       throw httpError(
         409,

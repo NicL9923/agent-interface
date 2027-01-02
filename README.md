@@ -15,9 +15,9 @@ Household installation: [agentui.wildflowersranch.com](https://agentui.wildflowe
   morning brief, and `message_bot` hand-offs, Today overview, Search & saved, Live Talk & voice,
   memory/skills, tracked tasks, interactive cards, and inline `wildbots-html` views. See
   [docs/HouseholdExperience.md](docs/HouseholdExperience.md).
-- **Harnesses, models & queues:** Antigravity, Codex, Claude Code, Grok and Pi, with an optional
-  fallback model, SQLite memory and skills, and mid-turn steering or editable queues. Settings are in
-  [.env.example](.env.example).
+- **Harnesses, models & queues** include Antigravity, Codex, Claude Code, Grok, OpenCode and Pi.
+  Order backups and choose image tools in Model accounts. Each
+  assistant can override the household fallback order. See [hosting instructions](docs/Hosting.md#model-accounts).
 - **Group chats & routines:** rooms of 2 to 6 assistants, and cron, interval or one-time routines with
   privacy-enforced delivery.
 - **Shared computer & terminal:** one household desktop and browser with **Take over** and

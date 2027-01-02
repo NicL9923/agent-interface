@@ -278,6 +278,13 @@ const voiceTranscript = {
 } satisfies VoiceTranscript;
 
 const providerOverview = {
+  routing: {
+    images: "prefer_native",
+    serverDefault: null,
+    fallbacks: null,
+    openaiConfigured: true,
+    xaiConfigured: false,
+  },
   canManageHousehold: true,
   accounts: [
     {
@@ -304,6 +311,15 @@ const providerOverview = {
       vendor: "openai",
       cliAvailable: true,
       cliVersion: "0.119.0",
+      capabilities: {
+        mcp: true,
+        imageInput: true,
+        reasoning: true,
+        speed: true,
+        resume: true,
+        steering: true,
+        nativeImages: "image_generation",
+      },
       sources: ["cli_login", "stored_key", "host_env"],
       defaultEnvVar: "OPENAI_API_KEY",
       hostLoginDetected: true,
@@ -665,6 +681,7 @@ export async function withContractHarness(
     drivers: {
       "claude-code": strictFakeDriver(claudeRaw),
       codex: strictFakeDriver(codexRaw),
+      opencode: strictFakeDriver(new FakeDriver("opencode", "OpenCode", false, [])),
     },
     workspaceRoot: join(workspaceDir, "workspaces"),
     files,
@@ -736,6 +753,15 @@ export async function withContractHarness(
   const providerAccounts = new Proxy(
     {
       listOverview: async () => providerOverview,
+      updateRouting: (_actor: unknown, body: unknown) => ({
+        ...providerOverview.routing,
+        ...(body as object),
+      }),
+      providerUpdates: async () => ({ methods: providerOverview.methods }),
+      updateAllProviders: async () => ({
+        methods: providerOverview.methods,
+        batch: { id: "batch-1", items: [{ harness: "codex", state: "running" }] },
+      }),
       updateProvider: async () => providerUpdateResult,
       resolveUsageTarget: () => undefined,
       close: async () => {},

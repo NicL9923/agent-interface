@@ -3,6 +3,7 @@ import { Conflict, InvalidInput, assistantNameMessage } from "../../shared/error
 import {
   credentialSourceOf,
   type ManagedBotRecord,
+  type CredentialRecord,
   type NativeHarnessKind,
 } from "../../shared/harness.js";
 import {
@@ -69,6 +70,24 @@ export interface BotManagerOptions {
   rosterChanged: () => void;
   sharedOsUser?: string | undefined;
   logStage: StageLogger;
+}
+
+function retainedAccount(
+  credential: CredentialRecord | undefined,
+  harness: NativeHarnessKind,
+  ownerId: string,
+  shared: boolean,
+) {
+  if (!credential) return;
+  try {
+    assertCredentialPolicy(
+      { harness, ownerId, ownerOsUser: credential.osUser ?? "", shared },
+      credential,
+    );
+    return credential.id;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createBotManager({
@@ -152,6 +171,8 @@ export function createBotManager({
       ...configuredBot(bot, store.memory.activeSkillSlugs(bot.id)),
       availableMcpServers: mcpServersFor(bot).map(({ name }) => name),
       ...credentialSummary(bot),
+      fallbacks: bot.fallbacks ?? null,
+      ...launchPolicy.fallbackSummary(),
     };
   }
 
@@ -195,24 +216,7 @@ export function createBotManager({
     const previousCredential = previous?.credentialId
       ? store.managedBots.getCredential(previous.credentialId)
       : undefined;
-    const canKeepPreviousCredential = (() => {
-      if (!previousCredential) return false;
-      try {
-        assertCredentialPolicy(
-          {
-            harness,
-            ownerId,
-            ownerOsUser: previousCredential.osUser ?? "",
-            shared: input.shared,
-          },
-          previousCredential,
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    const keptCredentialId = canKeepPreviousCredential ? previousCredential!.id : undefined;
+    const keptCredentialId = retainedAccount(previousCredential, harness, ownerId, input.shared);
     const credentialId =
       input.credentialId ??
       keptCredentialId ??
@@ -278,7 +282,9 @@ export function createBotManager({
         );
       }
     }
+    const fallbacks = input.fallbacks === undefined ? previous?.fallbacks : input.fallbacks;
     const next: ManagedBotRecord = {
+      ...(fallbacks ? { fallbacks } : {}),
       id: botId,
       name: input.name,
       description: input.description ?? "",
@@ -305,6 +311,13 @@ export function createBotManager({
     if (!previous && input.enabledMcpServers === undefined)
       next.enabledMcpServers = mcpServersFor(next).map(({ name }) => name);
     launchPolicy.credentialFor(next);
+    if (
+      harness === "opencode" &&
+      (next.provider !== "openrouter" || credential.vendor !== "openrouter")
+    )
+      throw new InvalidInput("Choose OpenRouter for OpenCode.");
+    if (input.fallbacks !== undefined || sharingOrOwnerChanged)
+      launchPolicy.validateFallbacks(next);
     const audienceChanges =
       previous &&
       (next.ownerId !== previous.ownerId ||

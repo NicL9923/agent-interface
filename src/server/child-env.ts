@@ -30,6 +30,7 @@ export const DRIVER_ENVIRONMENT: Readonly<Record<NativeHarnessKind, readonly str
   ],
   antigravity: ["GEMINI_HOME", "SSH_CONNECTION"],
   grok: ["GROK_HOME"],
+  opencode: [],
   pi: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR", "PI_OFFLINE"],
 };
 

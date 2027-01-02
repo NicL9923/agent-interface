@@ -556,3 +556,28 @@ rl.on("line", (line) => {
     },
   ]);
 });
+
+it("pins a selected xAI key before opening a session and blocks native media on no-tool turns", async () => {
+  const { open, messages } = await fixture("both-auth");
+  const env = { XAI_API_KEY: "synthetic" };
+  await open({ env, noTools: true });
+  const [start, , auth, opened] = await messages();
+  expect(auth).toMatchObject({ method: "authenticate", params: { methodId: "xai.api_key" } });
+  expect(opened.method).toBe("session/new");
+  expect(start.argv[start.argv.indexOf("--disallowed-tools") + 1].split(",")).toEqual(
+    expect.arrayContaining(["image_gen", "image_edit", "image_to_video", "reference_to_video"]),
+  );
+  const other = await fixture();
+  await expect(other.open({ env })).rejects.toThrow(/selected API key/);
+  expect((await other.messages()).some((m) => m.method === "session/new")).toBe(false);
+});
+
+it("answers a session challenge with the selected key even when Grok already defaults to it", async () => {
+  const { open, messages } = await fixture("key-challenge");
+  await open({ env: { XAI_API_KEY: "synthetic" } });
+  expect((await messages()).slice(2, 5)).toMatchObject([
+    { method: "session/new" },
+    { method: "authenticate", params: { methodId: "xai.api_key" } },
+    { method: "session/new" },
+  ]);
+});

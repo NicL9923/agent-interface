@@ -30,6 +30,7 @@ import XCTest
     var edited = base
     edited.confirmModel = true; edited.name = "n"; edited.description = "d"; edited.instructions = "i"; edited.model = "m"
     edited.provider = "p"; edited.enabledMcpServers = ["s"]; edited.shared = false; edited.confirmPrivate = true
+    edited.fallbacks = .ordered([])
     edited.confirmMainCleared = true; edited.harness = "codex"; edited.credentialId = "c"
     var loaded = BotInput(); loaded.name = "server"; loaded.provider = "server"
     XCTAssertEqual(edited.rebased(from: base, onto: loaded), edited)

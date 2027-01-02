@@ -15,7 +15,7 @@ import {
   resolveCredentialEnv as resolveSharedCredentialEnv,
   type CredentialEnv,
 } from "../credential-env.js";
-import { VENDOR_KEY_ENVIRONMENT } from "../provider-methods.js";
+import { createFallbackPolicy } from "./fallback-policy.js";
 import type { Store } from "../store.js";
 import {
   isQuotaOrRateLimitMessage,
@@ -45,6 +45,8 @@ export interface LaunchTarget {
   /** The saved account this launch signs in with. */
   credentialId?: string | undefined;
   isFallback: boolean;
+  /** Keep this turn's order stable if a household admin reorders the next turn's backups. */
+  remainingFallbacks?: readonly HarnessFallbackConfig[];
 }
 
 export interface TurnUsageAccumulator {
@@ -546,89 +548,22 @@ export function createLaunchPolicy({
       credentialRevision: credentialRevisionFor(credential),
       credentialId: credential?.id,
       isFallback: false,
+      remainingFallbacks: fallbackOrder(bot),
     };
   }
 
-  function resolveFallback(bot: ManagedBotRecord): LaunchTarget | undefined {
-    if (!fallback) return undefined;
-    if (bot.harness === fallback.harness && bot.model === fallback.model) return undefined;
-    const driver = drivers[fallback.harness];
-    if (!driver) return undefined;
-    let requiredOsUser: string | undefined;
-    try {
-      requiredOsUser = effectiveOsUserFor(bot);
-    } catch {
-      return undefined;
-    }
-    const all = store.managedBots.listCredentials();
-    const usableFallback = (entry: CredentialRecord) => {
-      if (!entry.allowedHarnesses.includes(fallback.harness)) return false;
-      // Fallback must never silently bill a member's personal API key.
-      if (entry.kind === "api_key" && entry.ownerId !== undefined) return false;
-      try {
-        assertCredentialPolicy(
-          {
-            harness: fallback.harness,
-            ownerId: bot.ownerId,
-            ownerOsUser: entry.osUser ?? bot.ownerOsUser,
-            shared: bot.shared,
-          },
-          entry,
-        );
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const explicit = fallback.credentialId
-      ? store.managedBots.getCredential(fallback.credentialId)
-      : undefined;
-    const credential = fallback.credentialId
-      ? explicit && usableFallback(explicit)
-        ? explicit
-        : undefined
-      : (all.find(
-          (entry) =>
-            entry.kind === "api_key" && entry.vendor === fallback.provider && usableFallback(entry),
-        ) ?? all.find((entry) => entry.kind === "api_key" && usableFallback(entry)));
-    let env: Record<string, string> | undefined;
-    let unset: string[] = [];
-    if (credential) {
-      if (!credential.allowedHarnesses.includes(fallback.harness)) return undefined;
-      if (signInRefusal(credential, requiredOsUser)) return undefined;
-      if (
-        credential.kind === "subscription" &&
-        requiredOsUser &&
-        credential.osUser &&
-        credential.osUser !== requiredOsUser
-      ) {
-        return undefined;
-      }
-      try {
-        ({ env, unset } = resolveCredentialEnv(credential, fallback.harness));
-      } catch {
-        return undefined;
-      }
-    } else {
-      const envKey = VENDOR_KEY_ENVIRONMENT[fallback.provider as CredentialRecord["vendor"]];
-      const secret = envKey && Object.hasOwn(hostEnv, envKey) ? hostEnv[envKey] : undefined;
-      if (!envKey || !secret) return undefined;
-      env = { [envKey]: secret };
-    }
-    return {
-      driver,
-      model: fallback.model,
-      provider: fallback.provider,
-      env,
-      unset,
-      // Always preserve the bot's Unix isolation account across fallback launches!
-      osUser:
-        requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
-      credentialRevision: credentialRevisionFor(credential),
-      credentialId: credential?.id,
-      isFallback: true,
-    };
-  }
+  const { fallbackSummary, fallbackOrder, validateFallbacks, resolveFallback } =
+    createFallbackPolicy({
+      store,
+      drivers,
+      fallback,
+      sharedOsUser,
+      hostEnv,
+      effectiveOsUserFor,
+      credentialFor,
+      resolveCredentialEnv,
+      credentialRevisionFor,
+    });
 
   /**
    * Resolves the launch target for an interactive turn: honors an explicit override, routes
@@ -643,18 +578,13 @@ export function createLaunchPolicy({
     return resolvePrimary(bot);
   }
 
-  /**
-   * Records a primary failure (starting cooldown on quota/rate-limit errors) and returns the
-   * fallback target when one is eligible and not yet attempted.
-   */
   function fallbackAfterFailure(
     bot: ManagedBotRecord,
     message: string | undefined,
-    fallbackAttempted: boolean,
+    previous?: LaunchTarget,
   ): LaunchTarget | undefined {
-    if (fallbackAttempted) return undefined;
-    notePrimaryFailure(bot, message);
-    return resolveFallback(bot);
+    if (!previous?.isFallback) notePrimaryFailure(bot, message);
+    return resolveFallback(bot, previous?.remainingFallbacks);
   }
 
   /**
@@ -671,25 +601,27 @@ export function createLaunchPolicy({
   }): Promise<T> {
     const { bot, signal, modelOverride, providerOverride, run, runOnFailureFallback } = input;
     const useCooldown = !modelOverride && !providerOverride;
-    if (useCooldown && isPrimaryInCooldown(bot)) {
-      const cooledFallback = resolveFallback(bot);
-      if (cooledFallback) return run(cooledFallback);
-    }
-    try {
-      const primary = resolvePrimary(bot, {
-        ...(modelOverride !== undefined ? { model: modelOverride } : {}),
-        ...(providerOverride !== undefined ? { provider: providerOverride } : {}),
-      });
-      const result = await run(primary);
-      if (useCooldown) clearPrimaryCooldown(bot);
-      return result;
-    } catch (error) {
-      if (signal.aborted) throw error;
-      if (useCooldown) notePrimaryFailure(bot, errorText(error));
-      if (error instanceof NonReplayableTurnError) throw error;
-      const fallbackTarget = resolveFallback(bot);
-      if (!fallbackTarget) throw error;
-      return (runOnFailureFallback ?? run)(fallbackTarget);
+    const model = modelOverride ?? bot.model;
+    let target = useCooldown && isPrimaryInCooldown(bot) ? resolveFallback(bot) : undefined;
+    let attempt = run;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        target ??= resolvePrimary(bot, {
+          ...(modelOverride !== undefined ? { model: modelOverride } : {}),
+          ...(providerOverride !== undefined ? { provider: providerOverride } : {}),
+        });
+        const result = await attempt(target);
+        if (useCooldown && !target.isFallback) clearPrimaryCooldown(bot);
+        return result;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (useCooldown && !target?.isFallback) notePrimaryFailure(bot, errorText(error));
+        if (error instanceof NonReplayableTurnError) throw error;
+        target = resolveFallback(bot, target?.remainingFallbacks, model);
+        if (!target) throw error;
+        attempt = runOnFailureFallback ?? run;
+      }
     }
   }
 
@@ -760,6 +692,8 @@ export function createLaunchPolicy({
     clearPrimaryCooldown,
     resolvePrimary,
     resolveFallback,
+    fallbackSummary,
+    validateFallbacks,
     resolveInteractiveTarget,
     fallbackAfterFailure,
     runWithFallback,

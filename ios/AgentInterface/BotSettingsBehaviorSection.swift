@@ -81,7 +81,14 @@ extension BotSettingsView {
     Section {
       Picker("Harness", selection: Binding(
         get: { form.harness ?? "antigravity" },
-        set: { form.harness = $0; error = nil })) {
+        set: { harness in
+          guard harness != form.harness else { return }
+          form.harness = harness
+          form.credentialId = nil
+          form.provider = harness == savedForm.harness ? savedForm.provider : nil
+          form.model = harness == savedForm.harness ? savedForm.model : ""
+          error = nil
+        })) {
         ForEach(available) { Text($0.label).tag($0.id) }
       }.accessibilityIdentifier("harnessPicker")
         .disabled(busy || !store.supports(.botConfiguration))
@@ -97,27 +104,44 @@ extension BotSettingsView {
     }
   }
 
-  var modelSection: some View {
+  @ViewBuilder var modelSection: some View {
     Section {
       ModelSelectionRow(
         botId: bot?.id,
         shared: form.shared,
+        excluded: form.fallbacks?.targets.map(\.choice) ?? [],
         selection: ModelChoice(
           provider: form.provider ?? "",
           model: form.model,
           harness: form.harness ?? bot.map(Harness.of)
         ),
         disabled: busy || !store.supports(.botConfiguration)
-      ) {
-        form.model = $0.model
-        form.provider = $0.provider
-        if let chosenHarness = $0.harness, !chosenHarness.isEmpty {
+      ) { choice, accountId in
+        form.model = choice.model
+        form.provider = choice.provider
+        form.credentialId = accountId
+        if let chosenHarness = choice.harness, !chosenHarness.isEmpty {
           form.harness = chosenHarness
         }
         error = nil
       }
     } header: { settingsHeader("Model") } footer: {
-      Text("Model choices come from your connected providers. Star models to keep them handy.").foregroundStyle(Palette.muted)
+      if form.model.isEmpty, let harness = form.harness {
+        Text("Choose a model for \(Harness.label(harness)) before saving.").foregroundStyle(Palette.muted)
+      } else {
+        Text("Model choices come from your connected providers. Star models to keep them handy.").foregroundStyle(Palette.muted)
+      }
+    }
+    if form.fallbacks == nil && fallbackDefault != nil {
+      Section("Fallback models") {
+        Text("Only a household member with access to the selected accounts can change these fallbacks.")
+          .font(.footnote).foregroundStyle(Palette.muted)
+      }
+    } else if bot == nil || fallbackDefault != nil || form.fallbacks != .serverDefault {
+      FallbackSection(value: $form.fallbacks, shared: form.shared, serverDefault: fallbackDefault,
+        fallbackCount: fallbackCount, primary: ModelChoice(provider: form.provider ?? "", model: form.model, harness: form.harness),
+        duplicateBlocksSave: form.introducesDuplicate(comparedTo: savedForm), edit: $editingFallback)
+        .disabled(busy || !store.supports(.botConfiguration))
     }
   }
 

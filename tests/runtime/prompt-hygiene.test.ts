@@ -191,6 +191,7 @@ describe("prompt and tool hygiene", () => {
     overfill("main");
     const tools = await listTools();
     const names = tools.map((tool) => tool.name);
+    const codexTools = [...names, "image_generation"];
     const everyFifteen = { member: "Alex", timezone: "America/Chicago", everyHours: 2 };
     const texts = {
       system: promptBuilder().systemPromptFor(store.managedBots.getManagedBot("main")!),
@@ -204,7 +205,7 @@ describe("prompt and tool hygiene", () => {
       for (const mention of new Set(toolMentions(text))) {
         const exists = mention.endsWith("*")
           ? names.some((name) => name.startsWith(mention.slice(0, -1)))
-          : names.includes(mention);
+          : (source === "system" ? codexTools : names).includes(mention);
         expect(exists, `${source} names ${mention}`).toBe(true);
       }
   });

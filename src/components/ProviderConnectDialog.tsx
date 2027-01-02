@@ -49,11 +49,21 @@ function defaultLabelFor(harness: NativeHarnessKind, option: MethodOption): stri
   return base;
 }
 
+function keyLabel(harness: NativeHarnessKind) {
+  if (harness === "codex") return "OpenAI API key";
+  if (harness === "claude-code") return "Anthropic API key";
+  if (harness === "opencode" || harness === "pi") return "OpenRouter API key";
+  return "API key";
+}
+
+type AssistantScope = "shared_fallback" | "shared" | "personal";
+
 function buildMethodOptions(
   method: ProviderMethodInfo | undefined,
   harness: NativeHarnessKind,
   canManageHousehold: boolean,
   signInAccounts: ProviderAccountsOverview["signInAccounts"],
+  forAssistant?: AssistantScope,
 ): MethodOption[] {
   const sources = method?.sources ?? defaultSourcesFor(harness);
   const options: MethodOption[] = [];
@@ -107,12 +117,7 @@ function buildMethodOptions(
     options.push({
       kind: "stored_key",
       source: "stored_key",
-      title:
-        harness === "codex"
-          ? "OpenAI API key"
-          : harness === "claude-code"
-            ? "Anthropic API key"
-            : "API key",
+      title: keyLabel(harness),
       detail:
         "Stored encrypted in WildBots and validated before saving. Never shown again after saving.",
     });
@@ -125,7 +130,13 @@ function buildMethodOptions(
       detail: `Read ${method?.defaultEnvVar ?? "an API key"} from the server environment (administrators only).`,
     });
   }
-  return options;
+  if (!forAssistant) return options;
+  const shared = forAssistant !== "personal";
+  return options.filter((option) => {
+    if ("forShared" in option) return option.forShared === shared;
+    if (option.source === "cli_login") return forAssistant !== "shared_fallback";
+    return !shared || canManageHousehold;
+  });
 }
 
 function defaultSourcesFor(harness: NativeHarnessKind): readonly CredentialSource[] {
@@ -147,9 +158,77 @@ function readStoredFlow(key: string): ProviderLoginFlow | undefined {
   }
 }
 
+function initialProvider(overview: ProviderAccountsOverview): NativeHarnessKind {
+  return (
+    overview.methods.find(
+      (method) => method.harness === "codex" || method.harness === "claude-code",
+    )?.harness ??
+    overview.methods[0]?.harness ??
+    "codex"
+  );
+}
+
+function connectable(overview: ProviderAccountsOverview, forAssistant?: AssistantScope) {
+  if (!forAssistant) return overview.methods;
+  return overview.methods.filter(
+    (method) =>
+      method.cliAvailable &&
+      buildMethodOptions(
+        method,
+        method.harness,
+        overview.canManageHousehold,
+        overview.signInAccounts,
+        forAssistant,
+      ).length,
+  );
+}
+
+function flowKey(
+  userId: string | undefined,
+  account: ProviderAccount | undefined,
+  harness: NativeHarnessKind,
+  forAssistant?: AssistantScope,
+) {
+  const target = forAssistant ? `${harness}:${forAssistant}` : harness;
+  return providerFlowStorageKey(userId, account?.id ?? target);
+}
+
+function persistFlow(next: ProviderLoginFlow | undefined, key: string) {
+  try {
+    if (next?.status === "pending") sessionStorage.setItem(key, JSON.stringify(next));
+    else sessionStorage.removeItem(key);
+  } catch {
+    /* Ignore sessionStorage unavailability in restricted browsing contexts. */
+  }
+}
+
+function restoredAccount(
+  flow: ProviderLoginFlow,
+  harness: NativeHarnessKind,
+  label: string,
+  method: ProviderMethodInfo | undefined,
+  forAssistant?: AssistantScope,
+): ProviderAccount {
+  const shared =
+    forAssistant === "shared_fallback" || (forAssistant === "shared" && !!method?.accountSignIn);
+  return {
+    id: flow.accountId,
+    label: label.trim() || harnessLabel(harness),
+    vendor: method?.vendor ?? PROVIDER_METHOD_DEFAULTS[harness].vendor,
+    harnesses: [harness],
+    source: "cli_login",
+    scope: shared ? "household" : "personal",
+    mine: !shared,
+    state: "connected",
+    usedBy: 0,
+    canManage: true,
+  };
+}
+
 export function ProviderConnectDialog({
   userId,
   harness: initialHarness,
+  forAssistant,
   existingAccount,
   onClose,
   onConnected,
@@ -158,6 +237,7 @@ export function ProviderConnectDialog({
   userId?: string | undefined;
   /** Pre-selected harness to connect (e.g. "codex" or "claude-code"). */
   harness?: NativeHarnessKind | undefined;
+  forAssistant?: AssistantScope;
   /** When re-authenticating an existing signed-out `cli_login` account. */
   existingAccount?: ProviderAccount | undefined;
   onClose: () => void;
@@ -180,7 +260,7 @@ export function ProviderConnectDialog({
   const [code, setCode] = useState("");
   const [sentFlowId, setSentFlowId] = useState("");
   const [envVar, setEnvVar] = useState("");
-  const flowStorageKey = providerFlowStorageKey(userId, existingAccount?.id ?? harness);
+  const flowStorageKey = flowKey(userId, existingAccount, harness, forAssistant);
   const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() =>
     readStoredFlow(flowStorageKey),
   );
@@ -193,17 +273,8 @@ export function ProviderConnectDialog({
     existingAccount,
   );
   const cancellingRef = useRef(false);
-  const persistFlow = (next: ProviderLoginFlow | undefined, key = flowStorageKey) => {
-    try {
-      if (next && next.status === "pending") {
-        sessionStorage.setItem(key, JSON.stringify(next));
-      } else {
-        sessionStorage.removeItem(key);
-      }
-    } catch {
-      /* Ignore sessionStorage unavailability in restricted browsing contexts. */
-    }
-  };
+  const saveFlow = (next: ProviderLoginFlow | undefined, key = flowStorageKey) =>
+    persistFlow(next, key);
   const onConnectedRef = useRef(onConnected);
   useInsertionEffect(() => {
     onConnectedRef.current = onConnected;
@@ -212,7 +283,7 @@ export function ProviderConnectDialog({
   const switchHarness = (nextHarness: NativeHarnessKind) => {
     setHarness(nextHarness);
     setHoldAutoSignIn(false);
-    setFlow(readStoredFlow(providerFlowStorageKey(userId, existingAccount?.id ?? nextHarness)));
+    setFlow(readStoredFlow(flowKey(userId, existingAccount, nextHarness, forAssistant)));
     setPendingAccount(existingAccount);
   };
 
@@ -234,14 +305,9 @@ export function ProviderConnectDialog({
         const targetHarness =
           initialHarness ??
           existingAccount?.harnesses[0] ??
-          result.methods.find((item) => item.harness === "codex" || item.harness === "claude-code")
-            ?.harness ??
-          result.methods[0]?.harness ??
-          "codex";
+          initialProvider({ ...result, methods: connectable(result, forAssistant) });
         setHarness(targetHarness);
-        setFlow(
-          readStoredFlow(providerFlowStorageKey(userId, existingAccount?.id ?? targetHarness)),
-        );
+        setFlow(readStoredFlow(flowKey(userId, existingAccount, targetHarness, forAssistant)));
         setPendingAccount(existingAccount);
       })
       .catch((cause: Error) => {
@@ -251,11 +317,20 @@ export function ProviderConnectDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [initialHarness, existingAccount, userId]);
+  }, [initialHarness, existingAccount, userId, forAssistant]);
 
   const method = overview?.methods.find((item) => item.harness === harness);
   const canManageHousehold = overview?.canManageHousehold ?? false;
-  const options = buildMethodOptions(method, harness, canManageHousehold, overview?.signInAccounts);
+  const options =
+    forAssistant && !method?.cliAvailable
+      ? []
+      : buildMethodOptions(
+          method,
+          harness,
+          canManageHousehold,
+          overview?.signInAccounts,
+          forAssistant,
+        );
   const noSubscriptionAccount = Boolean(
     overview?.signInAccounts &&
     method?.sources.includes("cli_login") &&
@@ -301,10 +376,10 @@ export function ProviderConnectDialog({
         if (controller.signal.aborted) return;
         setPendingAccount(existingAccount);
         if (next.status === "approved" || next.kind === "connected") {
-          persistFlow(undefined);
+          saveFlow(undefined);
           onConnectedRef.current({ ...existingAccount, state: "connected" });
         } else {
-          persistFlow(next);
+          saveFlow(next);
           setFlow(next);
         }
       })
@@ -332,7 +407,7 @@ export function ProviderConnectDialog({
           });
         } catch (cause) {
           if (!signal.aborted && cause instanceof ApiError && cause.status === 404) {
-            persistFlow(undefined);
+            saveFlow(undefined);
             setHoldAutoSignIn(true);
             setFlow(undefined);
             setError("This sign-in expired. Start again.");
@@ -345,25 +420,14 @@ export function ProviderConnectDialog({
         if (!next || typeof next.status !== "string") return;
         setFlow((prev) => {
           const merged = prev && prev.flowId === next.flowId ? { ...prev, ...next } : next;
-          persistFlow(merged.status === "pending" ? merged : undefined);
+          saveFlow(merged.status === "pending" ? merged : undefined);
           return merged;
         });
         if (next.status === "approved") {
-          persistFlow(undefined);
+          saveFlow(undefined);
           const resolved = pendingAccount
             ? { ...pendingAccount, state: "connected" as const }
-            : ({
-                id: next.accountId,
-                label: label.trim() || harnessLabel(harness),
-                vendor: method?.vendor ?? PROVIDER_METHOD_DEFAULTS[harness].vendor,
-                harnesses: [harness],
-                source: "cli_login",
-                scope: "personal",
-                mine: true,
-                state: "connected",
-                usedBy: 0,
-                canManage: true,
-              } satisfies ProviderAccount);
+            : restoredAccount(next, harness, label, method, forAssistant);
           onConnectedRef.current(resolved);
         }
       },
@@ -380,9 +444,16 @@ export function ProviderConnectDialog({
   };
 
   const effectiveScope: ProviderAccountScope =
-    selectedOption?.source === "cli_login" || !canManageHousehold ? "personal" : scope;
+    selectedOption?.source === "cli_login" || !canManageHousehold
+      ? "personal"
+      : forAssistant
+        ? forAssistant === "personal"
+          ? "personal"
+          : "household"
+        : scope;
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    event.stopPropagation();
     if (!selectedOption || busy) return;
     setBusy(true);
     setError("");
@@ -403,10 +474,10 @@ export function ProviderConnectDialog({
       setApiKey("");
       setPendingAccount(result.account);
       if (result.flow && result.flow.status === "pending") {
-        persistFlow(result.flow);
+        saveFlow(result.flow);
         setFlow(result.flow);
       } else if (result.account.state === "connected") {
-        persistFlow(undefined);
+        saveFlow(undefined);
         onConnectedRef.current(result.account);
       } else {
         setError(
@@ -423,6 +494,7 @@ export function ProviderConnectDialog({
 
   const sendCode = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
+    event.stopPropagation();
     if (!flow || busy || !code.trim()) return;
     setBusy(true);
     setError("");
@@ -433,7 +505,7 @@ export function ProviderConnectDialog({
       });
       setCode("");
       setSentFlowId(flow.flowId);
-      persistFlow(next);
+      saveFlow(next);
       setFlow(next);
     } catch (cause) {
       setError((cause as Error).message);
@@ -453,7 +525,7 @@ export function ProviderConnectDialog({
       });
       setPendingAccount(checked);
       if (checked.state === "connected") {
-        persistFlow(undefined);
+        saveFlow(undefined);
         setFlow(undefined);
         onConnectedRef.current(checked);
       } else {
@@ -482,22 +554,26 @@ export function ProviderConnectDialog({
     } finally {
       cancellingRef.current = false;
       setBusy(false);
-      persistFlow(undefined);
+      saveFlow(undefined);
       setFlow(undefined);
       onClose();
     }
   };
 
   const linkUrl = safeExternalUrl(flow?.url);
-  const selectableHarnesses = overview?.methods ?? [];
+  const selectableHarnesses = overview ? connectable(overview, forAssistant) : [];
   const visibleError = error || flowPoll.error;
 
   return (
     <Dialog
       className="provider-connect-dialog max-h-[min(680px,88dvh)] w-[min(480px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-line bg-raised p-0 text-ink"
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={(event) => {
+        event.stopPropagation();
+        onClose();
+      }}
       onCancel={(event) => {
+        event.stopPropagation();
         if (busy) event.preventDefault();
       }}
     >
@@ -678,7 +754,13 @@ export function ProviderConnectDialog({
                 </NativeSelect>
               </label>
             )}
-            {noSubscriptionAccount && (
+            {!loading && !options.length && (
+              <FormMessage tone="notice">
+                No connection method is available here. Ask a household admin to add a compatible
+                account.
+              </FormMessage>
+            )}
+            {noSubscriptionAccount && options.length > 0 && (
               <FormMessage tone="notice">
                 A subscription sign-in is not available for your assistants here yet. Ask whoever
                 runs the server, or use an API key.
@@ -724,11 +806,7 @@ export function ProviderConnectDialog({
             </div>
             {selectedOption?.source === "stored_key" && (
               <label>
-                {harness === "codex"
-                  ? "OpenAI API key"
-                  : harness === "claude-code"
-                    ? "Anthropic API key"
-                    : "API key"}
+                {keyLabel(harness)}
                 <Input
                   type="password"
                   required
@@ -772,7 +850,7 @@ export function ProviderConnectDialog({
                 onChange={(event) => setLabel(event.target.value)}
               />
             </label>
-            {canManageHousehold && selectedOption?.source !== "cli_login" && (
+            {canManageHousehold && !forAssistant && selectedOption?.source !== "cli_login" && (
               <label htmlFor={scopeId}>
                 Who can use this account
                 <NativeSelect

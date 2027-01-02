@@ -1,3 +1,4 @@
+import { speechServer, speechDelta, speechComplete } from "../helpers/realtime-speech.js";
 import { botFixture, conversationFixture } from "../helpers/runtime-fixtures.js";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
@@ -430,20 +431,10 @@ it.each(["ara", "eve"] as const)(
   "reads aloud with the OpenAI fallback voice when a bot's saved voice is Grok voice %s",
   async (grokVoice) => {
     const s = await setup();
-    const sentVoices: unknown[] = [];
+    const speech = await speechServer([speechDelta("test"), speechComplete]);
     const directVoice = createDirectVoiceService({
       apiKey: "sk-test-voice",
-      fetch: async (input, init) => {
-        const url =
-          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url !== "https://api.openai.com/v1/audio/speech")
-          throw new Error(`Unexpected fetch URL: ${url}`);
-        sentVoices.push(JSON.parse(typeof init?.body === "string" ? init.body : "{}").voice);
-        return new Response(Buffer.from("fallback-mp3"), {
-          status: 200,
-          headers: { "content-type": "audio/mpeg" },
-        });
-      },
+      baseUrl: speech.baseUrl,
     });
     s.synthesizeVoice.mockImplementation((botId, text) =>
       directVoice.synthesizeVoice(botId, text, s.store.presentations.voice(botId)),
@@ -457,10 +448,13 @@ it.each(["ara", "eve"] as const)(
       payload: { messageId: "reply" },
     });
     expect(response.statusCode).toBe(200);
-    expect(sentVoices).toEqual(["marin"]);
+    expect(speech.requests[0]?.body).toMatchObject({
+      response: { audio: { output: { voice: "marin" } } },
+    });
     const audio = await s.app.inject({ url: response.json().url, headers: s.first });
     expect(audio.statusCode).toBe(200);
-    expect(audio.body).toBe("fallback-mp3");
+    expect(audio.headers["content-type"]).toBe("audio/wav");
+    expect(audio.rawPayload.subarray(44).toString()).toBe("test");
   },
 );
 

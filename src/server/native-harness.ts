@@ -80,6 +80,7 @@ export function wildbotsServer(
     // `scheduled` is the session's origin: interactive chats pass false, routines pass true.
     open: ({ sessionKey, scheduled, mayAct, ownerOnly }) => {
       const session = mcp.createSessionSpec({
+        harness: bot.harness,
         botId: bot.id,
         ...(ownerId !== undefined ? { ownerId } : {}),
         shared: bot.shared,
@@ -141,11 +142,10 @@ export async function composeServerRuntime({
   const logStage = createStageLogger(delegatingLog);
   const activeDrivers =
     drivers ??
-    createDefaultHarnessDrivers(
-      config.nativeHarness.userIsolation !== undefined
-        ? { allowUserSwitch: config.nativeHarness.userIsolation }
-        : {},
-    );
+    createDefaultHarnessDrivers({
+      allowUserSwitch: config.nativeHarness.userIsolation === true,
+      opencode: { dataDir: join(config.nativeHarness.workspaceRoot, "opencode-data") },
+    });
   let macs: MacLinkRelay | undefined;
   const relay: MacLinkRelay = {
     invoke: async (request) => {
@@ -348,6 +348,8 @@ export async function composeServerRuntime({
       drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
       ...(accounts !== undefined ? { accounts } : {}),
+      fallback: config.nativeHarness.fallback,
+      media: { openaiConfigured: Boolean(openAiImageKey), xaiConfigured: grokAvailable },
       updater: createProviderUpdater(),
       log: delegatingLog,
       onSignedOut: signOutAlert({ store, config, drivers: activeDrivers, log: delegatingLog }),

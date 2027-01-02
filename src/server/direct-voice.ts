@@ -16,6 +16,7 @@ import {
   type VoiceTranscript,
 } from "../shared/voice.js";
 import { httpError } from "./http-error.js";
+import { synthesizeSpeech } from "./realtime-speech.js";
 import type { VoiceAudio } from "./voice.js";
 
 /**
@@ -50,8 +51,8 @@ export interface DirectVoiceService {
 
 export const DIRECT_VOICE_UNCONFIGURED = "Configure OPENAI_API_KEY to enable Live Talk and voice.";
 const DEFAULT_BASE_URL = "https://api.openai.com";
-const DEFAULT_STT_MODEL = "gpt-4o-mini-transcribe";
-const DEFAULT_TTS_MODEL = "gpt-4o-mini-tts";
+const DEFAULT_STT_MODEL = "gpt-transcribe";
+const DEFAULT_TTS_MODEL = "gpt-realtime-2.1-mini";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_SECRET_TTL = 600;
 const MAX_INSTRUCTIONS = 6000;
@@ -302,7 +303,6 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
         );
       const form = new FormData();
       form.append("model", sttModel);
-      form.append("response_format", "json");
       form.append(
         "file",
         new Blob([new Uint8Array(input.data)], { type: mime }),
@@ -325,30 +325,15 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
         throw httpError(400, "This reply is too long to read aloud. Ask for a shorter summary.");
       const chosen = isGrokTalkVoice(voice) ? DEFAULT_TALK_VOICE : voice;
       if (!isOpenAiTalkVoice(chosen)) throw httpError(400, "Choose one of the supported voices.");
-      const data = await call(
-        "/v1/audio/speech",
-        {
-          json: true,
-          body: JSON.stringify({ model: ttsModel, input, voice: chosen, response_format: "mp3" }),
-        },
-        async (response) => {
-          const declared = Number(response.headers.get("content-length"));
-          if (declared > MAX_VOICE_BYTES) {
-            await response.body?.cancel().catch(() => undefined);
-            return undefined;
-          }
-          return Buffer.from(await response.arrayBuffer());
-        },
-      );
-      if (!data?.length || data.length > MAX_VOICE_BYTES)
-        throw httpError(
-          502,
-          `OpenAI did not return a supported audio reply under ${formatBytes(MAX_VOICE_BYTES)}.`,
-          {
-            expose: true,
-          },
-        );
-      return { data, mime: "audio/mpeg", provider: "openai" };
+      const data = await synthesizeSpeech({
+        baseUrl,
+        apiKey,
+        model: ttsModel,
+        timeoutMs: options.timeoutMs ?? 50_000,
+        voice: chosen,
+        text: input,
+      });
+      return { data, mime: "audio/wav", provider: "openai" };
     },
   };
 }

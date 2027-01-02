@@ -31,6 +31,7 @@ extension BotSettingsView {
   /// Whether the assistant's own fields can be sent: creation, or the PATCH step of Save changes.
   var canSave: Bool {
     store.supports(.botConfiguration) && store.householdReachable && nameReady
+      && !form.introducesDuplicate(comparedTo: savedForm)
       && !form.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && Utf16Limit.fits(form.instructions, SettingsLimits.instructions)
   }
@@ -142,10 +143,8 @@ extension BotSettingsView {
         do {
           if form != savedForm {
             let sent = form
-            var value = sent
+            var value = sent.patch(from: savedForm)
             value.confirmModel = confirmed
-            // On a new server, sending the harness starts a fresh session, so it goes only when it changed.
-            if sent.harness == savedForm.harness { value.harness = nil }
             if personal { value.confirmPrivate = true }
             if mainCleared { value.confirmMainCleared = true }
             let _: Bot = try await save.api.write("/bots/\(APIClient.component(bot.id))", value, method: "PATCH")
@@ -205,6 +204,8 @@ extension BotSettingsView {
         guard store.scope == startedScope, store.api === api else { return }
         detailState = .loaded(ObjectIdentifier(api))
         createdBot = created
+        fallbackDefault = created.fallbackDefault
+        fallbackCount = created.fallbackCount
         keepMessages = true
         path = [.section(.profile)]
         avatarFailure = "\(created.name) was created, but its avatar wasn't saved yet."

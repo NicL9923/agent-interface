@@ -33,6 +33,9 @@
         "source": "cli_login",
         "state": "connected"
       },
+      "fallbacks": null,
+      "fallbackDefault": null,
+      "fallbackCount": 0,
       "avatar": {
         "mode": "geometric",
         "shape": "fox",

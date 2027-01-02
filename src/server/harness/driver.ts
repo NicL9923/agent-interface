@@ -631,7 +631,7 @@ export interface HarnessSession {
 export const BACKGROUND_HOLD_MS = 30 * 60_000;
 
 /**
- * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi, Antigravity).
+ * Contract for one wrapped agent harness.
  * Pattern adapted from pingdotgg/t3code (MIT License, Copyright (c) 2026 T3 Tools Inc.).
  */
 export interface HarnessDriver {

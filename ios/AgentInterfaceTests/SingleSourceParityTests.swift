@@ -330,7 +330,7 @@ import XCTest
     XCTAssertFalse(Harness.supportsIsolatedCliLogin("pi"))
     XCTAssertTrue(Harness.supportsIsolatedCliLogin("codex"))
     XCTAssertTrue(Harness.supportsIsolatedCliLogin("claude-code"))
-    XCTAssertTrue(Harness.supportsIsolatedCliLogin("grok"))
+    XCTAssertFalse(Harness.supportsIsolatedCliLogin("grok"))
   }
 
   func testSharedLimitsMatchVectors() throws {

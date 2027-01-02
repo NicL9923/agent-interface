@@ -94,6 +94,7 @@ struct RootView: View {
     }) {
       QuickSwitcher(choose: go).appStore(store).coveringChat(store)
     }
+    .modifier(ProviderUpdatesWatch())
     .homeSignals(haptic: store.haptic, command: store.keyboardCommand, run: run)
     .modifier(sheets)
     #if DEBUG
@@ -644,6 +645,7 @@ struct BotListView: View {
   @State private var ignoringFocus = false
   @State private var signOutConfirm = false
   @State private var choosingMain = false
+  @State private var reviewingUpdates = false
   /// Why each stopped assistant stopped.
   @State private var reasons = HomeReasons()
   private var pinnedMinimum: CGFloat { sizeClass == .compact ? pinColumn : pinColumn * 0.76 }
@@ -658,6 +660,9 @@ struct BotListView: View {
       VStack(alignment: .leading, spacing: 20) {
         if let notice = store.notice {
           NoticeBanner(message: notice) { store.notice = nil }.accessibilityIdentifier("homeNotice")
+        }
+        if store.canUpdateProviders, let banner = store.providerUpdates?.banner {
+          ProviderUpdatesBanner(title: banner) { reviewingUpdates = true }
         }
         NotificationOnboardingCard()
         if store.sessionExpired {
@@ -727,6 +732,7 @@ struct BotListView: View {
     // Saving the offline library waits while home is dragged or decelerating.
     .modifier(OfflineWritesWaitForScroll())
     .background(homeBackground).accessibilityIdentifier("assistantHome")
+      .sheet(isPresented: $reviewingUpdates) { ProviderUpdatesSheet().appStore(store) }
       .sheet(isPresented: $choosingMain) { MainAssistantPicker().id(store.scope).appStore(store) }
       .navigationTitle("Your assistants").navigationBarTitleDisplayMode(.inline).homeTitleHidden()
       .legacyToolbarBackground(homeBackground)

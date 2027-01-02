@@ -65,6 +65,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.unavailableBots, ["archive"])
     },
     "bootstrap": check(Bootstrap.self) {
+      XCTAssertEqual($0.canManageHousehold, true)
       XCTAssertEqual($0.bots.map(\.id), ["archive", "garden", "household"])
       XCTAssertEqual($0.bots.map(\.activity), [.idle, .blocked, .working])
       XCTAssertEqual($0.bots.map(\.avatar?.mode), [.portrait, .geometric, .geometric])
@@ -75,7 +76,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.preferences.notifications?.batchMinutes, 15); XCTAssertEqual($0.preferences.sections.first?.botIds, ["household", "garden"])
       XCTAssertEqual($0[capability: .avatarMetadata]?.supported, false)
       XCTAssertEqual($0[capability: .liveVoice]?.supported, true)
-      XCTAssertEqual($0[capability: .imageGeneration]?.supported, false); XCTAssertNotNil($0[capability: .imageGeneration]?.reason)
+      XCTAssertEqual($0[capability: .imageGeneration]?.supported, true); XCTAssertNil($0[capability: .imageGeneration]?.reason)
       XCTAssertEqual(Set($0.capabilities.keys), Set(CapabilityKey.allCases.map(\.rawValue)), "CapabilityKey must list exactly the names the server reports")
       XCTAssertTrue($0.connection.connected); XCTAssertEqual($0.connection.code, "ready")
       XCTAssertFalse($0.servedFromCache)
@@ -105,6 +106,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.id, "household"); XCTAssertEqual($0.harness, "claude-code")
       XCTAssertEqual($0.availableMcpServers, ["calendar"]); XCTAssertEqual($0.enabledMcpServers, ["calendar"])
       XCTAssertEqual($0.voice, "sage")
+      XCTAssertEqual($0.fallbacks?.targets.first, FallbackTarget(harness: "opencode", provider: "openrouter",
+        model: "deepseek/deepseek-v4.1-flash", credentialId: "cred-openrouter"))
+      XCTAssertEqual($0.fallbackCount, 0)
+      XCTAssertNotNil($0.fallbackDefault)
+      XCTAssertNil($0.fallbackDefault?.choice)
     },
     "bot-draft": check(SavedDraft?.self) { XCTAssertEqual($0?.text, "Add basil"); XCTAssertEqual($0?.revision, 2); XCTAssertEqual($0?.reason, "edit") },
     "bot-draft-conflict": check(DraftConflict.self) { XCTAssertEqual($0.draft.revision, 2); XCTAssertEqual($0.draft.sentRevision, 1) },
@@ -403,6 +409,33 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.methods.first?.update?.updateAvailable, true)
       XCTAssertEqual($0.methods.first?.update?.canUpdate, true)
       XCTAssertEqual($0.methods.last?.update?.updateAvailable, false)
+      XCTAssertEqual($0.methods.first?.capabilities?.imageInput, true)
+      XCTAssertEqual($0.methods.first?.capabilities?.nativeImages, "image_generation")
+      XCTAssertEqual($0.methods.first?.capabilities?.steering, true)
+      XCTAssertEqual($0.methods.first?.capabilities?.resume, true)
+      XCTAssertEqual($0.routing?.openaiConfigured, true)
+      XCTAssertEqual($0.routing?.xaiConfigured, false)
+      XCTAssertEqual($0.routing?.images, .preferNative)
+      XCTAssertEqual($0.routing?.fallbacks, .serverDefault)
+      XCTAssertNil($0.routing?.serverDefault.choice)
+    },
+    "provider-routing": check(HouseholdRouting.self, request: "PATCH /api/provider-accounts/routing") {
+      XCTAssertEqual($0.images, .nativeOnly)
+      XCTAssertEqual($0.fallbacks.targets.map(\.harness), ["opencode"])
+      XCTAssertEqual($0.fallbacks.targets.first?.provider, "openrouter")
+      XCTAssertEqual($0.fallbacks.targets.first?.credentialId, "router-household")
+      XCTAssertEqual($0.fallbacks.targets.first?.model, "deepseek/deepseek-v4.1-flash-1214")
+      XCTAssertNil($0.serverDefault.choice)
+    },
+    "provider-updates": check(ProviderUpdates.self, request: "GET /api/provider-accounts/updates") {
+      XCTAssertEqual($0.available.map(\.harness), ["codex"])
+      XCTAssertFalse($0.running)
+      XCTAssertNil($0.batch)
+    },
+    "provider-updates-start": check(ProviderUpdates.self, request: "POST /api/provider-accounts/updates") {
+      XCTAssertTrue($0.running)
+      XCTAssertEqual($0.batch?.items.first?.harness, "codex")
+      XCTAssertEqual($0.batch?.items.first?.state, .running)
     },
     "provider-update": check(ProviderUpdateResult.self) {
       XCTAssertEqual($0.message, "Updated Codex to v0.120.0.")

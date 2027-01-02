@@ -2,6 +2,7 @@ import {
   NATIVE_HARNESS_KINDS,
   type CredentialHealthState,
   type CredentialSource,
+  type FallbackTarget,
 } from "./harness.js";
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
@@ -389,6 +390,9 @@ export interface HarnessOption {
   reason?: string;
 }
 export interface Bot {
+  fallbacks?: FallbackTarget[] | null;
+  fallbackCount?: number;
+  fallbackDefault?: Omit<FallbackTarget, "credentialId"> | null;
   id: string;
   name: string;
   /**
@@ -441,6 +445,8 @@ export const botIdFor = (name: string) =>
 /** Whether a string is a safe canonical assistant ID (path-safe single segment). */
 export const validBotId = (id: string) => /^[a-z0-9_-]+$/.test(id) && !/\s/.test(id);
 export interface BotInput {
+  /** Omit to preserve, null to inherit, [] to disable, otherwise try these in order. */
+  fallbacks?: FallbackTarget[] | null;
   confirmModel?: boolean;
   name: string;
   description?: string;
@@ -708,6 +714,7 @@ export interface WidgetActivity {
   approvalTitles: Record<string, string>;
 }
 export interface Bootstrap {
+  canManageHousehold?: boolean;
   widgetActivity?: WidgetActivity;
   user: User;
   household: User[];

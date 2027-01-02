@@ -31,6 +31,15 @@ export const botsAndUploadsDomain: ContractDomain = {
     await seedBotsAndMessages(ctx);
     await ctx.record("bot-avatar", "PUT", "/api/bots/household/avatar", HOUSEHOLD_AVATAR);
     await ctx.record("bot-voice", "PUT", "/api/bots/household/voice", { voice: "sage" });
+    ctx.store.managedBots.upsertCredential({
+      id: "cred-openrouter",
+      label: "OpenRouter",
+      kind: "api_key",
+      vendor: "openrouter",
+      source: "host_env",
+      envVar: "OPENROUTER_API_KEY",
+      allowedHarnesses: ["opencode"],
+    });
     await ctx.record("bot-update", "PATCH", "/api/bots/household", {
       confirmModel: true,
       name: "Household",
@@ -38,6 +47,14 @@ export const botsAndUploadsDomain: ContractDomain = {
       instructions: "Be concise.",
       model: "claude-sonnet",
       provider: "anthropic",
+      fallbacks: [
+        {
+          harness: "opencode",
+          provider: "openrouter",
+          model: "deepseek/deepseek-v4.1-flash",
+          credentialId: "cred-openrouter",
+        },
+      ],
       enabledMcpServers: ["calendar"],
       shared: true,
     });

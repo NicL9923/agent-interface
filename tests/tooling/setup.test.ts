@@ -451,3 +451,25 @@ describe("host-local connection setup", () => {
     ).toThrow(/WILDBOTS_FALLBACK_HARNESS/);
   });
 });
+
+it("explicitly enables the OpenCode default with a stored key even without a host OpenRouter key", () => {
+  const base = { APP_DATABASE: "/srv/app.sqlite", WILDBOTS_FALLBACK_HARNESS: "OpenCode" };
+  const fallback = {
+    harness: "opencode",
+    model: "deepseek/deepseek-v4.1-flash",
+    provider: "openrouter",
+  };
+  expect(
+    loadConfig({ ...base, WILDBOTS_FALLBACK_ENABLED: "true" }).nativeHarness?.fallback,
+  ).toEqual(fallback);
+  expect(
+    loadConfig({ ...base, WILDBOTS_FALLBACK_CREDENTIAL: "saved" }).nativeHarness?.fallback,
+  ).toEqual({ ...fallback, credentialId: "saved" });
+  expect(
+    loadConfig({
+      ...base,
+      WILDBOTS_FALLBACK_CREDENTIAL: "saved",
+      WILDBOTS_FALLBACK_ENABLED: "false",
+    }).nativeHarness?.fallback,
+  ).toBeUndefined();
+});

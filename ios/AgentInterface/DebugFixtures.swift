@@ -630,8 +630,14 @@
     static let currentRevision = "3f9c2a71b0d4e8f6a5c3b2d1e0f9a8b7c6d5e4f3"
     nonisolated(unsafe) static var preferencesFailures = ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_PREFERENCES_FAILURE"] == "1" ? 1 : 0
     nonisolated(unsafe) static var inference: [String: Any] = ["reasoning": "medium", "speed": "normal"]
+    nonisolated(unsafe) static var savedFallbacks: [[String: String]]?
+    nonisolated(unsafe) static var routing: [String: Any] = [
+      "images": "prefer_native", "fallbacks": NSNull(), "serverDefault": NSNull(),
+      "openaiConfigured": true, "xaiConfigured": false,
+    ]
     nonisolated(unsafe) static var ranchModel = (provider: "openrouter", model: "configured-model")
     nonisolated(unsafe) static var providerCliUpdated = false
+    nonisolated(unsafe) static var providerBatchStarted = false
     /// Fixed, so opening the unread chat reads it until a newer reply arrives.
     static let personalReplyAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-600))
     // Immutable JSON, read only by requests while FixtureProtocol.lock is held.
@@ -936,6 +942,7 @@
         }
         object = [
           "user": Self.user,
+          "canManageHousehold": ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_PROVIDER_UPDATES"] == "1",
           "channels": Self.channels,
           "household": [
             Self.user,
@@ -1651,6 +1658,8 @@
         detail["availableMcpServers"] = ["existing-calendar", "household-files"]
         detail["enabledTools"] = ["terminal"]
         detail["enabledSkills"] = []
+        detail["fallbacks"] = Self.savedFallbacks as Any? ?? NSNull()
+        detail["fallbackDefault"] = NSNull()
         object = detail
         if Self.detailFailures > 0 {
           Self.detailFailures -= 1; status = 503; object = ["error": "Fixture settings unavailable"]
@@ -1679,7 +1688,14 @@
         } else { object = ["available": false, "devices": []] }
       } else if path == "/api/auth/logout", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_FAILED_LOGOUT"] == "1" {
         status = 503; object = ["error": "Sign-out unavailable"]
-      } else if path == "/api/provider-accounts" {
+      } else if path == "/api/provider-accounts/routing", method == "PATCH" {
+        Self.routing.merge(body) { _, value in value }
+        object = Self.routing
+      } else if path == "/api/provider-accounts" || path == "/api/provider-accounts/updates" {
+        if path == "/api/provider-accounts/updates" {
+          if method == "POST" { Self.providerBatchStarted = true }
+          else if Self.providerBatchStarted { Self.providerCliUpdated = true }
+        }
         let codexVersion = Self.providerCliUpdated ? "0.120.0" : "0.119.0"
         let codexUpdate: [String: Any] = [
           "latestVersion": "0.120.0",
@@ -1695,7 +1711,20 @@
         ]
         object = [
           "canManageHousehold": true,
+          "routing": Self.routing,
           "accounts": [
+            [
+              "id": "fixture-router",
+              "label": "Ranch OpenRouter",
+              "vendor": "openrouter",
+              "harnesses": ["opencode"],
+              "source": "stored_key",
+              "scope": "household",
+              "mine": false,
+              "state": "connected",
+              "usedBy": 0,
+              "canManage": true,
+            ],
             [
               "id": "fixture-codex",
               "label": "Household Codex",
@@ -1712,6 +1741,14 @@
             ],
           ],
           "methods": [
+            [
+              "harness": "opencode",
+              "displayName": "OpenCode",
+              "capabilities": ["mcp": true, "imageInput": true, "reasoning": false, "speed": false],
+              "vendor": "openrouter",
+              "cliAvailable": true,
+              "sources": ["stored_key", "host_env"],
+            ],
             [
               "harness": "codex",
               "displayName": "Codex",
@@ -1735,6 +1772,16 @@
             ],
           ],
         ]
+        if path == "/api/provider-accounts/updates", let overview = object as? [String: Any] {
+          var response = ["methods": overview["methods"]!]
+          if Self.providerBatchStarted {
+            let item = Self.providerCliUpdated
+              ? ["harness": "codex", "state": "succeeded", "message": "Updated Codex to v0.120.0."]
+              : ["harness": "codex", "state": "running"]
+            response["batch"] = ["id": "fixture", "items": [item]] as [String: Any]
+          }
+          object = response
+        }
       } else if path == "/api/provider-accounts/providers/codex/update", method == "POST" {
         Self.providerCliUpdated = true
         object = [
@@ -1762,6 +1809,16 @@
           status = 503; object = ["error": Self.designFixture?["catalogError"] ?? "Models could not be loaded."]
         } else if let catalog = Self.designFixture?["catalog"] as? [String: Any] {
           object = catalog
+        } else if URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+          where: { $0.name == "credentialId" && $0.value == "fixture-router" }) == true {
+          object = ["providers": [[
+            "id": "openrouter", "name": "OpenRouter", "harness": "opencode", "authenticated": true,
+            "connection": ["state": "connected", "accountId": "fixture-router", "accountLabel": "Ranch OpenRouter"],
+            "models": [
+              ["id": "deepseek/deepseek-v4.1-flash", "name": "DeepSeek Flash", "available": true],
+              ["id": "z-ai/glm-5.3-flash", "name": "GLM Flash", "available": true],
+            ],
+          ]]]
         } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MULTI_PROVIDER"] == "1" {
           object = [
             "provider": "openrouter",
@@ -1803,6 +1860,7 @@
         }
         if request.url!.lastPathComponent == "ranch", let model = body["model"] as? String {
           Self.ranchModel = (body["provider"] as? String ?? Self.ranchModel.provider, model)
+          if let fallbacks = body["fallbacks"] { Self.savedFallbacks = fallbacks as? [[String: String]] }
         }
         var bot = body
         bot["id"] = request.url!.lastPathComponent

@@ -6,6 +6,7 @@ import {
   type TopicChannel,
 } from "../shared/channels.js";
 import { assistantNameMessage, InvalidInput } from "../shared/errors.js";
+import { sameFallbackModel } from "../shared/harness.js";
 import { mainEligible } from "../shared/main-assistant.js";
 import { botIdFor, type Bot, type BotInput, type Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
@@ -155,6 +156,9 @@ export function installChannelRoutes(
           model: mainDetail.model,
           ...(mainDetail.provider !== undefined ? { provider: mainDetail.provider } : {}),
           ...(mainDetail.harness !== undefined ? { harness: mainDetail.harness } : {}),
+          ...(mainDetail.fallbacks
+            ? { fallbacks: mainDetail.fallbacks.filter((t) => !sameFallbackModel(t, mainDetail)) }
+            : {}),
           ...(mainDetail.credential?.id ? { credentialId: mainDetail.credential.id } : {}),
           ...(mainDetail.enabledMcpServers !== undefined
             ? { enabledMcpServers: mainDetail.enabledMcpServers }

@@ -402,6 +402,9 @@ struct Bot: Codable, Identifiable, Equatable {
   /// Capabilities that differ from the bootstrap's for this bot's harness, keyed by raw name like
   /// `Bootstrap.capabilities`. Absent means the bootstrap's apply.
   var capabilities: [String: Capability]? = nil
+  var fallbacks: FallbackSelection? = nil
+  var fallbackDefault: ReportedFallback? = nil
+  var fallbackCount: Int? = nil
 }
 
 /// The newest message in an assistant's canonical conversation, for list and widget previews.
@@ -427,6 +430,7 @@ struct BotInput: Encodable, Equatable {
   /// sends it; on a new server, sending it starts a fresh session. An older server ignores it.
   var harness: String?
   var credentialId: String?
+  var fallbacks: FallbackSelection?
   init(bot: Bot? = nil, fallback: Bot? = nil, newPersonal: Bool = false) {
     name = bot?.name ?? ""
     description = bot?.description ?? ""
@@ -506,6 +510,7 @@ struct WidgetLiveMetadata: Codable, Equatable, Sendable {
 struct Bootstrap: Codable, Equatable {
   var widgetActivity: WidgetLiveMetadata? = nil
   var user: Member
+  var canManageHousehold: Bool? = nil
   var household: [Member]
   var preferences: Preferences
   var bots: [Bot]

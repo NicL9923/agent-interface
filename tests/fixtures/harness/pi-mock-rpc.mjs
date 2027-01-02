@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fake `pi` CLI for tests/drivers/harness-pi-driver.test.ts. It speaks the documented `pi --mode rpc`
-// protocol (Pi docs/rpc.md, v0.79) over real stdio: LF-delimited JSON, responses echo the
+// protocol (Pi docs/rpc.md) over real stdio: LF-delimited JSON, responses echo the
 // request `id`, events carry none, and extension dialogs block until an `extension_ui_response`.
 //
 // Environment:
@@ -83,7 +83,20 @@ function runRpc() {
     sessionFile ??= path.join(process.env.PI_MOCK_SESSION_DIR ?? process.cwd(), `session-${process.pid}.jsonl`);
     writeFileSync(sessionFile, JSON.stringify({ model, thinkingLevel }));
   }
-  const fullModel = () => ({ ...model, name: model.id, reasoning: true, contextWindow: 200_000 });
+  const thinking = {
+    "gemini-2.5-flash": { reasoning: true, thinkingLevelMap: { off: null, minimal: null, medium: null } },
+    "claude-sonnet-4-5": { reasoning: true },
+    extended: { reasoning: true, thinkingLevelMap: { xhigh: "extra", max: "max" } },
+    limited: { reasoning: true, thinkingLevelMap: { xhigh: "extra", max: null } },
+    "llama3.1": { reasoning: false },
+  };
+  const fullModel = () => ({
+    ...model,
+    name: model.id,
+    reasoning: true,
+    ...thinking[model.id],
+    contextWindow: 200_000,
+  });
 
   // Writes split every record into byte chunks, cutting through multi-byte UTF-8 sequences.
   const outQueue = [];
@@ -381,8 +394,10 @@ function runRpc() {
             { provider: "openrouter", id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro" },
             { provider: "google", id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
             { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+            { provider: "anthropic", id: "extended" },
+            { provider: "anthropic", id: "limited" },
             { provider: "ollama", id: "llama3.1" },
-          ],
+          ].map((entry) => ({ ...entry, ...thinking[entry.id] })),
         });
         return;
       case "set_model":

@@ -64,7 +64,8 @@ async function serve() {
   let deaf = false;
 let pendingClientRequest;
   let contractAnswer;
-  let authenticated = scenario !== "headless-auth";
+  const keyChallenge = scenario === "key-challenge";
+  let authenticated = !keyChallenge && scenario !== "headless-auth";
   const modelState = () => ({ currentModelId, availableModels: models });
   const modelConfig = () => ({
     id: "model",
@@ -134,16 +135,15 @@ let pendingClientRequest;
           protocolVersion: scenario === "bad-version" ? 99 : 1,
           agentInfo: { name: "grok", version: "1.0.92" },
           agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
-          authMethods: scenario === "headless-auth" ? [{ id: "cached_token", type: "agent" }] : [],
+          authMethods: scenario === "both-auth" || keyChallenge ? [{id:"xai.api_key"},{id:"cached_token"}] : scenario === "headless-auth" ? [{ id: "cached_token", type: "agent" }] : [],
           _meta:
             scenario === "catalog-fallback"
               ? {}
-              : { modelState: modelState(), defaultAuthMethodId: "cached_token" },
+              : { modelState: modelState(), defaultAuthMethodId: keyChallenge ? "xai.api_key" : "cached_token" },
         };
         break;
       case "authenticate":
-        assert.equal(scenario, "headless-auth");
-        assert.equal(params.methodId, "cached_token");
+        assert.equal(params.methodId, scenario === "both-auth" || keyChallenge ? "xai.api_key" : "cached_token");
         authenticated = true;
         result = {};
         break;

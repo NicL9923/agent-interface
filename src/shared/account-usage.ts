@@ -99,6 +99,7 @@ export function harnessProvider(harness: string, vendor?: string): string {
   if (harness === "claude-code" || harness === "claude") return "anthropic";
   if (harness === "grok") return "xai";
   if (harness === "antigravity" || harness === "agy") return "antigravity";
+  if (harness === "opencode") return "openrouter";
   if (harness === "pi") return vendor && vendor !== "custom" ? vendor : "pi";
   return vendor && vendor !== "custom" ? vendor : harness;
 }

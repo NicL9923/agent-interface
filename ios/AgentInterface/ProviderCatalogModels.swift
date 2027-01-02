@@ -123,6 +123,7 @@ struct ProviderMethodInfo: Decodable, Identifiable, Equatable, Sendable {
   /// Under isolation, whether this CLI can sign in to an assistant account from here.
   var accountSignIn: Bool? = nil
   var update: ProviderUpdateInfo? = nil
+  var capabilities: ProviderCapabilities? = nil
   var id: String { harness }
 }
 
@@ -137,6 +138,7 @@ struct ProviderAccountsOverview: Decodable, Equatable, Sendable {
   var canManageHousehold: Bool
   /// Present when assistants run as their own accounts on the server, so CLI sign-ins go there.
   var signInAccounts: ProviderSignInAccounts? = nil
+  var routing: HouseholdRouting? = nil
 }
 
 struct ProviderSignInAccounts: Decodable, Equatable, Sendable {
@@ -176,4 +178,65 @@ struct ProviderLoginFlow: Decodable, Equatable {
 struct CreateProviderAccountResponse: Decodable {
   var account: ProviderAccount
   var flow: ProviderLoginFlow? = nil
+}
+
+struct ProviderCapabilities: Decodable, Equatable, Sendable {
+  let mcp: Bool
+  let imageInput: Bool
+  let reasoning: Bool
+  let speed: Bool
+  let nativeImages: String?
+  let nativeVideo: String?
+  let steering: Bool?
+  let resume: Bool?
+}
+
+enum ImageRouting: String, Codable, CaseIterable {
+  case preferNative = "prefer_native"
+  case nativeOnly = "native_only"
+  case openai
+
+  var title: String {
+    switch self {
+    case .preferNative: "Prefer native tools"
+    case .nativeOnly: "Native tools only"
+    case .openai: "Prefer OpenAI API"
+    }
+  }
+
+  var detail: String {
+    switch self {
+    case .preferNative: "Use native image tools when available. Otherwise, use the separately billed OpenAI API if configured."
+    case .nativeOnly: "Only the harness's own image tools are available. WildBots won't offer its OpenAI image tool."
+    case .openai: "Prefer the separately billed OpenAI API for image generation."
+    }
+  }
+}
+
+struct HouseholdRouting: Decodable, Equatable, Sendable {
+  var fallbacks: FallbackSelection
+  let serverDefault: ReportedFallback
+  var images: ImageRouting
+  let openaiConfigured: Bool
+  let xaiConfigured: Bool
+
+  var summary: String {
+    let first = fallbacks == .serverDefault ? serverDefault.choice : fallbacks.targets.first?.choice
+    guard let first else { return "Fallbacks off" }
+    let more = fallbacks.targets.count - 1
+    let suffix = more > 0 ? " and \(more) more" : ""
+    return "Fallback · \(first.harness.map(Harness.label) ?? first.provider) · \(ModelNames.format(first.model))\(suffix)"
+  }
+}
+
+/// Only changed fields are sent so editing images cannot overwrite an updated fallback order.
+struct RoutingPatch: Encodable {
+  let fallbacks: FallbackSelection?
+  let images: ImageRouting?
+
+  init(saved: HouseholdRouting, fallbacks: FallbackSelection?, images: ImageRouting) {
+    self.fallbacks = fallbacks == saved.fallbacks ? nil : fallbacks
+    self.images = images == saved.images ? nil : images
+  }
+  var isEmpty: Bool { fallbacks == nil && images == nil }
 }

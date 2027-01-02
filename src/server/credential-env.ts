@@ -151,6 +151,8 @@ export function resolveCredentialEnv(
     const account = deps.loginAccount?.(credential.id);
     // The account's own default home: no variable may point the CLI back at the server's.
     if (account) return { unset: home ? [...unset, home] : unset, osUser: account };
+    if (!home && credential.useHostHome === false)
+      throw new Conflict("Reconnect this account with a supported CLI sign-in.", "not_configured");
     if (!home || !usesIsolatedHome(credential, harness)) return { unset };
     return {
       env: { [home]: isolatedAuthHome(deps.authRoot, credential.id, harness) },

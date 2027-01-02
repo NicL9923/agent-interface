@@ -22,6 +22,7 @@ export const HARNESS_BINARIES: Readonly<Record<NativeHarnessKind, string>> = {
   "claude-code": "claude",
   grok: "grok",
   pi: "pi",
+  opencode: "opencode",
 };
 
 export type DoctorCheckStatus = "pass" | "warn" | "fail";

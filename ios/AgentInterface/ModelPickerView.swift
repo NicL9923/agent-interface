@@ -51,6 +51,8 @@ struct ModelCatalogSections: View {
   var selection: ModelChoice
   var disabled = false
   var onConnect: ((String) -> Void)? = nil
+  var fallbackAccount: FallbackAccount? = nil
+  var excluded: [ModelChoice] = []
   var choose: (ModelChoice, ModelProviderInfo?) -> Void
   @Environment(AppStore.self) private var store
   @State private var providers: [ModelProviderInfo] = []
@@ -180,7 +182,8 @@ struct ModelCatalogSections: View {
     }
     if !loading && error == nil && (providers.isEmpty || (!query.isEmpty && shown.visibleProviders.isEmpty)) {
       Section {
-        Text(query.isEmpty ? ModelPickerRules.noModelsReported : "No models match your search.").foregroundStyle(Palette.muted)
+        let empty = fallbackAccount == nil ? ModelPickerRules.noModelsReported : "No connected models for this account. Choose another account or retry."
+        Text(query.isEmpty ? empty : "No models match your search.").foregroundStyle(Palette.muted)
         if providers.isEmpty {
           Button("Retry loading models") { Task { await load(refresh: true) } }
           if let onConnect {
@@ -266,7 +269,8 @@ struct ModelCatalogSections: View {
     let selected = selection.model == model.id && provider.matches(selection, fallbackHarness: currentHarness)
     let favorite = favorites.first { $0.model == model.id && provider.matches($0) }
     let crossHarness = currentHarness != nil && provider.harness != nil && provider.harness != currentHarness
-    let rowDisabled = disabled || !model.available || (crossHarness && crossHarnessDisabled)
+    let duplicate = excluded.contains { $0.harness == provider.harness && $0.model == model.id }
+    let rowDisabled = disabled || !model.available || duplicate || (crossHarness && crossHarnessDisabled)
     let controls = HStack(spacing: 8) {
       Button { choose(choice, provider) } label: {
         HStack {
@@ -295,19 +299,20 @@ struct ModelCatalogSections: View {
       }.buttonStyle(.borderless).disabled(ModelPickerRules.starDisabled(saving: savingFavorite, favoriteCount: favorites.count, isFavorite: favorite != nil))
         .accessibilityLabel("\(favorite == nil ? "Add" : "Remove") \(model.name) \(favorite == nil ? "to" : "from") favorites")
     }
-    if model.available { controls }
+    if model.available && !duplicate { controls }
     else {
       VStack(alignment: .leading, spacing: 4) {
         controls
-        Text(model.unavailableReason ?? "Check provider credentials to use this model").font(.footnote).foregroundStyle(Palette.muted)
+        let reason = duplicate ? "Already selected for this assistant" : model.unavailableReason ?? "Check provider credentials to use this model"
+        Text(reason).font(.footnote).foregroundStyle(Palette.muted)
       }
     }
   }
   private func applyCatalog(_ catalog: ModelCatalog) {
-    providers = catalog.providers
-    let older = Dictionary(catalog.providers.map { ($0.sectionKey, ModelLineage.older(in: $0.models)) }, uniquingKeysWith: { _, latest in latest })
+    providers = fallbackAccount.map { catalog.providers.filter($0.permits) } ?? catalog.providers
+    let older = Dictionary(providers.map { ($0.sectionKey, ModelLineage.older(in: $0.models)) }, uniquingKeysWith: { _, latest in latest })
     olderByProvider = older
-    if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
+    if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) ?? (fallbackAccount != nil ? providers.first : nil) {
       expanded.insert(selected.sectionKey)
       // A saved model that is itself older opens its provider's older models, so it is seen among its family.
       if ModelPickerRules.olderStartsExpanded(older: older[selected.sectionKey] ?? [], selectedModel: selection.model) {
@@ -317,19 +322,20 @@ struct ModelCatalogSections: View {
   }
   private func load(refresh: Bool = false) async {
     guard store.api != nil else { return }
-    let cached = store.cachedModelCatalog(botId: botId, scopeAll: scopeAll, shared: shared)
+    let cached = fallbackAccount == nil ? store.cachedModelCatalog(botId: botId, scopeAll: scopeAll, shared: shared) : nil
     if let cached, !refresh {
       applyCatalog(cached)
     }
     let generation = catalogLoad.begin(hasCached: cached != nil, refresh: refresh)
-    let path = store.modelCatalogPath(botId: botId, scopeAll: scopeAll, shared: shared, refresh: refresh)
+    let path = store.modelCatalogPath(botId: botId, scopeAll: scopeAll, harness: fallbackAccount?.harness,
+      credentialId: fallbackAccount?.account.id, shared: shared, refresh: refresh)
     // A stale answer leaves the newer load's state and data untouched.
     switch await store.attempt(current: { catalogLoad.generation == generation }, { (context) -> ModelCatalog in
       try await context.api.get(path)
     }) {
     case .success(let catalog)?:
       guard catalogLoad.succeed(generation: generation) else { return }
-      store.setCachedModelCatalog(catalog, botId: botId, scopeAll: scopeAll, shared: shared)
+      if fallbackAccount == nil { store.setCachedModelCatalog(catalog, botId: botId, scopeAll: scopeAll, shared: shared) }
       applyCatalog(catalog)
     case .failure(let failure)?:
       _ = catalogLoad.fail(
@@ -354,22 +360,27 @@ struct ModelCatalogSections: View {
 struct ModelSelectionRow: View {
   var botId: String?
   var shared: Bool? = nil
+  var excluded: [ModelChoice] = []
   var selection: ModelChoice
   var disabled = false
-  var choose: (ModelChoice) -> Void
+  var choose: (ModelChoice, String?) -> Void
   @Environment(AppStore.self) private var store
   @State private var providerName: String?
   @State private var modelDisplayName: String?
+  private var providerSummary: String {
+    let name = providerName ?? (selection.provider.isEmpty ? "Connected providers" : selection.provider)
+    guard let harness = selection.harness, harness == "opencode" || harness == "pi" else { return name }
+    return "\(Harness.label(harness)) · \(name)"
+  }
   var body: some View {
     NavigationLink {
-      ModelCatalogPage(botId: botId, shared: shared, selection: selection, disabled: disabled, choose: choose)
+      ModelCatalogPage(botId: botId, shared: shared, excluded: excluded, selection: selection, disabled: disabled, choose: choose)
     } label: {
       HStack(spacing: 10) {
         ProviderIcon(provider: selection.provider, harness: selection.harness, size: 18).foregroundStyle(Palette.muted)
         VStack(alignment: .leading, spacing: 2) {
           Text(modelDisplayName ?? (selection.model.isEmpty ? "Choose a model" : ModelNames.format(selection.model))).font(.headline)
-          Text(providerName ?? (selection.provider.isEmpty ? "Connected providers" : selection.provider))
-            .font(.caption).foregroundStyle(Palette.muted)
+          Text(providerSummary).font(.caption).foregroundStyle(Palette.muted)
         }
       }.frame(minHeight: 44, alignment: .leading)
     }.accessibilityIdentifier("assistantModel")
@@ -377,7 +388,9 @@ struct ModelSelectionRow: View {
         guard let api = store.api, !selection.provider.isEmpty else {
           providerName = nil; modelDisplayName = nil; return
         }
-        let harnessFilter = botId == nil ? selection.harness : nil
+        let harnessFilter = selection.harness
+        providerName = nil
+        modelDisplayName = nil
         if let cached = store.cachedModelCatalog(botId: botId, scopeAll: false, harness: harnessFilter) {
           let provider = cached.providers.first { $0.matches(selection, fallbackHarness: selection.harness) }
           providerName = provider?.name
@@ -400,9 +413,10 @@ struct ModelSelectionRow: View {
 struct ModelCatalogPage: View {
   var botId: String?
   var shared: Bool? = nil
+  var excluded: [ModelChoice] = []
   var selection: ModelChoice
   var disabled = false
-  var choose: (ModelChoice) -> Void
+  var choose: (ModelChoice, String?) -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var connectHarness: String?
@@ -417,9 +431,10 @@ struct ModelCatalogPage: View {
         refreshToken: catalogGeneration,
         selection: selection,
         disabled: disabled,
-        onConnect: { connectHarness = $0 }
-      ) { choice, _ in
-        choose(choice)
+        onConnect: { connectHarness = $0 },
+        excluded: excluded
+      ) { choice, provider in
+        choose(choice, provider?.connection?.accountId)
         dismiss()
       }
     }.accessibilityIdentifier("modelCatalogForm")
@@ -727,11 +742,12 @@ extension AppStore {
   func modelCatalogKey(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil) -> String {
     [scope ?? "", botId ?? "", scopeAll ? "all" : "", harness ?? "", shared.map { $0 ? "1" : "0" } ?? ""].joined(separator: "|")
   }
-  func modelCatalogPath(botId: String?, scopeAll: Bool, harness: String? = nil, shared: Bool? = nil, refresh: Bool = false) -> String {
+  func modelCatalogPath(botId: String?, scopeAll: Bool, harness: String? = nil, credentialId: String? = nil, shared: Bool? = nil, refresh: Bool = false) -> String {
     var params: [String] = []
     if let botId { params.append("botId=\(APIClient.component(botId))") }
     if scopeAll { params.append("scope=all") }
     if let harness { params.append("harness=\(APIClient.component(harness))") }
+    if let credentialId { params.append("credentialId=\(APIClient.component(credentialId))") }
     if let shared { params.append("shared=\(shared ? "1" : "0")") }
     if refresh { params.append("refresh=1") }
     return "/models" + (params.isEmpty ? "" : "?" + params.joined(separator: "&"))

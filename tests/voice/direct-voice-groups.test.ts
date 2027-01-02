@@ -1,3 +1,4 @@
+import { speechServer, speechDelta, speechComplete } from "../helpers/realtime-speech.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -148,7 +149,7 @@ describe("direct OpenAI voice", () => {
       type: "realtime",
       model: "gpt-realtime-2.1",
       instructions: session.instructions,
-      audio: { output: { voice: "cedar" } },
+      audio: { input: { transcription: { model: "gpt-transcribe" } }, output: { voice: "cedar" } },
       tools: session.tools,
     });
   });
@@ -214,14 +215,14 @@ describe("direct OpenAI voice", () => {
     );
   });
 
-  it("transcribes a recording as multipart with the configured model", async () => {
+  it("transcribes a recording as multipart with the current file model", async () => {
     openai.routes.set(
       "POST /v1/audio/transcriptions",
       json(200, { text: "  Turn on the porch light. " }),
     );
     const audio = Buffer.from("OggS-fake-audio-bytes");
     await expect(
-      service({ sttModel: "whisper-1" }).transcribeVoice("scout", {
+      service().transcribeVoice("scout", {
         mime: "audio/ogg; codecs=opus",
         data: audio,
       }),
@@ -230,7 +231,7 @@ describe("direct OpenAI voice", () => {
     expect(request!.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(request!.headers["content-type"]).toMatch(/^multipart\/form-data; boundary=/);
     const body = request!.body.toString("latin1");
-    expect(body).toMatch(/name="model"\r\n\r\nwhisper-1\r\n/);
+    expect(body).toMatch(/name="model"\r\n\r\ngpt-transcribe\r\n/);
     expect(body).toContain('filename="recording.ogg"');
     expect(body).toContain("Content-Type: audio/ogg");
     expect(body).toContain(audio.toString("latin1"));
@@ -251,37 +252,66 @@ describe("direct OpenAI voice", () => {
     ).rejects.toEqual(refusal(502, "OpenAI returned an invalid transcript."));
   });
 
-  it("synthesizes speech as MP3 with the chosen voice", async () => {
-    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x44, 1, 2, 3]);
-    openai.routes.set("POST /v1/audio/speech", (_, res) =>
-      res.writeHead(200, { "Content-Type": "audio/mpeg" }).end(mp3),
-    );
-    const result = await service({ ttsModel: "tts-1" }).synthesizeVoice(
+  it("reads a reply as data and assembles completed Realtime audio into a playable WAV", async () => {
+    const server = await speechServer([speechDelta("ab"), speechDelta("cd"), speechComplete]);
+    const result = await service({ baseUrl: server.baseUrl }).synthesizeVoice(
       "scout",
       " Hello there ",
       "sage",
     );
-    expect(result).toEqual({ data: mp3, mime: "audio/mpeg", provider: "openai" });
-    expect(JSON.parse(openai.requests[0]!.body.toString())).toEqual({
-      model: "tts-1",
-      input: "Hello there",
-      voice: "sage",
-      response_format: "mp3",
-    });
+    expect(server.requests).toMatchObject([
+      {
+        url: "/v1/realtime?model=gpt-realtime-2.1-mini",
+        auth: `Bearer ${KEY}`,
+        body: {
+          type: "response.create",
+          response: {
+            output_modalities: ["audio"],
+            audio: { output: { voice: "sage", format: { type: "audio/pcm", rate: 24000 } } },
+            input: [
+              {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "Hello there" }],
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(result.mime).toBe("audio/wav");
+    expect(result.data.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(result.data.readUInt32LE(24)).toBe(24000);
+    expect(result.data.readUInt32LE(40)).toBe(4);
+    expect(result.data.subarray(44).toString()).toBe("abcd");
   });
 
-  it("refuses empty speech text, an unknown voice, and an empty audio reply", async () => {
+  it("refuses empty text and an unknown voice before synthesis", async () => {
     const voice = service();
     await expect(voice.synthesizeVoice("scout", "  ")).rejects.toEqual(refusal(400, /with text/));
     await expect(voice.synthesizeVoice("scout", "Hi", "onyx" as never)).rejects.toEqual(
       refusal(400, "Choose one of the supported voices."),
     );
     expect(openai.requests).toEqual([]);
-    openai.routes.set("POST /v1/audio/speech", (_, res) => res.writeHead(200).end());
-    await expect(voice.synthesizeVoice("scout", "Hi")).rejects.toEqual(
-      refusal(502, "OpenAI did not return a supported audio reply under 8.0 MB."),
-    );
-    expect(JSON.parse(openai.requests[0]!.body.toString()).voice).toBe("marin");
+  });
+
+  it.each([
+    { kind: "empty", events: [speechComplete], status: 502 },
+    {
+      kind: "partial",
+      events: [speechDelta("ab"), { type: "response.done", response: { status: "incomplete" } }],
+      status: 502,
+    },
+    { kind: "error", events: [{ type: "error", error: { message: KEY } }], status: 502 },
+    { kind: "timeout", events: [], status: 504 },
+  ])("rejects $kind speech without exposing upstream details", async ({ events, status }) => {
+    const server = await speechServer(events);
+    await expect(
+      service({ baseUrl: server.baseUrl, timeoutMs: events.length ? 3000 : 80 }).synthesizeVoice(
+        "scout",
+        "Hello",
+      ),
+    ).rejects.toMatchObject({ statusCode: status, message: expect.not.stringContaining(KEY) });
   });
 });
 

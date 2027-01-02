@@ -1,8 +1,10 @@
+import type { NativeHarnessKind } from "../../shared/harness.js";
 import type { SecretBotContext } from "../store-secrets.js";
 
 /** Identity supplied by the MCP session, never by tool arguments. */
 export type McpBotContext = Readonly<
   SecretBotContext & {
+    harness?: NativeHarnessKind;
     allowedTools?: readonly string[];
     /** The application-owned chat session, when the tool is called from a chat. */
     sessionKey?: string;

@@ -1099,22 +1099,22 @@ class CodexSession implements HarnessSession {
 function toolEvent(item: WireObject, turnId: string, completed: boolean): HarnessEvent | undefined {
   const callId = string(item.id);
   if (!callId) return;
-  let name: string;
+  let name = String(item.type);
   let args: string | undefined;
   let output: string | undefined;
   let error: string | undefined;
   switch (item.type) {
     case "commandExecution":
-      name = "commandExecution";
       args = string(item.command);
       output = string(item.aggregatedOutput);
       if (typeof item.exitCode === "number" && item.exitCode !== 0)
         error = `Command exited with code ${item.exitCode}`;
       break;
     case "fileChange":
-      name = "fileChange";
-      args = render(item.changes);
-      output = args;
+      args = output = render(item.changes);
+      break;
+    case "imageGeneration":
+      output = string(item.savedPath);
       break;
     case "mcpToolCall":
       name = [string(item.server), string(item.tool)].filter(Boolean).join("/") || "mcpToolCall";

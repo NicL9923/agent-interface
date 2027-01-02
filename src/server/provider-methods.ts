@@ -1,3 +1,5 @@
+import { InvalidInput } from "../shared/errors.js";
+import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import {
   PROVIDER_METHOD_DEFAULTS,
   type CredentialRecord,
@@ -33,6 +35,10 @@ export const PROVIDER_METHODS: Record<NativeHarnessKind, ProviderMethod> = {
   grok: {
     ...PROVIDER_METHOD_DEFAULTS.grok,
     hostEnvPattern: /(?:^|_)XAI_API_KEY$/,
+  },
+  opencode: {
+    ...PROVIDER_METHOD_DEFAULTS.opencode,
+    hostEnvPattern: /(?:^|_)OPENROUTER_API_KEY$/,
   },
   // Pi has no vendor sign-in of its own; it runs on provider keys such as OpenRouter's.
   pi: {
@@ -93,4 +99,28 @@ export const VENDOR_KEY_PROBES: Partial<Record<CredentialVendor, VendorKeyProbe>
 
 export function vendorKeyProbeForEnvVar(envVar: string): VendorKeyProbe | undefined {
   return VENDOR_KEY_PROBES[inferVendorFromEnvVar(envVar)];
+}
+
+const keyEnvName = /_API_KEY$|_TOKEN$/;
+export function validEnvVar(harness: NativeHarnessKind, value: string | undefined): string {
+  const name = value?.trim();
+  const method = PROVIDER_METHODS[harness];
+  if (
+    !name ||
+    !ENV_VAR_NAME_PATTERN.test(name) ||
+    reservedHarnessEnvironment(name) ||
+    !keyEnvName.test(name) ||
+    !method.hostEnvPattern.test(name)
+  )
+    throw new InvalidInput(
+      `Enter a valid ${method.vendor} API-key environment variable name (for example ${method.envVar}).`,
+    );
+  return name;
+}
+
+export function validApiKey(value: string | undefined): string {
+  const key = value?.trim();
+  if (!key || key.length < API_KEY_MIN_LENGTH || key.length > API_KEY_MAX_LENGTH || /\s/.test(key))
+    throw new InvalidInput("Paste the whole API key.");
+  return key;
 }

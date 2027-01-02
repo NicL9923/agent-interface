@@ -99,6 +99,10 @@ async function streamTurn() {
       },
     ],
     [
+      { type: "imageGeneration", id: "img", status: "inProgress" },
+      { status: "completed", savedPath: "out/cat.png", result: "private-base64" },
+    ],
+    [
       { type: "mcpToolCall", id: "mcp", server: "local", tool: "lookup", arguments: { value: 10 } },
       {
         result: { content: [{ type: "text", text: "found" }] },

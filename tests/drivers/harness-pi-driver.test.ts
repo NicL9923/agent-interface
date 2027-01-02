@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_CLI_PROBE_MAX_BYTES } from "../../src/server/harness/cli-probe.js";
+import { OPENROUTER_BACKUP_MODELS } from "../../src/server/harness/openrouter-models.js";
 import type {
   HarnessEvent,
   HarnessSession,
@@ -229,11 +230,26 @@ describe("listModels", () => {
       { id: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro", available: true },
     ]);
     // A model without a name falls back to its id.
-    expect(providers[3]!.models).toEqual([{ id: "llama3.1", name: "llama3.1", available: true }]);
+    expect(providers[3]!.models).toEqual([
+      { id: "llama3.1", name: "llama3.1", available: true, reasoning: { levels: [] } },
+    ]);
     const start = (await readLog()).find((entry) => entry.kind === "start");
     expect(start?.argv).toEqual(
       expect.arrayContaining(["--no-session", "--no-extensions", "--offline"]),
     );
+  });
+
+  it("offers only reasoning levels supported by each configured Pi model", async () => {
+    const providers = await driver().listModels();
+    const levels = Object.fromEntries(
+      providers.flatMap((p) => p.models.map((m) => [m.id, m.reasoning?.levels])),
+    );
+    const basic = ["none", "minimal", "low", "medium", "high"];
+    expect(levels["claude-sonnet-4-5"]).toEqual(basic);
+    expect(levels.extended).toEqual([...basic, "xhigh", "max"]);
+    expect(levels.limited).toEqual([...basic, "xhigh"]);
+    expect(levels["gemini-2.5-flash"]).toEqual(["low", "high"]);
+    expect(levels["llama3.1"]).toEqual([]);
   });
 
   it("falls back to an unauthenticated catalog with the reason when Pi rejects the request", async () => {
@@ -245,12 +261,14 @@ describe("listModels", () => {
       "openai",
       "ollama",
     ]);
-    expect(
-      providers.every(
-        (p) => !p.authenticated && p.models.length > 0 && p.models.every((m) => !m.available),
-      ),
-    ).toBe(true);
-    expect(providers[0]!.warning).toContain("models unavailable");
+    expect(providers[0]!.models).toEqual(
+      OPENROUTER_BACKUP_MODELS.map((model) => ({ ...model, available: false })),
+    );
+    for (const provider of providers) {
+      expect(provider.authenticated).toBe(false);
+      expect(provider.warning).toContain("models unavailable");
+      if (provider.id !== "openrouter") expect(provider.models).toEqual([]);
+    }
   });
 
   it("falls back when the Pi binary is missing", async () => {
@@ -264,8 +282,8 @@ describe("piThinkingLevel", () => {
   it.each([
     ["none", "off"],
     ["high", "high"],
-    ["max", "xhigh"],
-    ["ultra", "xhigh"],
+    ["max", "max"],
+    ["ultra", "max"],
     ["turbo", undefined],
     [undefined, undefined],
   ])("maps %s to %s", (input, expected) => {
@@ -301,12 +319,30 @@ describe("openSession", () => {
         "google/gemini-2.5-pro",
       ]),
     );
-    expect(start.argv![start.argv!.indexOf("--thinking") + 1]).toBe("xhigh");
+    expect(await commands("set_thinking_level")).toEqual([
+      expect.objectContaining({ level: "high" }),
+    ]);
     expect(start.appendSystemPrompt).toBe(prompt);
     expect(start.argv!.join(" ")).not.toContain("Remember the ranch");
     // No MCP and full permissions: no bridge extension.
     expect(start.argv).not.toContain("--extension");
   });
+
+  it.each([
+    ["anthropic", "extended", "max", "max"],
+    ["anthropic", "limited", "max", "xhigh"],
+    ["google", "gemini-2.5-flash", "medium", "high"],
+    ["google", "gemini-2.5-flash", "none", "low"],
+    ["ollama", "llama3.1", "max", undefined],
+  ])(
+    "applies %s/%s's available thinking level for %s",
+    async (provider, model, reasoning, level) => {
+      await openRecorded(driver(), spec({ provider, model, reasoning }));
+      expect(await commands("set_thinking_level")).toEqual(
+        level ? [expect.objectContaining({ level })] : [],
+      );
+    },
+  );
 
   it("resumes a session file and re-applies the requested model over the saved one", async () => {
     const first = await openRecorded(driver(), spec());
@@ -315,13 +351,21 @@ describe("openSession", () => {
 
     const second = await openRecorded(
       driver(),
-      spec({ resumeSessionId: sessionFile, provider: "google", model: "gemini-2.5-flash" }),
+      spec({
+        resumeSessionId: sessionFile,
+        provider: "google",
+        model: "gemini-2.5-flash",
+        reasoning: "medium",
+      }),
     );
     expect((await second.waitFor("session.ready")).providerSessionId).toBe(sessionFile);
     const starts = (await readLog()).filter((entry) => entry.kind === "start");
     expect(starts[1]!.argv).toEqual(expect.arrayContaining(["--session", sessionFile]));
     expect(await commands("set_model")).toEqual([
       expect.objectContaining({ provider: "google", modelId: "gemini-2.5-flash" }),
+    ]);
+    expect(await commands("set_thinking_level")).toEqual([
+      expect.objectContaining({ level: "high" }),
     ]);
   });
 

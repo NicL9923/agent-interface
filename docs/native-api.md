@@ -3,9 +3,9 @@
 iOS uses the WildBots origin and `agentinterface://` scheme. Require HTTPS beyond loopback.
 Keep the bearer token in Keychain and provider, runtime and APNs credentials on the server.
 
-See `src/shared/api.ts`, `src/shared/types.ts`, and `ios/AgentInterfaceTests/Contract/*.json`
-for routes, types and decoding fixtures verified by `tests/native-contract.test.ts`.
-Behavior guides include [Household experience](HouseholdExperience.md),
+Routes, types and tested fixtures live in `src/shared/api.ts`, `src/shared/types.ts` and
+`ios/AgentInterfaceTests/Contract/*.json`.
+See [Household experience](HouseholdExperience.md),
 [Shared computer](SharedComputer.md), [Passwords and logins](PasswordsAndLogins.md),
 [Integrations](Integrations.md), and [WildBots for Mac](MacLink.md).
 
@@ -325,7 +325,10 @@ and sign-in routes are outside it and are described in this document. Behavior t
   from the last good read, kept across restarts, with `refreshing: true` while a new one runs.
   `?refresh=1` waits for it.
 - **Inference:** `speed` offers `normal` and `fast`. `auto` and `ultrafast` are older saved values.
-- **Provider accounts:** `?refresh=1` on the list rereads status and clears the model cache.
+- **Provider accounts** refresh with `?refresh=1`. Admins
+  `PATCH /api/provider-accounts/routing` with `images` and/or ordered `fallbacks` (also per bot).
+  Null inherits, `[]` disables. Omit hidden or unchanged fields.
+  Admins POST `/api/provider-accounts/updates` to start, GET for progress.
 - **Memory:** writes carry a SHA-256 `revision` (`409` on conflict). `refresh.state` is `pending` or
   `next_turn`: edits take effect at the assistant's next turn.
 - **Voice:** transcription takes multipart `audio` up to 8 MiB. Read-aloud stops at 12,000 characters.

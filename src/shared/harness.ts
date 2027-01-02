@@ -1,4 +1,11 @@
-export const NATIVE_HARNESS_KINDS = ["antigravity", "codex", "claude-code", "grok", "pi"] as const;
+export const NATIVE_HARNESS_KINDS = [
+  "antigravity",
+  "codex",
+  "claude-code",
+  "grok",
+  "pi",
+  "opencode",
+] as const;
 export type NativeHarnessKind = (typeof NATIVE_HARNESS_KINDS)[number];
 
 export const HARNESS_KINDS = NATIVE_HARNESS_KINDS;
@@ -10,7 +17,8 @@ export function normalizeHarnessId(id: string | undefined): NativeHarnessKind | 
   const trimmed = id.trim().toLowerCase();
   if (trimmed === "agy" || trimmed === "antigravity") return "antigravity";
   if (trimmed === "claude" || trimmed === "claude-code") return "claude-code";
-  if (trimmed === "codex" || trimmed === "grok" || trimmed === "pi") return trimmed;
+  if (trimmed === "codex" || trimmed === "grok" || trimmed === "pi" || trimmed === "opencode")
+    return trimmed;
   return undefined;
 }
 
@@ -65,6 +73,11 @@ export const PROVIDER_METHOD_DEFAULTS: Record<NativeHarnessKind, ProviderMethodD
     sources: ["cli_login", "stored_key", "host_env"],
     envVar: "XAI_API_KEY",
   },
+  opencode: {
+    vendor: "openrouter",
+    sources: ["stored_key", "host_env"],
+    envVar: "OPENROUTER_API_KEY",
+  },
   // Pi has no vendor sign-in of its own; it runs on provider keys such as OpenRouter's.
   pi: {
     vendor: "openrouter",
@@ -75,7 +88,7 @@ export const PROVIDER_METHOD_DEFAULTS: Record<NativeHarnessKind, ProviderMethodD
 
 /** True when a harness supports interactive sign-in into a per-account isolated CLI home. */
 export const supportsIsolatedCliLogin = (harness: NativeHarnessKind): boolean =>
-  harness !== "pi" && harness !== "antigravity";
+  harness === "codex" || harness === "claude-code";
 
 export const CREDENTIAL_HEALTH_STATES = [
   "connected",
@@ -93,7 +106,21 @@ export function credentialSourceOf(
   return credential.envVar ? "host_env" : "stored_key";
 }
 
+export const MAX_FALLBACKS = 3;
+export interface FallbackTarget {
+  harness: NativeHarnessKind;
+  provider: string;
+  model: string;
+  credentialId: string;
+}
+
+type ModelTarget = { harness?: string | undefined; model: string };
+export function sameFallbackModel(a: ModelTarget, b: ModelTarget): boolean {
+  return a.harness === b.harness && a.model === b.model;
+}
+
 export interface ManagedBotRecord {
+  fallbacks?: FallbackTarget[];
   id: string;
   name: string;
   description: string;

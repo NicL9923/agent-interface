@@ -102,26 +102,48 @@ function findUrl(output: string, accepts: (url: URL) => boolean): string | undef
  * code goes to the CLI's input, and the CLI writes the token in its own account.
  */
 export async function startPasteCodeLogin(login: PasteCodeLogin): Promise<HarnessLoginFlow> {
+  return startCodeLogin(login);
+}
+
+export function startDeviceCodeLogin(
+  login: PasteCodeLogin & {
+    deviceCode: (output: string) => string | undefined;
+  },
+): Promise<HarnessLoginFlow> {
+  return startCodeLogin(login, login.deviceCode);
+}
+
+async function startCodeLogin(
+  login: PasteCodeLogin,
+  deviceCode?: (output: string) => string | undefined,
+): Promise<HarnessLoginFlow> {
   const running = start(login);
-  const url = await new Promise<string | undefined>((resolve) => {
-    const done = (value?: string) => {
+  function read(output: string) {
+    const url = findUrl(output, login.signInUrl);
+    const userCode = deviceCode?.(output);
+    if (url && (!deviceCode || userCode)) return { url, userCode };
+    return undefined;
+  }
+  const prompt = await new Promise<ReturnType<typeof read>>((resolve) => {
+    const done = (value?: ReturnType<typeof read>) => {
       clearTimeout(timer);
       stop();
       resolve(value);
     };
     const stop = running.onOutput(() => {
-      const found = findUrl(running.output(), login.signInUrl);
+      const found = read(running.output());
       if (found) done(found);
     });
     const timer = setTimeout(done, login.promptTimeoutMs ?? PROMPT_TIMEOUT_MS);
-    void running.exit.then(() => done(findUrl(`${running.output()}\n`, login.signInUrl)));
+    void running.exit.then(() => done(read(`${running.output()}\n`)));
   });
-  if (!url) {
+  if (!prompt) {
     await running.close().catch(() => undefined);
     throw new Error(
       "The sign-in did not start. Check that the CLI is installed for every account.",
     );
   }
+  const { url, userCode } = prompt;
   let cancelled = false;
   const expiry = setTimeout(() => void running.close(), login.ttlMs ?? LOGIN_TTL_MS);
   expiry.unref?.();
@@ -138,17 +160,19 @@ export async function startPasteCodeLogin(login: PasteCodeLogin): Promise<Harnes
     );
   });
   completion.catch(() => undefined);
+  async function cancel() {
+    cancelled = true;
+    clearTimeout(expiry);
+    await running.close();
+  }
+  if (userCode) return { kind: "device_code", url, userCode, completion, cancel };
   return {
     kind: "paste_code",
     url,
+    completion,
+    cancel,
     submit(code) {
       running.child.stdin.end(`${code}\n`);
-    },
-    completion,
-    async cancel() {
-      cancelled = true;
-      clearTimeout(expiry);
-      await running.close();
     },
   };
 }

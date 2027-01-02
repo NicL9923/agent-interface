@@ -10,6 +10,7 @@ import type {
 } from "../shared/types.js";
 import { applyMergePatch, MERGE_PATCH } from "../shared/merge-patch.js";
 import { apiRoute } from "./api-route.js";
+import { isHouseholdAdmin } from "./shared-sign-in.js";
 import { signedIn } from "./auth.js";
 import { widgetActivity } from "./confirmation-routes.js";
 import { visible, redactAgents, type Roster } from "./bot-access.js";
@@ -167,6 +168,7 @@ export function installBootstrapRoutes(
     return {
       ...(activity && { widgetActivity: activity }),
       user,
+      ...(isHouseholdAdmin(config, user.email) ? { canManageHousehold: true } : {}),
       household: store.accounts.users().filter((member) => allowedIdentity(config, member)),
       preferences,
       ...read,

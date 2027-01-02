@@ -124,6 +124,9 @@ struct BotSettingsView: View {
   @Environment(\.colorScheme) var scheme
   @State var form = BotInput()
   @State var savedForm = BotInput()
+  @State var fallbackDefault: ReportedFallback?
+  @State var fallbackCount: Int?
+  @State var editingFallback: FallbackEdit?
   @State var savedAvatar = AvatarConfig()
   @State var savedCapabilities: [CatalogKind: Set<String>] = [:]
   @State var confirmation: SettingsConfirmation?
@@ -198,6 +201,7 @@ struct BotSettingsView: View {
         lastPortrait = value
       }
     }
+    .sheet(item: $editingFallback) { FallbackEditor(edit: $0) }
     .sheet(item: $confirmation, onDismiss: performConfirmation) { item in
       AssistantConfirmationSheet(title: item.title, message: item.message,
         acceptLabel: item.acceptLabel, keepLabel: item.keepLabel, destructive: item.destructive,
@@ -450,6 +454,7 @@ struct BotSettingsView: View {
   func loadedForm(_ bot: Bot?) -> BotInput {
     var loaded = BotInput(bot: bot, fallback: store.bootstrap?.bots.first, newPersonal: onPersonalCreated != nil)
     loaded.harness = bot.map(Harness.of) ?? Harness.defaultChoice(store.bootstrap?.harnesses)
+    loaded.fallbacks = bot?.fallbacks ?? (bot?.fallbackDefault == nil ? .serverDefault : nil)
     return loaded
   }
 
@@ -463,6 +468,8 @@ struct BotSettingsView: View {
       guard !Task.isCancelled, currentClientId == clientId else { return }
       // A reload, such as after the client changes, keeps whatever the person has already edited.
       let merged = SettingsDetailMerge.apply(loaded: loadedForm(detail), form: form, saved: savedForm)
+      fallbackDefault = detail.fallbackDefault
+      fallbackCount = detail.fallbackCount
       form = merged.form
       savedForm = merged.saved
       availableMcpServers = detail.availableMcpServers ?? []
@@ -504,10 +511,11 @@ extension BotInput {
     if confirmMainCleared != base.confirmMainCleared { result.confirmMainCleared = confirmMainCleared }
     if harness != base.harness { result.harness = harness }
     if credentialId != base.credentialId { result.credentialId = credentialId }
+    if fallbacks != base.fallbacks { result.fallbacks = fallbacks }
     return result
   }
   /// The fields `rebased(from:onto:)` carries over.
-  static let rebasedFieldCount = 12
+  static let rebasedFieldCount = 13
 }
 
 enum SettingsConfirmation: Identifiable {

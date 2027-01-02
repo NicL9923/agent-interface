@@ -29,13 +29,8 @@ const CHECK_CACHE_TTL_MS = 15 * 60_000;
 const CHECK_FAILURE_RETRY_MS = 60_000;
 const CHECK_TIMEOUT_MS = 4_000;
 const UPDATE_TIMEOUT_MS = 180_000;
-/**
- * Claude Code links its native binary in an install script, which npm 12 skips unless it is
- * allowed, while still exiting 0. No other CLI here needs one.
- */
-const CLAUDE_PACKAGE = "@anthropic-ai/claude-code";
-/** For global installs. npm 10 and 11 accept it too; npm refuses it for a project install. */
-const ALLOW_CLAUDE_SCRIPT = `--allow-scripts=${CLAUDE_PACKAGE}`;
+// npm 12 skips the postinstall that links the native binary unless explicitly allowed.
+const nativeLaunchers = new Set(["@anthropic-ai/claude-code", "@opencode/cli"]);
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
@@ -171,6 +166,7 @@ interface UpdateOutcome {
 }
 
 interface RecipeContext {
+  resolveBinary: typeof findExecutable;
   fetchImpl: typeof fetch;
   runCommand: (
     command: string,
@@ -199,10 +195,8 @@ interface ProviderRecipe {
   binary: string;
   npmPackage?: string;
   manualCommand?: string;
-  npmManualCommand?: (isGlobal: boolean, prefixDir: string) => string;
   detectNative?: (input: NativeDetectInput) => InstallStrategy | null;
   latest: (ctx: RecipeContext) => Promise<LatestResult>;
-  npmInstall?: (ctx: RecipeContext, strategy: InstallStrategy) => Promise<void>;
   native?: (
     ctx: RecipeContext,
     strategy: InstallStrategy,
@@ -229,8 +223,7 @@ const updaterEnvironment = () =>
     ],
   });
 
-/** Allows Claude Code's install script in a `--prefix` install, which takes it from package.json. */
-async function allowClaudeScript(prefixDir: string): Promise<void> {
+async function allowLauncherScript(prefixDir: string, pkg: string): Promise<void> {
   const path = join(prefixDir, "package.json");
   const manifest: { allowScripts?: Record<string, boolean> } = await readFile(path, "utf8").then(
     (text) => JSON.parse(text) as { allowScripts?: Record<string, boolean> },
@@ -239,7 +232,7 @@ async function allowClaudeScript(prefixDir: string): Promise<void> {
       return {};
     },
   );
-  manifest.allowScripts = { ...manifest.allowScripts, [CLAUDE_PACKAGE]: true };
+  manifest.allowScripts = { ...manifest.allowScripts, [pkg]: true };
   await writeFile(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -285,9 +278,11 @@ async function npmInstall(
   pkg: string,
 ): Promise<void> {
   if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
+    if (nativeLaunchers.has(pkg)) await allowLauncherScript(strategy.prefixDir, pkg);
     await ctx.runCommand("npm", ["install", "--prefix", strategy.prefixDir, `${pkg}@latest`]);
   } else {
-    await ctx.runCommand("npm", ["install", "-g", `${pkg}@latest`]);
+    const allow = nativeLaunchers.has(pkg) ? [`--allow-scripts=${pkg}`] : [];
+    await ctx.runCommand("npm", ["install", "-g", ...allow, `${pkg}@latest`]);
   }
 }
 
@@ -296,7 +291,7 @@ async function installedVersionOf(
   commandPath: string,
 ): Promise<string | undefined> {
   const { stdout } = await ctx.runCommand(commandPath, ["--version"], { timeoutMs: 10_000 });
-  return /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(stdout)?.[0];
+  return /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/.exec(stdout)?.[1];
 }
 
 async function installArchive(
@@ -338,13 +333,8 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
   "claude-code": {
     label: "Claude Code",
     binary: "claude",
-    npmPackage: CLAUDE_PACKAGE,
+    npmPackage: "@anthropic-ai/claude-code",
     manualCommand: "claude update",
-    npmManualCommand: (isGlobal, prefixDir) =>
-      isGlobal
-        ? `npm install -g ${ALLOW_CLAUDE_SCRIPT} ${CLAUDE_PACKAGE}@latest`
-        : `npm pkg set "allowScripts.${CLAUDE_PACKAGE}=true" --json --prefix ${prefixDir} && ` +
-          `npm install --prefix ${prefixDir} ${CLAUDE_PACKAGE}@latest`,
     detectNative: ({ commandPath, resolvedPath, normalizedCmd }) =>
       resolvedPath.includes("/.local/share/claude/") ||
       resolvedPath.includes("/claude/versions/") ||
@@ -371,24 +361,6 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
         },
       );
       return { latestVersion: text && /^\d+\.\d+\.\d+/.test(text) ? text : null };
-    },
-    npmInstall: async (ctx, strategy) => {
-      if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
-        await allowClaudeScript(strategy.prefixDir);
-        await ctx.runCommand("npm", [
-          "install",
-          "--prefix",
-          strategy.prefixDir,
-          `${CLAUDE_PACKAGE}@latest`,
-        ]);
-      } else {
-        await ctx.runCommand("npm", [
-          "install",
-          "-g",
-          ALLOW_CLAUDE_SCRIPT,
-          `${CLAUDE_PACKAGE}@latest`,
-        ]);
-      }
     },
     native: async (ctx, strategy) => {
       await ctx.runCommand(strategy.commandPath!, ["update"]);
@@ -525,6 +497,13 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
       };
     },
   },
+  opencode: {
+    label: "OpenCode",
+    binary: "opencode",
+    npmPackage: "@opencode/cli",
+    manualCommand: "npm install -g @opencode/cli@latest",
+    latest: (ctx) => lookupNpmLatest(ctx, "@opencode/cli"),
+  },
   pi: {
     label: "Pi",
     binary: "pi",
@@ -535,7 +514,38 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
   grok: {
     label: "Grok",
     binary: "grok",
-    latest: async () => ({ latestVersion: null }),
+    detectNative: ({ commandPath, resolvedPath }) =>
+      /\/\.grok\/(?:bin|downloads)\/grok(?:-|$)/.test(resolvedPath)
+        ? { commandPath, resolvedPath, canUpdate: true, installKind: "native" }
+        : null,
+    latest: async (ctx) => {
+      const command = await ctx.resolveBinary("grok");
+      if (!command) return { latestVersion: null };
+      const { stdout } = await ctx.runCommand(command, ["update", "--check", "--json"], {
+        timeoutMs: ctx.checkTimeoutMs,
+      });
+      const result = JSON.parse(stdout) as {
+        installer?: unknown;
+        latestVersion?: unknown;
+        error?: unknown;
+      };
+      return {
+        latestVersion:
+          !result.error &&
+          result.installer === "internal" &&
+          typeof result.latestVersion === "string" &&
+          SEMVER_RE.test(result.latestVersion)
+            ? result.latestVersion
+            : null,
+      };
+    },
+    native: async (ctx, strategy, installedVersion) => {
+      const latest = await ctx.lookupLatest("grok", true);
+      const done = preflightVersionedUpdate("Grok", installedVersion, latest);
+      if (done) return done;
+      await ctx.runCommand(strategy.commandPath!, ["update"]);
+      return undefined;
+    },
   },
 };
 
@@ -550,11 +560,11 @@ function detectNpmStrategy(
   if (npmIdx <= 0) return null;
   const prefixDir = resolvedPath.slice(0, npmIdx);
   const isGlobal = prefixDir.endsWith("/lib");
-  const manualCommand = recipe.npmManualCommand
-    ? recipe.npmManualCommand(isGlobal, prefixDir)
-    : isGlobal
-      ? `npm install -g ${pkg}@latest`
-      : `npm install --prefix ${prefixDir} ${pkg}@latest`;
+  const allow = nativeLaunchers.has(pkg);
+  const manualCommand = isGlobal
+    ? `npm install -g ${allow ? `--allow-scripts=${pkg} ` : ""}${pkg}@latest`
+    : (allow ? `npm pkg set "allowScripts.${pkg}=true" --json --prefix ${prefixDir} && ` : "") +
+      `npm install --prefix ${prefixDir} ${pkg}@latest`;
   return {
     canUpdate: true,
     installKind: isGlobal ? "npm_global" : "npm_prefix",
@@ -801,6 +811,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
   >();
 
   const recipeCtx: RecipeContext = {
+    resolveBinary,
     fetchImpl,
     runCommand,
     platform,
@@ -890,13 +901,9 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     }
 
     if (strategy.installKind === "npm_prefix" || strategy.installKind === "npm_global") {
-      if (recipe.npmInstall) {
-        await recipe.npmInstall(recipeCtx, strategy);
-      } else if (recipe.npmPackage) {
-        await npmInstall(recipeCtx, strategy, recipe.npmPackage);
-      } else {
+      if (!recipe.npmPackage)
         throw new Error("Automatic update is not supported for this provider.");
-      }
+      await npmInstall(recipeCtx, strategy, recipe.npmPackage);
     } else if (recipe.native) {
       const direct = await recipe.native(recipeCtx, strategy, installedVersion);
       if (direct) return direct;
@@ -955,7 +962,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
           });
           return result;
         } catch (error) {
-          const message = error instanceof Error ? error.message : "Provider update failed.";
+          const message = "Provider update failed. Refresh and try again.";
           states.set(harness, {
             state: "failed",
             message,

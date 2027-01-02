@@ -15,7 +15,8 @@ import {
   API_KEY_MIN_LENGTH,
   ENV_VAR_NAME_PATTERN,
 } from "./provider-methods.js";
-import { stripUndefined } from "./schemas.js";
+import { IMAGE_ROUTES } from "../shared/provider-accounts.js";
+import { botInput, stripUndefined } from "./schemas.js";
 
 const accountId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) });
 const flowId = z.object({
@@ -68,6 +69,12 @@ export function installProviderAccountRoutes(
     return options.service;
   };
 
+  apiRoute(app, "GET /provider-accounts/updates", {}, async (req) =>
+    service().providerUpdates(actor(req)),
+  );
+  apiRoute(app, "POST /provider-accounts/updates", {}, async (req) =>
+    service().updateAllProviders(actor(req)),
+  );
   apiRoute(app, "GET /provider-accounts", {}, async (req) => {
     const { refresh } = z
       .object({ refresh: z.literal("1").optional() })
@@ -77,6 +84,19 @@ export function installProviderAccountRoutes(
   });
   apiRoute(app, "POST /provider-accounts", { body: createBody }, async (req, body) =>
     service().createAccount(actor(req), stripUndefined(body)),
+  );
+  apiRoute(
+    app,
+    "PATCH /provider-accounts/routing",
+    {
+      body: z
+        .strictObject({
+          fallbacks: botInput.shape.fallbacks,
+          images: z.enum(IMAGE_ROUTES).optional(),
+        })
+        .refine((item) => item.images !== undefined || item.fallbacks !== undefined),
+    },
+    async (req, body) => service().updateRouting(actor(req), stripUndefined(body)),
   );
   apiRoute(app, "PATCH /provider-accounts/:id", { body: updateBody }, async (req, body) =>
     service().updateAccount(actor(req), accountId.parse(req.params).id, stripUndefined(body)),
