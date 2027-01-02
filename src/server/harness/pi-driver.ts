@@ -101,10 +101,7 @@ function supportedThinkingLevels(model: unknown): PiThinkingLevel[] {
   });
 }
 
-function modelThinkingLevel(
-  model: unknown,
-  reasoning: string | undefined,
-): PiThinkingLevel | undefined {
+function modelThinkingLevel(model: unknown, reasoning?: string): PiThinkingLevel | undefined {
   const requested = piThinkingLevel(reasoning);
   if (!requested) return undefined;
   const levels = supportedThinkingLevels(model);
@@ -140,9 +137,6 @@ export function piModelProviders(models: unknown): ModelProvider[] {
   }
   return [...byProvider.values()];
 }
-
-// ---------------------------------------------------------------------------------------------
-// Record helpers
 
 type PiRecord = Record<string, unknown>;
 
@@ -193,15 +187,12 @@ function summarizeError(error: unknown): string {
 export class PiRpcError extends Error {
   constructor(
     readonly operation: string,
-    detail?: string,
+    readonly detail?: string,
   ) {
     super(`Pi RPC ${operation} failed${detail === undefined ? "" : `: ${detail}`}.`);
     this.name = "PiRpcError";
   }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Process plumbing
 
 interface PendingRequest {
   command: string;
@@ -652,9 +643,6 @@ export default async function wildbotsBridge(pi: ExtensionAPI) {
 }
 `;
 
-// ---------------------------------------------------------------------------------------------
-// Session
-
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const CONFIRM_YES = new Set(["allow", "yes", "y", "true", "approve", "accept", "confirm", "ok"]);
 
@@ -689,14 +677,12 @@ interface ActiveTurn {
 /** How long after a run to ask Pi older than 0.80.4, which never says it settled, if it is idle. */
 const SETTLE_PROBE_MS = 1_000;
 
-interface PiSessionInit {
+interface PiSessionInit extends Omit<
+  PiRpcProcessOptions,
+  "cwd" | "osUser" | "onRecord" | "onExit"
+> {
   spec: HarnessSessionSpec;
-  command: string;
-  args: string[];
-  env: ChildEnv;
-  trustedInternalEnv?: Record<string, string> | undefined;
   tempDir: string | undefined;
-  requestTimeoutMs: number;
   terminationGraceMs: number;
   settleProbeMs: number;
   onFinalized: (session: PiHarnessSession) => void;
@@ -710,6 +696,9 @@ class PiHarnessSession implements HarnessSession {
   private backlog: HarnessEvent[] | undefined = [];
   private readonly rpc: PiRpcProcess;
   private turn: ActiveTurn | undefined;
+  private compactions = 0;
+  private compacting = false;
+  private releasePrompt: (() => void) | undefined;
   private readonly questions = new Map<string, PendingQuestion>();
   private closing = false;
   private closed = false;
@@ -719,13 +708,9 @@ class PiHarnessSession implements HarnessSession {
   constructor(private readonly init: PiSessionInit) {
     this.id = init.spec.sessionKey;
     this.rpc = new PiRpcProcess({
-      command: init.command,
-      args: init.args,
+      ...init,
       cwd: init.spec.cwd,
-      env: init.env,
-      trustedInternalEnv: init.trustedInternalEnv,
       osUser: init.spec.osUser,
-      requestTimeoutMs: init.requestTimeoutMs,
       onRecord: (record) => this.handleRecord(record),
       onExit: (detail) => void this.handleExit(detail),
     });
@@ -786,7 +771,6 @@ class PiHarnessSession implements HarnessSession {
         `Pi turn ${this.turn.turnId} is still running; Pi does not support steering.`,
       );
     }
-    const { message, images } = await buildPromptPayload(input);
     const turn: ActiveTurn = {
       turnId: input.turnId,
       started: false,
@@ -805,11 +789,33 @@ class PiHarnessSession implements HarnessSession {
     };
     this.turn = turn;
     try {
-      await this.rpc.request({
-        type: "prompt",
-        message,
-        ...(images.length === 0 ? {} : { images }),
-      });
+      const { message, images } = await buildPromptPayload(input);
+      const prompt = { type: "prompt", message, ...(images.length ? { images } : {}) };
+      // An extension can compact between turns or race a prompt still in the pipe.
+      for (;;) {
+        while (this.compacting && this.turn === turn && !turn.interruptRequested) {
+          await new Promise<void>((resolve) => {
+            this.releasePrompt = resolve;
+          });
+          this.releasePrompt = undefined;
+        }
+        if (this.turn !== turn || this.closing) return;
+        if (turn.interruptRequested) return this.finishTurn(turn);
+        const before = this.compactions;
+        try {
+          await this.rpc.request(prompt);
+          return;
+        } catch (error) {
+          if (
+            before === this.compactions ||
+            turn.started ||
+            !(error instanceof PiRpcError) ||
+            error.operation !== "prompt" ||
+            !error.detail?.startsWith("Cannot submit a prompt while compaction is in progress")
+          )
+            throw error;
+        }
+      }
     } catch (error) {
       if (this.turn === turn) this.turn = undefined;
       throw error;
@@ -828,6 +834,7 @@ class PiHarnessSession implements HarnessSession {
     const turn = this.turn;
     if (turn === undefined || (turnId !== undefined && turnId !== turn.turnId)) return;
     turn.interruptRequested = true;
+    if (this.releasePrompt) return this.releasePrompt();
     // Before 0.80.4 an abort leaves a pending retry to go ahead.
     if (turn.betweenRuns) await this.rpc.request({ type: "abort_retry" }).catch(() => undefined);
     if (this.turn !== turn) return;
@@ -849,6 +856,7 @@ class PiHarnessSession implements HarnessSession {
   private handleExit(detail: string): Promise<void> {
     this.exitHandled ??= (async () => {
       this.closed = true;
+      this.releasePrompt?.();
       this.init.onFinalized(this);
       const turn = this.turn;
       this.turn = undefined;
@@ -857,46 +865,40 @@ class PiHarnessSession implements HarnessSession {
       if (this.init.tempDir !== undefined) {
         await rm(this.init.tempDir, { recursive: true, force: true }).catch(() => undefined);
       }
-      if (this.closing) {
-        if (turn !== undefined) {
-          this.emit({
-            type: "turn.completed",
-            turnId: turn.turnId,
-            text: turn.streaming || turn.text,
-            stopReason: "interrupted",
-          });
+      if (turn) {
+        const turnId = turn.turnId;
+        if (this.closing) {
+          const text = turn.streaming || turn.text;
+          this.emit({ type: "turn.completed", turnId, text, stopReason: "interrupted" });
+        } else {
+          const message = `Pi stopped unexpectedly: ${detail}.`;
+          this.emit({ type: "turn.failed", turnId, message });
         }
-        this.emit({ type: "session.closed", reason: "closed", unexpected: false });
-        return;
       }
-      if (turn !== undefined) {
-        this.emit({
-          type: "turn.failed",
-          turnId: turn.turnId,
-          message: `Pi stopped unexpectedly: ${detail}.`,
-        });
-      }
-      this.emit({ type: "session.closed", reason: detail, unexpected: true });
+      const reason = this.closing ? "closed" : detail;
+      this.emit({ type: "session.closed", reason, unexpected: !this.closing });
     })();
     return this.exitHandled;
   }
 
   private handleRecord(record: PiRecord): void {
     const type = recordString(record, "type");
-    if (type === "extension_ui_request") {
-      this.handleUiRequest(record);
-      return;
-    }
-    if (this.turn) this.trackRuns(this.turn, type, record["willRetry"]);
-    // An aborted or failed compaction has no result. Older Pi releases prefix it with "auto_".
-    if (
-      (type === "compaction_end" || type === "auto_compaction_end") &&
-      isRecord(record["result"])
-    ) {
-      this.emit({ type: "context.compacted", ...(this.turn && { turnId: this.turn.turnId }) });
-      return;
-    }
+    if (type === "extension_ui_request") return this.handleUiRequest(record);
     const turn = this.turn;
+    if (turn) this.trackRuns(turn, type, record["willRetry"]);
+    if (type === "compaction_start" || type === "auto_compaction_start") {
+      this.compactions++;
+      this.compacting = true;
+    }
+    if (type === "compaction_end" || type === "auto_compaction_end") {
+      this.compacting = false;
+      this.releasePrompt?.();
+      // Even aborted compactions unblock prompts, but only successful ones have a result.
+      if (isRecord(record["result"])) {
+        this.emit({ type: "context.compacted", ...(turn?.started && { turnId: turn.turnId }) });
+        return;
+      }
+    }
     if (turn === undefined) return; // Other activity outside a WildBots turn.
     switch (type) {
       case "agent_start":
@@ -1143,10 +1145,7 @@ function uiResponse(pending: PendingQuestion, answer: string | undefined): PiRec
   return { value: answer };
 }
 
-async function buildPromptPayload(input: HarnessTurnInput): Promise<{
-  message: string;
-  images: Array<{ type: "image"; data: string; mimeType: string }>;
-}> {
+async function buildPromptPayload(input: HarnessTurnInput) {
   const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
@@ -1158,9 +1157,6 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
     files.length === 0 ? input.text : `${input.text}\n\nAttached files:\n${files.join("\n")}`;
   return { message, images };
 }
-
-// ---------------------------------------------------------------------------------------------
-// Driver
 
 const CAPABILITIES: HarnessDriverCapabilities = {
   nativeSteering: false,
@@ -1193,6 +1189,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       timeoutMs: probeTimeoutMs,
       maxBytes: DEFAULT_CLI_PROBE_MAX_BYTES,
       label: "Pi CLI",
+      minimum: "0.84.3",
       streams: "stdout",
       parseVersion: (output) => /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/.exec(output)?.[0],
       includeVersionOnNonZero: true,
@@ -1242,16 +1239,17 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     });
   }
 
-  function invalidateModels(cacheKey?: string): void {
-    modelCache.invalidate(cacheKey);
-  }
-
   async function openSession(spec: HarnessSessionSpec): Promise<HarnessSession> {
     const otherUser = otherHarnessUser(spec.osUser);
     if (otherUser && !options.allowUserSwitch) {
       throw new Error(
         `The Pi driver cannot run as OS user ${spec.osUser}; it runs as ${os.userInfo().username}.`,
       );
+    }
+    // Old releases persist set_thinking_level globally. Saved bots can bypass the model picker.
+    if (piThinkingLevel(spec.reasoning)) {
+      const result = await probe();
+      if (!result.available) throw new Error(result.reason);
     }
     const mcpServers = spec.mcpServers ?? [];
     // With no tools there is nothing for the MCP and approval bridge to do.
@@ -1341,7 +1339,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     capabilities: CAPABILITIES,
     probe,
     listModels,
-    invalidateModels,
+    invalidateModels: (key) => modelCache.invalidate(key),
     auth: {
       validateKey: (key, signal, vendor = "openrouter") => checkVendorKey(vendor, key, signal),
     },

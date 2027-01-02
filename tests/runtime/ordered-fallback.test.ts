@@ -304,3 +304,32 @@ it("keeps backup CLI sign-ins in the Unix account that owns them", async () => {
     credentialId: "codex-cred",
   });
 });
+
+it("never submits a placeholder as a person's answer to an unattended MCP form", async () => {
+  const session = new MockSession("test", {
+    sessionKey: "test",
+    cwd: "/tmp",
+    model: "test",
+    systemPrompt: "",
+    botId: "test",
+    fullPermissions: true,
+  });
+  const answer = vi.spyOn(session, "answerQuestion");
+  session.onStartTurn = ({ turnId }) => {
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "form",
+      requiresPerson: true,
+      prompt: "Type a name",
+      questions: [{ id: "name", question: "Name" }],
+    });
+    session.emit({ type: "turn.completed", turnId, text: "Skipped" });
+  };
+  await runTurn(
+    session,
+    { turnId: "one", text: "run", signal: new AbortController().signal },
+    { botId: "test", registry: new Map(), onUsage: () => {} },
+  );
+  expect(answer).toHaveBeenCalledWith("form", {});
+});

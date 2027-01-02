@@ -135,6 +135,7 @@ function createTransport() {
 }
 
 async function runPromptScenario(text, sessionId, state, io, turnState) {
+  if (text === "refuse") return { stopReason: "refusal" };
   if (text === "contract text" || text === "stream utf8") {
     const chunks = text === "contract text" ? ["contract ", "reply"] : ["Héllo 🤠 ", "wörld!"];
     io.sessionUpdate(sessionId, {
@@ -401,9 +402,9 @@ function handleMessage(msg, state, io) {
           loadSession: true,
           mcpCapabilities: { http: true, sse: false },
           promptCapabilities: { embeddedContext: true, image: true },
-          sessionCapabilities: { close: {}, resume: {} },
+          sessionCapabilities: process.env.OPENCODE_LOAD_ONLY ? {} : { close: {}, resume: {} },
         },
-        agentInfo: { name: "OpenCode", version: process.env.OPENCODE_MOCK_VERSION_MODE === "v1" ? "1.4.2" : "2.7.0" },
+        agentInfo: { name: "OpenCode", version: process.env.OPENCODE_MOCK_VERSION_MODE === "v1" ? "1.4.2" : process.env.OPENCODE_MOCK_VERSION_MODE === "early" ? "2.0.17" : "2.7.0" },
       });
       return;
     case "session/new":

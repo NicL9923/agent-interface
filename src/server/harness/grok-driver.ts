@@ -20,12 +20,13 @@
  * SOFTWARE.
  */
 
-import type { ModelProvider } from "../../shared/types.js";
+import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import {
   ACP_CANCEL_SETTLE_GRACE_MS,
   ACP_CANCELLED,
   acpCancelUnsettled,
   acpToolError,
+  acpTokenCount,
   ACP_PROMPT_TIMEOUT_MS,
   acpAdvertisedValues,
   acpAttachmentBlock,
@@ -540,7 +541,24 @@ class GrokSession implements HarnessSession {
 
   private emitUsage(turnId: string, value: unknown) {
     const event = acpUsageEvent(turnId, value);
-    if (event) this.emit(event);
+    const usage = acpRecord(value);
+    const cached = acpTokenCount(usage?.cachedReadTokens);
+    const ticks = acpTokenCount(usage?.costUsdTicks);
+    if (!event && cached === undefined && ticks === undefined) return;
+    // Grok includes cache reads in input. WildBots keeps cache writes in ordinary input.
+    const report = event ?? { type: "usage.reported" as const, turnId };
+    this.emit({
+      ...report,
+      ...(cached === undefined
+        ? {}
+        : {
+            cachedInputTokens: cached,
+            ...(event?.inputTokens === undefined
+              ? {}
+              : { inputTokens: Math.max(0, event.inputTokens - cached) }),
+          }),
+      ...(ticks === undefined ? {} : { cost: { usd: ticks / 1e10 } }),
+    });
   }
 
   private completeTurn(turn: ActiveTurn, result?: AcpObject) {
@@ -721,7 +739,21 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           const modelState = acpRecord(response.models ?? meta?.modelState);
           for (const model of acpRecords(modelState?.availableModels)) {
             const id = acpString(model.modelId);
-            if (id) models.push({ id, name: acpString(model.name) ?? id, available: true });
+            if (!id) continue;
+            const info = acpRecord(model._meta);
+            const options = acpRecords(info?.reasoningEfforts);
+            const levels = reasoningLevels.filter((level) =>
+              options.some((option) => (option.value ?? option.id) === level),
+            );
+            const preferred = levels.find((level) => level === info?.reasoningEffort);
+            models.push({
+              id,
+              name: acpString(model.name) ?? id,
+              available: true,
+              ...(levels.length
+                ? { reasoning: { levels, ...(preferred ? { default: preferred } : {}) } }
+                : {}),
+            });
           }
         } catch (error) {
           warning = acpErrorMessage(error);

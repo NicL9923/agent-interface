@@ -114,7 +114,12 @@ it("discovers models without creating or authenticating a session and falls back
       authenticated: true,
       models: [
         { id: "grok-4.6", name: "Grok 4.6", available: true },
-        { id: "grok-4.5", name: "Grok 4.5", available: true },
+        {
+          id: "grok-4.5",
+          name: "Grok 4.5",
+          available: true,
+          reasoning: { levels: ["low", "high"], default: "high" },
+        },
       ],
     },
   ]);
@@ -291,7 +296,14 @@ it("streams split UTF-8 text, thought, tools and usage while sending system cont
     { type: "activity", turnId: "one" },
     { type: "tool.completed", turnId: "one", callId: "lookup", name: "Lookup", output: "Done" },
     { type: "usage.reported", turnId: "one", contextTokens: 0, contextWindow: 500_000 },
-    { type: "usage.reported", turnId: "one", inputTokens: 31, outputTokens: 8 },
+    {
+      type: "usage.reported",
+      turnId: "one",
+      inputTokens: 21,
+      cachedInputTokens: 10,
+      cost: { usd: 0.01 },
+      outputTokens: 8,
+    },
     { type: "turn.completed", turnId: "one", text: "Hello 🌵 there", stopReason: "end_turn" },
   ]);
   await session.startTurn({ turnId: "two", text: "Extension" });

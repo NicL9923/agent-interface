@@ -242,9 +242,9 @@ export async function runTurn(
         turn.toolDispatched = true;
         return;
       case "question.asked": {
-        const answers = Object.fromEntries(
-          event.questions.map(({ id }) => [id, UNATTENDED_ANSWER]),
-        );
+        const answers = event.requiresPerson
+          ? {}
+          : Object.fromEntries(event.questions.map(({ id }) => [id, UNATTENDED_ANSWER]));
         void session.answerQuestion(event.requestId, answers).catch(() => {
           if (finished) return;
           fail("The harness asked a question that could not be answered.");

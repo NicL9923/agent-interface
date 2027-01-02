@@ -504,6 +504,22 @@ describe("openSession isolation, validation, and configuration", () => {
     ).toBe(true);
   });
 
+  it("observes load-only capabilities and rejects an unsupported early 2.x session", async () => {
+    const { session } = await openRecorded(
+      driver({ OPENCODE_LOAD_ONLY: "1" }),
+      spec({ resumeSessionId: "ses_load" }),
+    );
+    await session.close();
+    expect(
+      (await readLog())
+        .filter((e) => e.kind === "session/resume" || e.kind === "session/load")
+        .map((e) => e.kind),
+    ).toEqual(["session/load"]);
+    await expect(
+      driver({ OPENCODE_MOCK_VERSION_MODE: "early" }).openSession(spec()),
+    ).rejects.toThrow("2.0.18");
+  });
+
   it("refuses another OS user when allowUserSwitch is false", async () => {
     await expect(driver().openSession(spec({ osUser: "someone-else-entirely" }))).rejects.toThrow(
       "cannot run as OS user someone-else-entirely",
@@ -513,6 +529,15 @@ describe("openSession isolation, validation, and configuration", () => {
 });
 
 describe("turns, permissions, elicitation, usage, compaction, and cancellation", () => {
+  it("presents an empty refusal as a final response without retrying it as an outage", async () => {
+    const { session, waitFor } = await openRecorded(driver());
+    await session.startTurn({ turnId: "r", text: "refuse" });
+    expect(await waitFor("turn.completed")).toMatchObject({
+      text: "OpenCode declined this request.",
+      stopReason: "refusal",
+    });
+  });
+
   it("streams UTF-8 text, reasoning, disjoint usage, and running-session cost before turn.completed", async () => {
     const { session, events, waitFor } = await openRecorded(driver());
     await session.startTurn({ turnId: "t1", text: "stream utf8" });

@@ -397,6 +397,8 @@ export type HarnessEvent =
     }
   | {
       type: "question.asked";
+      /** Unattended turns must cancel these requests instead of submitting placeholder text. */
+      requiresPerson?: true;
       turnId: string;
       requestId: string;
       title?: string | undefined;
@@ -427,7 +429,7 @@ export type HarnessEvent =
       type: "turn.completed";
       turnId: string;
       text?: string | undefined;
-      stopReason?: "end_turn" | "interrupted" | "error" | undefined;
+      stopReason?: "end_turn" | "refusal" | "interrupted" | "error" | undefined;
     }
   | {
       type: "turn.failed";

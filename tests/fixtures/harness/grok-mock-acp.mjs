@@ -314,7 +314,7 @@ let pendingClientRequest;
           process.stdout.write(output.subarray(0, split));
           await delay(15);
           process.stdout.write(output.subarray(split));
-          complete("end_turn", { inputTokens: 31, outputTokens: 8 });
+          complete("end_turn", { inputTokens: 31, cachedReadTokens: 10, cacheCreationTokens: 4, costUsdTicks: 100000000, outputTokens: 8 });
         }
         continue;
       }

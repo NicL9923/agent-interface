@@ -21,7 +21,7 @@
  */
 
 import { constants as fsConstants, mkdirSync } from "node:fs";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { mkdtemp, open, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
@@ -32,7 +32,7 @@ import {
   acpToolError,
   ACP_PROMPT_TIMEOUT_MS,
   acpAdvertisedValues,
-  acpAttachmentBlock,
+  acpResourceLink,
   acpContentTexts,
   acpErrorMessage,
   acpFindConfig,
@@ -46,10 +46,11 @@ import {
   type AcpObject,
 } from "./acp-protocol.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { probeCliVersion } from "./cli-probe.js";
+import { compareVersions, probeCliVersion } from "./cli-probe.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
+import { parseElicitationForm } from "./mcp-elicitation.js";
 import { createModelCache } from "./model-cache.js";
 import {
   parseAntigravityResetAt,
@@ -66,7 +67,9 @@ import {
 import {
   BACKGROUND_HOLD_MS,
   checkVendorKey,
+  isModelImageMime,
   isQuotaOrRateLimitMessage,
+  readModelImage,
   reasoningInfo,
   resolveLinuxCaBundlePath,
   deliverHarnessEvent,
@@ -74,6 +77,7 @@ import {
 } from "./driver.js";
 import type {
   HarnessAccountContext,
+  HarnessAttachment,
   HarnessAuthContext,
   HarnessAuthStatus,
   HarnessDriver,
@@ -109,7 +113,6 @@ const ELICITATION_METHODS = new Set([
   "session/elicitation",
   "_session/elicitation",
 ]);
-const QUESTION_ID_NUMERIC = /^q(\d+)$/;
 const REMOVED_ENV_KEYS = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
@@ -237,10 +240,14 @@ async function setupSession(
   await authenticate(client, initialized, apiKey);
   const appendPrompt =
     Boolean(spec.systemPrompt?.trim()) && supportsSystemPromptAppend(initialized);
-  const meta = appendPrompt
-    ? { _meta: { antigravity: { systemPrompt: { append: spec.systemPrompt!.trim() } } } }
-    : {};
-  const baseParams: AcpObject = { cwd: spec.cwd, mcpServers, ...meta };
+  const version = acpString(acpRecord(initialized.agentInfo)?.version);
+  const antigravity: AcpObject = {};
+  if (appendPrompt) antigravity.systemPrompt = { append: spec.systemPrompt!.trim() };
+  // Newer agy releases otherwise hide client tools behind a lazy MCP dispatcher.
+  if (mcpServers.length && version && compareVersions(version, "1.5.26") >= 0)
+    antigravity.eagerMcpServers = mcpServers.map((server) => server.name);
+  const baseParams: AcpObject = { cwd: spec.cwd, mcpServers };
+  if (Object.keys(antigravity).length) baseParams._meta = { antigravity };
   let result: unknown;
   if (spec.resumeSessionId) {
     try {
@@ -471,328 +478,6 @@ function wrapElicitationResult(method: string, response: AcpObject): AcpObject {
   return method === "elicitation/create" ? response : { action: response };
 }
 
-type ElicitationChoiceOption = { readonly value: string; readonly label: string };
-type ElicitationField =
-  | { readonly kind: "text" }
-  | { readonly kind: "number"; readonly integer: boolean }
-  | { readonly kind: "boolean" }
-  | { readonly kind: "choice"; readonly options: ElicitationChoiceOption[] }
-  | {
-      readonly kind: "multiChoice";
-      readonly options: ElicitationChoiceOption[];
-      readonly minItems: number;
-      readonly maxItems: number;
-    };
-
-function parseElicitationEnumOptions(entries: unknown): ElicitationChoiceOption[] | undefined {
-  if (
-    !Array.isArray(entries) ||
-    entries.length === 0 ||
-    !entries.every((value): value is string => typeof value === "string")
-  ) {
-    return undefined;
-  }
-  return entries.map((value) => ({ value, label: value.trim() || value }));
-}
-
-function parseElicitationTitledOptions(entries: unknown): ElicitationChoiceOption[] | undefined {
-  if (!Array.isArray(entries) || entries.length === 0) return undefined;
-  const result: ElicitationChoiceOption[] = [];
-  for (const entry of entries) {
-    const record = acpRecord(entry);
-    const value = acpString(record?.const);
-    if (value === undefined) return undefined;
-    const label = acpString(record?.title)?.trim() || value.trim() || value;
-    result.push({ value, label });
-  }
-  return result;
-}
-
-function parseElicitationField(property: AcpObject): ElicitationField | undefined {
-  switch (property.type) {
-    case "string": {
-      if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
-        return { kind: "text" };
-      }
-      const options = Array.isArray(property.oneOf)
-        ? parseElicitationTitledOptions(property.oneOf)
-        : parseElicitationEnumOptions(property.enum);
-      return options ? { kind: "choice", options } : undefined;
-    }
-    case "array": {
-      const items = acpRecord(property.items);
-      const options =
-        items?.type === "string"
-          ? parseElicitationEnumOptions(items.enum)
-          : Array.isArray(items?.anyOf)
-            ? parseElicitationTitledOptions(items.anyOf)
-            : Array.isArray(items?.oneOf)
-              ? parseElicitationTitledOptions(items.oneOf)
-              : undefined;
-      if (!options) return undefined;
-      const minItems =
-        typeof property.minItems === "number" && Number.isFinite(property.minItems)
-          ? Math.max(0, Math.trunc(property.minItems))
-          : 0;
-      const maxItems =
-        typeof property.maxItems === "number" && Number.isFinite(property.maxItems)
-          ? Math.trunc(property.maxItems)
-          : Infinity;
-      if (maxItems <= 0 || minItems > maxItems) return undefined;
-      return { kind: "multiChoice", options, minItems, maxItems };
-    }
-    case "boolean":
-      return { kind: "boolean" };
-    case "number":
-    case "integer":
-      return { kind: "number", integer: property.type === "integer" };
-    default:
-      return undefined;
-  }
-}
-
-function matchElicitationOption(
-  options: readonly ElicitationChoiceOption[],
-  candidate: string,
-): ElicitationChoiceOption | undefined {
-  const exact = options.find((option) => option.value === candidate);
-  if (exact) return exact;
-  const byLabel = options.find((option) => option.label === candidate);
-  if (byLabel) return byLabel;
-  const trimmed = candidate.trim();
-  if (!trimmed) return undefined;
-  return options.find((option) => option.value === trimmed || option.label === trimmed);
-}
-
-function decodeMultiChoiceItems(
-  raw: string,
-  options: readonly ElicitationChoiceOption[],
-): string[] {
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (
-        Array.isArray(parsed) &&
-        parsed.every((item): item is string => typeof item === "string")
-      ) {
-        return parsed.map((item) => item.trim()).filter(Boolean);
-      }
-    } catch {
-      // Fall through to plain text matching.
-    }
-  }
-  if (matchElicitationOption(options, raw)) return [raw];
-  const split = raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (
-    split.length > 1 &&
-    split.every((part) => matchElicitationOption(options, part) !== undefined)
-  ) {
-    return split;
-  }
-  return [trimmed];
-}
-
-function sortNumericQuestionFields<T extends { readonly id: string }>(entries: readonly T[]): T[] {
-  const numericIndices: number[] = [];
-  const numericItems: { readonly num: number; readonly item: T }[] = [];
-  for (const [i, entry] of entries.entries()) {
-    const match = QUESTION_ID_NUMERIC.exec(entry.id);
-    if (!match) continue;
-    numericIndices.push(i);
-    numericItems.push({ num: Number(match[1]), item: entry });
-  }
-  if (numericItems.length <= 1) return [...entries];
-  numericItems.sort((a, b) => a.num - b.num);
-  const result = [...entries];
-  for (const [i, targetIndex] of numericIndices.entries()) {
-    const sorted = numericItems[i];
-    if (sorted) result[targetIndex] = sorted.item;
-  }
-  return result;
-}
-
-function parseElicitationForm(params: AcpObject): {
-  readonly questions: HarnessQuestion[];
-  readonly buildContent: (answers: Record<string, string>) => AcpObject | undefined;
-} | null {
-  if (params.mode !== "form") return null;
-  const schema = acpRecord(params.requestedSchema);
-  const properties = acpRecord(schema?.properties);
-  if (!properties) return null;
-
-  const required = new Set(
-    Array.isArray(schema?.required)
-      ? schema.required.filter((entry): entry is string => typeof entry === "string")
-      : [],
-  );
-  const parsedEntries: Array<{
-    readonly id: string;
-    readonly property: AcpObject;
-    readonly field: ElicitationField;
-  }> = [];
-  const byId = new Map<
-    string,
-    { readonly property: AcpObject; readonly field: ElicitationField }
-  >();
-
-  for (const [id, rawProperty] of Object.entries(properties)) {
-    const property = acpRecord(rawProperty);
-    if (!property || id.trim() !== id || !id) return null;
-    const field = parseElicitationField(property);
-    if (!field) return null;
-    const entry = { id, property, field };
-    parsedEntries.push(entry);
-    byId.set(id, entry);
-  }
-
-  // Fold optional `<id>_other` (title === "Other") and `<id>__other` text fields into their parent
-  // choice or multi-choice question so custom answers route cleanly back to the companion field.
-  const companions = new Map<string, string>();
-  for (const { id, field } of parsedEntries) {
-    if (field.kind !== "choice" && field.kind !== "multiChoice") continue;
-    const singleOther = `${id}_other`;
-    const doubleOther = `${id}__other`;
-    const singleEntry = byId.get(singleOther);
-    if (
-      singleEntry &&
-      singleEntry.field.kind === "text" &&
-      !required.has(singleOther) &&
-      acpString(singleEntry.property.title)?.trim() === "Other"
-    ) {
-      companions.set(id, singleOther);
-      continue;
-    }
-    const doubleEntry = byId.get(doubleOther);
-    if (doubleEntry && doubleEntry.field.kind === "text" && !required.has(doubleOther)) {
-      companions.set(id, doubleOther);
-    }
-  }
-  const folded = new Set(companions.values());
-  const visibleEntries = sortNumericQuestionFields(
-    parsedEntries.filter(({ id }) => !folded.has(id)),
-  );
-  if (visibleEntries.length === 0) return null;
-
-  const fallbackMessage = acpString(params.message)?.trim();
-  const questions: HarnessQuestion[] = visibleEntries.map(({ id, property, field }, index) => {
-    const title = acpString(property.title)?.trim() || undefined;
-    const description = acpString(property.description)?.trim() || undefined;
-    const header =
-      description !== undefined ? (title ?? `Question ${index + 1}`) : `Question ${index + 1}`;
-    const question = description !== undefined ? description : (title ?? fallbackMessage ?? id);
-    const options =
-      field.kind === "choice" || field.kind === "multiChoice"
-        ? field.options.map((option) => option.label)
-        : field.kind === "boolean"
-          ? ["Yes", "No"]
-          : undefined;
-    return {
-      id,
-      header,
-      question,
-      ...(options ? { options } : {}),
-      multiple: field.kind === "multiChoice",
-    };
-  });
-
-  return {
-    questions,
-    buildContent(answers: Record<string, string>): AcpObject | undefined {
-      const contentEntries: [string, unknown][] = [];
-      for (const { id, field } of visibleEntries) {
-        const raw = Object.hasOwn(answers, id) ? acpString(answers[id]) : undefined;
-        const companionId = companions.get(id);
-        switch (field.kind) {
-          case "text": {
-            if (raw !== undefined && raw.length > 0) {
-              contentEntries.push([id, raw]);
-            } else if (required.has(id)) {
-              return undefined;
-            }
-            break;
-          }
-          case "boolean": {
-            const normalized = raw?.trim().toLowerCase();
-            if (normalized === "true" || normalized === "yes") {
-              contentEntries.push([id, true]);
-            } else if (normalized === "false" || normalized === "no") {
-              contentEntries.push([id, false]);
-            } else if (required.has(id)) {
-              return undefined;
-            }
-            break;
-          }
-          case "number": {
-            const parsedNum =
-              raw !== undefined && raw.trim().length > 0 ? Number(raw.trim()) : Number.NaN;
-            if (Number.isFinite(parsedNum) && (!field.integer || Number.isInteger(parsedNum))) {
-              contentEntries.push([id, parsedNum]);
-            } else if (required.has(id)) {
-              return undefined;
-            }
-            break;
-          }
-          case "choice": {
-            if (raw === undefined || raw.trim().length === 0) {
-              if (required.has(id)) return undefined;
-              break;
-            }
-            const matched = matchElicitationOption(field.options, raw);
-            if (matched) {
-              contentEntries.push([id, matched.value]);
-            } else if (companionId) {
-              contentEntries.push([companionId, raw.trim()]);
-            } else if (required.has(id)) {
-              return undefined;
-            }
-            break;
-          }
-          case "multiChoice": {
-            if (raw === undefined || raw.trim().length === 0) {
-              if (required.has(id) && field.minItems > 0) return undefined;
-              if (required.has(id)) contentEntries.push([id, []]);
-              break;
-            }
-            const items = decodeMultiChoiceItems(raw, field.options);
-            const selectedValues: string[] = [];
-            const seenValues = new Set<string>();
-            const customTexts: string[] = [];
-            for (const item of items) {
-              const matched = matchElicitationOption(field.options, item);
-              if (matched) {
-                if (!seenValues.has(matched.value)) {
-                  seenValues.add(matched.value);
-                  selectedValues.push(matched.value);
-                }
-              } else if (item.trim().length > 0) {
-                customTexts.push(item.trim());
-              }
-            }
-            if (selectedValues.length > field.maxItems) return undefined;
-            if (selectedValues.length > 0) {
-              if (selectedValues.length < field.minItems) return undefined;
-              contentEntries.push([id, selectedValues]);
-            }
-            if (companionId && customTexts.length > 0) {
-              contentEntries.push([companionId, customTexts.join(", ")]);
-            }
-            if (selectedValues.length === 0 && !(companionId && customTexts.length > 0)) {
-              if (required.has(id)) return undefined;
-            }
-            break;
-          }
-        }
-      }
-      return Object.fromEntries(contentEntries);
-    },
-  };
-}
-
 function advertisedModelsFromSetup(setup: AcpObject): Array<{ id: string; name: string }> {
   const seen = new Set<string>();
   const models: Array<{ id: string; name: string }> = [];
@@ -824,6 +509,39 @@ function reasoningFromConfigOptions(configOptions: AcpObject[]) {
       (option) => reasoningLevels.find((level) => level === acpString(option.value)) ?? [],
     ),
   );
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INLINE_BYTES = 30 * 1024 * 1024;
+
+/** agy rejects GIFs or oversized media and may keep rejecting later turns in the session. */
+export async function antigravityAttachmentBlocks(
+  attachments: readonly HarnessAttachment[],
+): Promise<AcpObject[]> {
+  const blocks: AcpObject[] = [];
+  let remaining = MAX_INLINE_BYTES;
+  // Allocate the inline budget in prompt order, before reading large files.
+  for (const attachment of attachments) {
+    const limit = Math.min(remaining, MAX_IMAGE_BYTES);
+    if (
+      !isModelImageMime(attachment.mime) ||
+      !limit ||
+      (await stat(attachment.path)).size > limit
+    ) {
+      blocks.push(acpResourceLink(attachment));
+      continue;
+    }
+    const image = await readModelImage(attachment);
+    // Use the sniffed MIME and actual length in case the file changed after stat.
+    const bytes = image ? Buffer.byteLength(image.data, "base64") : 0;
+    if (!image || image.mimeType === "image/gif" || bytes > limit) {
+      blocks.push(acpResourceLink({ ...attachment, mime: image?.mimeType ?? attachment.mime }));
+      continue;
+    }
+    remaining -= bytes;
+    blocks.push({ type: "image", ...image });
+  }
+  return blocks;
 }
 
 class AntigravitySession implements HarnessSession {
@@ -1015,7 +733,7 @@ class AntigravitySession implements HarnessSession {
     let checkOutcome: AntigravityOutcomeChecker | undefined;
     try {
       [attachments, initialLogOffset, checkOutcome] = await Promise.all([
-        Promise.all((input.attachments ?? []).map(acpAttachmentBlock)),
+        antigravityAttachmentBlocks(input.attachments ?? []),
         this.logFile
           ? open(
               this.logFile,
@@ -1144,7 +862,7 @@ class AntigravitySession implements HarnessSession {
       const requestId = `question-${++this.nextQuestion}`;
       const pending = deferred<unknown>();
       this.questions.set(requestId, (answers) => {
-        if (answers === undefined) {
+        if (!answers || Object.keys(answers).length === 0) {
           pending.resolve(wrapElicitationResult(method, { action: "cancel" }));
           return;
         }
@@ -1158,6 +876,7 @@ class AntigravitySession implements HarnessSession {
       });
       this.emit({
         type: "question.asked",
+        requiresPerson: true,
         turnId: turn.id,
         requestId,
         title:
@@ -1733,6 +1452,21 @@ class AntigravitySession implements HarnessSession {
   }
 }
 
+/** Cross-user spawns must never inherit ambient server environment variables. */
+const crossUserEnv = (sessionEnv?: Record<string, string>): ChildEnv => {
+  const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
+  return childEnv({
+    inherit: "nothing",
+    values: {
+      ...sessionEnv,
+      ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      PYTHONUNBUFFERED: "1",
+    },
+  });
+};
+
 export function createAntigravityDriver(options: AntigravityDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "agy";
   const prefixArgs = [...(options.args ?? [])];
@@ -1775,7 +1509,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   };
 
   const acpArgs = (
-    fullPermissions: boolean,
+    permissions: Pick<HarnessSessionSpec, "fullPermissions" | "noTools">,
     logFile?: string,
     includeGeminiDir = true,
     dir = geminiDir,
@@ -1786,23 +1520,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     "--app-data-dir",
     "antigravity-acp",
     ...(logFile ? ["--log-file", logFile] : []),
-    ...(fullPermissions ? ["--dangerously-skip-permissions"] : []),
+    ...(permissions.noTools
+      ? ["--include-default-customizations=false"]
+      : permissions.fullPermissions
+        ? ["--dangerously-skip-permissions"]
+        : []),
   ];
-
-  /** Cross-user spawns must never inherit ambient server environment variables. */
-  const crossUserEnv = (sessionEnv?: Record<string, string>): ChildEnv => {
-    const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
-    return childEnv({
-      inherit: "nothing",
-      values: {
-        ...sessionEnv,
-        ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
-        AGY_ACP_FORCE_FILE_STORAGE: "1",
-        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-        PYTHONUNBUFFERED: "1",
-      },
-    });
-  };
 
   const accountCommand = (ctx: HarnessAccountContext, ...args: string[]) => ({
     command,
@@ -1868,7 +1591,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
         let latestConfigOptions: AcpObject[] | undefined;
         const client = new AcpStdio({
           command,
-          args: acpArgs(false, undefined, !account, account ? geminiDir : profileDir),
+          args: acpArgs(
+            { fullPermissions: false },
+            undefined,
+            !account,
+            account ? geminiDir : profileDir,
+          ),
           cwd: scratch,
           env: account ? crossUserEnv(ctx?.env) : env,
           ...(account ? { osUser: account, headlessFileStorage: !apiKey } : {}),
@@ -2051,9 +1779,9 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       if (otherUser && !options.allowUserSwitch) {
         throw new Error(`Antigravity must be launched by the session's OS user: ${spec.osUser}`);
       }
-      const mcpServers = (spec.mcpServers ?? []).map((server) =>
-        acpMcpServer(server, "Antigravity"),
-      );
+      const mcpServers = spec.noTools
+        ? []
+        : (spec.mcpServers ?? []).map((server) => acpMcpServer(server, "Antigravity"));
       let env: ChildEnv;
       let apiKey: string | undefined;
       let profileDir: string | undefined;
@@ -2075,14 +1803,14 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       const createClient = () =>
         new AcpStdio({
           command,
-          args: acpArgs(spec.fullPermissions, logFile, !otherUser, profileDir ?? geminiDir),
+          args: acpArgs(spec, logFile, !otherUser, profileDir ?? geminiDir),
           cwd: spec.cwd,
           env,
           ...(otherUser ? { osUser: otherUser, headlessFileStorage: !apiKey } : {}),
           requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
           onNotification: (method, params) => session?.onNotification(method, params),
           onRequest: (method, params) =>
-            session
+            session && !spec.noTools
               ? session.onRequest(method, params)
               : method === "session/request_permission"
                 ? { outcome: ACP_CANCELLED }
@@ -2127,7 +1855,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           client,
           spec.sessionKey,
           providerSessionId,
-          spec.fullPermissions,
+          spec.fullPermissions && !spec.noTools,
           systemPromptApplied ? undefined : spec.systemPrompt,
           options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
           async (signal) => (await launchAndConfigure(providerSessionId, signal)).client,

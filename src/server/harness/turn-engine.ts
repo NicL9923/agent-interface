@@ -883,14 +883,14 @@ export function createTurnEngine({
             );
           }),
         );
-      const failureMessage = event.type === "turn.failed" ? event.message : undefined;
-      if (tryFallback(turn, failureMessage)) return;
+      if (tryFallback(turn, reason)) return;
       failures.turn(failure);
       finish(turn, "failed", "The harness reported a turn failure.");
     } else if (event.stopReason === "interrupted") {
       finish(turn, "interrupted", "The harness interrupted the reply.");
     } else {
-      if (!turn.target?.isFallback) launchPolicy.clearPrimaryCooldown(turn.bot);
+      if (!turn.target?.isFallback && event.stopReason !== "refusal")
+        launchPolicy.clearPrimaryCooldown(turn.bot);
       if (event.text !== undefined) {
         turn.rawText = stripEmittedProgressPrefix(event.text, turn.emittedProgressPrefix);
       } else if (turn.emittedProgressPrefix) {

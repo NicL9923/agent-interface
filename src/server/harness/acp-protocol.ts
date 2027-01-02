@@ -110,6 +110,10 @@ export function isUnsupportedAcpOption(error: unknown): boolean {
 export async function acpAttachmentBlock(attachment: HarnessAttachment): Promise<AcpObject> {
   const image = await readModelImage(attachment);
   if (image) return { type: "image", mimeType: image.mimeType, data: image.data };
+  return acpResourceLink(attachment);
+}
+
+export function acpResourceLink(attachment: HarnessAttachment): AcpObject {
   return {
     type: "resource_link",
     uri: pathToFileURL(attachment.path).href,

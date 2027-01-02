@@ -210,6 +210,7 @@ async function initializeAcp(client: AcpStdio): Promise<AcpObject> {
 
 async function openOrResumeAcpSession(
   client: AcpStdio,
+  initialized: AcpObject,
   spec: HarnessSessionSpec,
   mcpServers: AcpObject[],
 ): Promise<AcpObject> {
@@ -217,20 +218,18 @@ async function openOrResumeAcpSession(
   if (!spec.resumeSessionId) {
     return acpRecord(await client.request("session/new", params)) ?? {};
   }
-  try {
-    return (
-      acpRecord(
-        await client.request("session/resume", { ...params, sessionId: spec.resumeSessionId }),
-      ) ?? {}
-    );
-  } catch (error) {
-    if (!(error instanceof AcpRpcError) || error.code !== -32601) throw error;
-    return (
-      acpRecord(
-        await client.request("session/load", { ...params, sessionId: spec.resumeSessionId }),
-      ) ?? {}
-    );
+  const caps = acpRecord(initialized.agentCapabilities);
+  const sessions = acpRecord(caps?.sessionCapabilities);
+  const resume = { ...params, sessionId: spec.resumeSessionId };
+  if (sessions?.resume || caps?.loadSession !== true) {
+    try {
+      return acpRecord(await client.request("session/resume", resume)) ?? {};
+    } catch (error) {
+      if (!(error instanceof AcpRpcError) || error.code !== -32601 || caps?.loadSession === false)
+        throw error;
+    }
   }
+  return acpRecord(await client.request("session/load", resume)) ?? {};
 }
 
 async function configureAcpSession(
@@ -480,7 +479,7 @@ class OpenCodeSession implements HarnessSession {
       const requestId = `question-${++this.nextQuestion}`;
       const pending = deferred<unknown>();
       this.questions.set(requestId, (answers) => {
-        if (answers === undefined) {
+        if (!answers || Object.keys(answers).length === 0) {
           pending.resolve({ action: "cancel" });
           return;
         }
@@ -491,6 +490,7 @@ class OpenCodeSession implements HarnessSession {
       });
       this.emit({
         type: "question.asked",
+        requiresPerson: true,
         turnId: turn.id,
         requestId,
         ...(parsed.title ? { title: parsed.title } : {}),
@@ -636,12 +636,19 @@ class OpenCodeSession implements HarnessSession {
       case "max_tokens":
       case "max_turn_requests":
       case "refusal":
+        // A provider decision is final. Retrying on another model would replay the request.
         this.clearTurn(turn);
         this.emit({
           type: "turn.completed",
           turnId: turn.id,
-          text: turn.text.join(""),
-          stopReason: reason === "cancelled" || turn.cancelling ? "interrupted" : "end_turn",
+          text:
+            turn.text.join("") || (reason === "refusal" ? "OpenCode declined this request." : ""),
+          stopReason:
+            reason === "cancelled" || turn.cancelling
+              ? "interrupted"
+              : reason === "refusal"
+                ? "refusal"
+                : "end_turn",
         });
         return;
       case undefined:
@@ -864,8 +871,8 @@ export function createOpenCodeDriver(options: OpenCodeDriverOptions = {}): Harne
     });
 
     try {
-      await initializeAcp(client);
-      const setup = await openOrResumeAcpSession(client, spec, mcpServers);
+      const initialized = await initializeAcp(client);
+      const setup = await openOrResumeAcpSession(client, initialized, spec, mcpServers);
       const providerSessionId = spec.resumeSessionId ?? acpString(setup.sessionId);
       if (!providerSessionId) {
         throw new Error("OpenCode did not return an ACP session ID");

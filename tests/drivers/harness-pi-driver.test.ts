@@ -198,7 +198,15 @@ async function openRecorded(d: ReturnType<typeof driver>, s = spec()) {
 
 describe("probe", () => {
   it("reports the version printed by --version", async () => {
-    await expect(driver().probe()).resolves.toEqual({ available: true, version: "0.79.10" });
+    const pi = (PI_MOCK_VERSION: string) => driver({ PI_MOCK_VERSION });
+    await expect(pi("0.84.3").probe()).resolves.toEqual({ available: true, version: "0.84.3" });
+    const old = pi("0.84.2");
+    await expect(old.openSession(spec({ reasoning: "high" }))).rejects.toThrow("0.84.3");
+    expect(await commands("set_thinking_level")).toEqual([]);
+    await expect(old.probe()).resolves.toMatchObject({
+      available: false,
+      reason: expect.stringContaining("0.84.3"),
+    });
   });
 
   it("reports a missing binary, a hang and a failing exit with distinct reasons", async () => {
@@ -254,13 +262,8 @@ describe("listModels", () => {
 
   it("falls back to an unauthenticated catalog with the reason when Pi rejects the request", async () => {
     const providers = await driver({ PI_MOCK_MODELS: "fail" }).listModels();
-    expect(providers.map((p) => p.id)).toEqual([
-      "openrouter",
-      "google",
-      "anthropic",
-      "openai",
-      "ollama",
-    ]);
+    const ids = providers.map((p) => p.id);
+    expect(ids).toEqual(["openrouter", "google", "anthropic", "openai", "ollama"]);
     expect(providers[0]!.models).toEqual(
       OPENROUTER_BACKUP_MODELS.map((model) => ({ ...model, available: false })),
     );
@@ -664,6 +667,29 @@ describe("extension dialogs", () => {
 });
 
 describe("compaction", () => {
+  it.each(["already", "race", "cancel"])(
+    "holds prompts across background compaction (%s)",
+    async (mode) => {
+      const gate = await createMockGate();
+      const { session, waitFor } = await openRecorded(
+        driver({ ...gate.env, PI_MOCK_COMPACTION: mode === "already" ? mode : "race" }),
+      );
+      const started = session.startTurn({ turnId: "next", text: "hello" });
+      void started.catch(() => undefined);
+      await gate.reached("background");
+      if (mode === "cancel") {
+        await waitFor("activity");
+        await session.interrupt("next");
+      }
+      gate.release("background");
+      await started;
+      expect((await waitFor("turn.completed")).stopReason).toBe(
+        mode === "cancel" ? "interrupted" : "end_turn",
+      );
+      expect(await commands("prompt")).toHaveLength(mode === "race" ? 2 : 1);
+    },
+  );
+
   it.each([
     ["during a turn", "compact", [{ type: "context.compacted", turnId: "t1" }]],
     ["between turns", "compact-later", [{ type: "context.compacted" }]],
@@ -811,29 +837,17 @@ describe("bridge extension and cleanup", () => {
         ) => Promise<{ content: Array<{ type: string; text?: string }> }>;
       }> = [];
       const warnings: string[] = [];
-      const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>();
-      const fakePi = {
-        on(name: string, fn: (event: unknown, ctx: unknown) => Promise<void>) {
-          const list = handlers.get(name) ?? [];
-          list.push(fn);
-          handlers.set(name, list);
+      const startup: Array<(event: unknown, ctx: unknown) => Promise<void>> = [];
+      await mod.default({
+        on(name: string, fn: (typeof startup)[number]) {
+          if (name === "session_start") startup.push(fn);
         },
         registerTool(tool: (typeof registered)[number]) {
           registered.push(tool);
         },
-      };
-
-      await mod.default(fakePi);
-      for (const fn of handlers.get("session_start") ?? []) {
-        await fn(
-          {},
-          {
-            ui: {
-              notify: (msg: string) => warnings.push(msg),
-            },
-          },
-        );
-      }
+      });
+      const ui = { notify: (msg: string) => warnings.push(msg) };
+      for (const fn of startup) await fn({}, { ui });
 
       expect(warnings).toEqual([]);
       const toolNames = registered.map((t) => t.name);
@@ -935,7 +949,8 @@ describe("close", () => {
 describe("listModels caching and runOnce bounds", () => {
   it("caches listModels for modelCacheTtlMs, dedupes concurrent calls, isolates cacheKey, and skips caching fallbacks", async () => {
     let clock = 1_000;
-    const d = driver({}, { modelCacheTtlMs: 60_000, now: () => clock });
+    const cache = { modelCacheTtlMs: 60_000, now: () => clock };
+    const d = driver({}, cache);
     const [first, concurrent] = await Promise.all([d.listModels(), d.listModels()]);
     expect(concurrent).toBe(first);
     expect(await commands("get_available_models")).toHaveLength(1);
@@ -958,10 +973,7 @@ describe("listModels caching and runOnce bounds", () => {
     expect(await commands("get_available_models")).toHaveLength(3);
 
     // Failed RPC fallback responses must not be cached.
-    const failing = driver(
-      { PI_MOCK_MODELS: "fail" },
-      { modelCacheTtlMs: 60_000, now: () => clock },
-    );
+    const failing = driver({ PI_MOCK_MODELS: "fail" }, cache);
     const failA = await failing.listModels();
     const failB = await failing.listModels();
     expect(failA[0]?.authenticated).toBe(false);
@@ -975,12 +987,7 @@ describe("listModels caching and runOnce bounds", () => {
       noisyScript,
       `process.stdout.write("x".repeat(${DEFAULT_CLI_PROBE_MAX_BYTES + 1024}));\n`,
     );
-    const noisyDriver = createPiDriver({
-      command: process.execPath,
-      args: [noisyScript],
-      probeTimeoutMs: 2_000,
-    });
-    const probed = await noisyDriver.probe();
+    const probed = await driver({}, { args: [noisyScript] }).probe();
     expect(probed.available).toBe(false);
     expect(probed.reason).toContain("exceeded the size limit");
   });
