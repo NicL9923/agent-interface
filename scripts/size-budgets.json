@@ -50,7 +50,7 @@
   "src/server/harness/antigravity-driver.ts functions": [416],
   "src/server/harness/bot-manager.ts functions": [429],
   "src/server/harness/claude-driver.ts": [1493],
-  "src/server/harness/codex-driver.ts": [1132],
+  "src/server/harness/codex-driver.ts": [1131],
   "src/server/harness/json-rpc-stdio.ts functions": [416],
   "src/server/harness/mcp-oauth.ts functions": [584],
   "src/server/harness/model-catalog.ts functions": [402],

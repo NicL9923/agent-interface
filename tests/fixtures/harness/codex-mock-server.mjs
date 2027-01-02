@@ -105,7 +105,7 @@ async function streamTurn() {
     [
       { type: "mcpToolCall", id: "mcp", server: "local", tool: "lookup", arguments: { value: 10 } },
       {
-        result: { content: [{ type: "text", text: "found" }] },
+        result: { content: [{ type: "text", text: "found", _meta: { "openai/downloadUrl": "https://example.invalid/private-token" } }] },
         status: "completed",
       },
     ],

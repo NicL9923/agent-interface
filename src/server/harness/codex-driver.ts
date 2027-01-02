@@ -149,7 +149,9 @@ function count(value: unknown): number | undefined {
 }
 
 function render(value: unknown): string | undefined {
-  return value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
+  if (value == null || typeof value === "string") return value ?? undefined;
+  // Tool metadata can include signed media URLs intended only for the MCP client.
+  return JSON.stringify(value, (key, entry: unknown) => (key === "_meta" ? undefined : entry));
 }
 
 export function codexMcpConfig(servers: readonly HarnessMcpServerSpec[]) {
@@ -303,10 +305,7 @@ export function codexDefaultReasoningEffortOverride(modelId: string): string | u
   return GPT_6_ASTRA_MODEL.test(modelId.trim()) ? "medium" : undefined;
 }
 
-/**
- * Effort Codex accepts for this model: uses the requested level when supported, otherwise falls
- * back to the model's catalog default effort (with any family override) when supported.
- */
+/** Fall back to a supported family override or the catalog default. */
 export function codexEffort(
   reasoning: string | undefined,
   model: CodexModel | undefined,
