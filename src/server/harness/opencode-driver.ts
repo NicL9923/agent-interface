@@ -28,6 +28,7 @@ import {
   isUnsupportedAcpOption,
   type AcpObject,
 } from "./acp-protocol.js";
+import { unsupportedCliVersion } from "./cli-version-policy.js";
 import { DEFAULT_CLI_PROBE_MAX_BYTES, probeCliVersion } from "./cli-probe.js";
 import {
   checkVendorKey,
@@ -105,7 +106,6 @@ export interface OpenCodeDriverOptions {
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-const MINIMUM_OPENCODE_VERSION = "2.0.0";
 const SESSION_CLOSE_TIMEOUT_MS = 2_000;
 
 const CAPABILITIES: HarnessDriverCapabilities = {
@@ -202,6 +202,9 @@ async function initializeAcp(client: AcpStdio): Promise<AcpObject> {
       `OpenCode returned an unsupported ACP protocol version: ${String(response?.protocolVersion)}`,
     );
   }
+  const version = acpString(acpRecord(response.agentInfo)?.version);
+  const reason = version && unsupportedCliVersion("opencode", version);
+  if (reason) throw new Error(reason);
   return response;
 }
 
@@ -738,15 +741,13 @@ export function createOpenCodeDriver(options: OpenCodeDriverOptions = {}): Harne
       maxBytes: DEFAULT_CLI_PROBE_MAX_BYTES,
       label: "OpenCode CLI",
       streams: "both",
-      minimum: MINIMUM_OPENCODE_VERSION,
+      unsupportedVersion: (version) => unsupportedCliVersion("opencode", version),
       parseVersion: parseOpenCodeVersion,
       includeVersionOnNonZero: true,
       messages: {
-        missing: `OpenCode CLI (${command}) was not found. Install @opencode/cli v2 or newer.`,
+        missing: `OpenCode CLI (${command}) was not found. Install @opencode/cli@2.`,
         timeout: `OpenCode CLI timed out running --version after ${probeTimeoutMs}ms.`,
         noVersion: "Could not read the OpenCode version from `opencode --version`.",
-        tooOld: (version, minimum) =>
-          `OpenCode CLI ${version} is unsupported; upgrade to ${minimum} or newer.`,
         nonZero: (code) => `OpenCode CLI exited with code ${code} running --version.`,
         error: (error) =>
           error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"

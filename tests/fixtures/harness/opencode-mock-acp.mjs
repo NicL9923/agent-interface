@@ -403,7 +403,7 @@ function handleMessage(msg, state, io) {
           promptCapabilities: { embeddedContext: true, image: true },
           sessionCapabilities: { close: {}, resume: {} },
         },
-        agentInfo: { name: "OpenCode", version: "2.7.0" },
+        agentInfo: { name: "OpenCode", version: process.env.OPENCODE_MOCK_VERSION_MODE === "v1" ? "1.4.2" : "2.7.0" },
       });
       return;
     case "session/new":

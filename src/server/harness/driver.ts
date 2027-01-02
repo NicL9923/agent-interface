@@ -485,7 +485,8 @@ export type HarnessLoginFlow =
   | {
       kind: "device_code";
       url: string;
-      userCode: string;
+      /** Some device links already include the authorization challenge. */
+      userCode?: string;
       expiresAt?: number;
       /** Resolves when the vendor reports completion. Rejects with a user-facing reason. */
       completion: Promise<HarnessAuthStatus>;

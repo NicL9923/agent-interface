@@ -102,28 +102,19 @@ function findUrl(output: string, accepts: (url: URL) => boolean): string | undef
  * code goes to the CLI's input, and the CLI writes the token in its own account.
  */
 export async function startPasteCodeLogin(login: PasteCodeLogin): Promise<HarnessLoginFlow> {
-  return startCodeLogin(login);
+  return startCodeLogin(login, "paste_code");
 }
 
-export function startDeviceCodeLogin(
-  login: PasteCodeLogin & {
-    deviceCode: (output: string) => string | undefined;
-  },
-): Promise<HarnessLoginFlow> {
-  return startCodeLogin(login, login.deviceCode);
+export function startBrowserLogin(login: PasteCodeLogin): Promise<HarnessLoginFlow> {
+  return startCodeLogin(login, "device_code");
 }
 
 async function startCodeLogin(
   login: PasteCodeLogin,
-  deviceCode?: (output: string) => string | undefined,
+  kind: "device_code" | "paste_code",
 ): Promise<HarnessLoginFlow> {
   const running = start(login);
-  function read(output: string) {
-    const url = findUrl(output, login.signInUrl);
-    const userCode = deviceCode?.(output);
-    if (url && (!deviceCode || userCode)) return { url, userCode };
-    return undefined;
-  }
+  const read = (output: string) => findUrl(output, login.signInUrl);
   const prompt = await new Promise<ReturnType<typeof read>>((resolve) => {
     const done = (value?: ReturnType<typeof read>) => {
       clearTimeout(timer);
@@ -143,7 +134,7 @@ async function startCodeLogin(
       "The sign-in did not start. Check that the CLI is installed for every account.",
     );
   }
-  const { url, userCode } = prompt;
+  const url = prompt;
   let cancelled = false;
   const expiry = setTimeout(() => void running.close(), login.ttlMs ?? LOGIN_TTL_MS);
   expiry.unref?.();
@@ -154,7 +145,7 @@ async function startCodeLogin(
     const status = await login.status();
     if (status.state === "connected") return status;
     throw new Error(
-      code === 0
+      code === 0 || kind === "device_code"
         ? "The sign-in did not finish. Start it again."
         : "That code was not accepted. Start the sign-in again to get a new one.",
     );
@@ -165,7 +156,7 @@ async function startCodeLogin(
     clearTimeout(expiry);
     await running.close();
   }
-  if (userCode) return { kind: "device_code", url, userCode, completion, cancel };
+  if (kind === "device_code") return { kind, url, completion, cancel };
   return {
     kind: "paste_code",
     url,

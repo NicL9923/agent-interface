@@ -183,8 +183,11 @@ describe("probe", () => {
     expect(v1).toEqual({
       available: false,
       version: "1.4.2",
-      reason: "OpenCode CLI 1.4.2 is unsupported; upgrade to 2.0.0 or newer.",
+      reason: expect.stringContaining("2.x"),
     });
+    await expect(driver({ OPENCODE_MOCK_VERSION_MODE: "v1" }).openSession(spec())).rejects.toThrow(
+      /OpenCode.*2\.x/,
+    );
 
     const missing = await createOpenCodeDriver({ command: path.join(dir, "no-opencode") }).probe();
     expect(missing).toMatchObject({

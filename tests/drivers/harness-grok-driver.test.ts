@@ -73,7 +73,7 @@ function watch(session: HarnessSession) {
 
 it("probes the version without allowing auto-updates and reports clean failures", async () => {
   const { driver, messages } = await fixture();
-  await expect(driver.probe()).resolves.toEqual({ available: true, version: "1.0.92" });
+  await expect(driver.probe()).resolves.toEqual({ available: true, version: "2.0.31" });
   expect(await messages()).toEqual([
     expect.objectContaining({ argv: ["--no-auto-update", "--version"], updaterDisabled: "1" }),
   ]);
@@ -93,6 +93,16 @@ it("probes the version without allowing auto-updates and reports clean failures"
     available: false,
     reason: "Grok version probe timed out",
   });
+});
+
+it("rejects a legacy Grok binary at discovery and when opening a saved bot", async () => {
+  const { driver, open, messages } = await fixture("legacy");
+  await expect(driver.probe()).resolves.toMatchObject({
+    available: false,
+    reason: expect.stringContaining("2.x"),
+  });
+  await expect(open()).rejects.toThrow(/Grok.*2\.x/);
+  expect((await messages()).some((m) => m.method === "session/new")).toBe(false);
 });
 
 it("discovers models without creating or authenticating a session and falls back to Grok Build", async () => {
@@ -555,6 +565,24 @@ rl.on("line", (line) => {
       outputTokens: 50,
     },
   ]);
+});
+
+it("does not report a connected key when Grok only offers a browser login", async () => {
+  const { driver } = await fixture("browser-only");
+  const ctx = { env: { XAI_API_KEY: "synthetic" } };
+  await expect(driver.auth!.status!(ctx)).resolves.toMatchObject({
+    state: "unavailable",
+    detail: expect.stringContaining("sign in"),
+  });
+  expect((await driver.listModels(ctx))[0]).toMatchObject({
+    authenticated: false,
+    warning: expect.stringContaining("sign in"),
+  });
+  const both = await fixture("both-auth");
+  await expect(both.driver.auth!.status!(ctx)).resolves.toMatchObject({
+    state: "connected",
+    accountLabel: "API key",
+  });
 });
 
 it("pins a selected xAI key before opening a session and blocks native media on no-tool turns", async () => {

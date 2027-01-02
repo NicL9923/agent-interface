@@ -97,6 +97,7 @@ export interface ProbeCliVersionOptions {
   streams?: "stdout" | "both";
   /** Minimum accepted version (inclusive). */
   minimum?: string;
+  unsupportedVersion?: (version: string) => string | undefined;
   /** Custom version extractor; defaults to semver pattern. */
   parseVersion?: (output: string) => string | undefined;
   /** Preserve a parsed version even when `--version` exits non-zero. */
@@ -174,6 +175,9 @@ export async function probeCliVersion(
       reason: messages.noVersion ?? `${label} returned no version`,
     };
   }
+
+  const reason = options.unsupportedVersion?.(version);
+  if (reason) return { available: false, version, reason };
 
   if (minimum && compareVersions(version, minimum) < 0) {
     return {

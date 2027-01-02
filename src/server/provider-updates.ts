@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { unsupportedCliVersion } from "./harness/cli-version-policy.js";
 import { childEnv } from "./child-env.js";
 import { execFileAsync } from "./child-process.js";
 import {
@@ -272,6 +273,8 @@ async function lookupNpmLatest(ctx: RecipeContext, pkg: string): Promise<LatestR
   return { latestVersion: null };
 }
 
+const npmTarget = (pkg: string) => (pkg === "@opencode/cli" ? "@opencode/cli@2" : `${pkg}@latest`);
+
 async function npmInstall(
   ctx: RecipeContext,
   strategy: InstallStrategy,
@@ -279,10 +282,10 @@ async function npmInstall(
 ): Promise<void> {
   if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
     if (nativeLaunchers.has(pkg)) await allowLauncherScript(strategy.prefixDir, pkg);
-    await ctx.runCommand("npm", ["install", "--prefix", strategy.prefixDir, `${pkg}@latest`]);
+    await ctx.runCommand("npm", ["install", "--prefix", strategy.prefixDir, npmTarget(pkg)]);
   } else {
     const allow = nativeLaunchers.has(pkg) ? [`--allow-scripts=${pkg}`] : [];
-    await ctx.runCommand("npm", ["install", "-g", ...allow, `${pkg}@latest`]);
+    await ctx.runCommand("npm", ["install", "-g", ...allow, npmTarget(pkg)]);
   }
 }
 
@@ -501,7 +504,7 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
     label: "OpenCode",
     binary: "opencode",
     npmPackage: "@opencode/cli",
-    manualCommand: "npm install -g @opencode/cli@latest",
+    manualCommand: "npm install -g --allow-scripts=@opencode/cli @opencode/cli@2",
     latest: (ctx) => lookupNpmLatest(ctx, "@opencode/cli"),
   },
   pi: {
@@ -514,9 +517,8 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
   grok: {
     label: "Grok",
     binary: "grok",
-    detectNative: ({ commandPath, normalizedCmd, resolvedPath }) =>
-      normalizedCmd.endsWith("/.grok/bin/grok") ||
-      /\/\.?grok\/(?:bin|downloads)\/(?:grok|agent-host)(?:-|$)/.test(resolvedPath)
+    detectNative: ({ commandPath, resolvedPath }) =>
+      /\/downloads\/agent-host-2\.\d+\.\d+-/.test(resolvedPath)
         ? { commandPath, resolvedPath, canUpdate: true, installKind: "native" }
         : null,
     latest: async (ctx) => {
@@ -526,16 +528,18 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
         timeoutMs: ctx.checkTimeoutMs,
       });
       const result = JSON.parse(stdout) as {
-        installer?: unknown;
+        currentVersion?: string;
+        installedVersion?: string;
         latestVersion?: unknown;
         error?: unknown;
       };
       return {
         latestVersion:
           !result.error &&
-          (result.installer === undefined || result.installer === "internal") &&
+          !unsupportedCliVersion("grok", result.currentVersion) &&
+          !unsupportedCliVersion("grok", result.installedVersion) &&
           typeof result.latestVersion === "string" &&
-          SEMVER_RE.test(result.latestVersion)
+          !unsupportedCliVersion("grok", result.latestVersion)
             ? result.latestVersion
             : null,
       };
@@ -544,7 +548,7 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
       const latest = await ctx.lookupLatest("grok", true);
       const done = preflightVersionedUpdate("Grok", installedVersion, latest);
       if (done) return done;
-      await ctx.runCommand(strategy.commandPath!, ["update"]);
+      await ctx.runCommand(strategy.commandPath!, ["update", "--version", latest.latestVersion!]);
       return undefined;
     },
   },
@@ -563,9 +567,9 @@ function detectNpmStrategy(
   const isGlobal = prefixDir.endsWith("/lib");
   const allow = nativeLaunchers.has(pkg);
   const manualCommand = isGlobal
-    ? `npm install -g ${allow ? `--allow-scripts=${pkg} ` : ""}${pkg}@latest`
+    ? `npm install -g ${allow ? `--allow-scripts=${pkg} ` : ""}${npmTarget(pkg)}`
     : (allow ? `npm pkg set "allowScripts.${pkg}=true" --json --prefix ${prefixDir} && ` : "") +
-      `npm install --prefix ${prefixDir} ${pkg}@latest`;
+      `npm install --prefix ${prefixDir} ${npmTarget(pkg)}`;
   return {
     canUpdate: true,
     installKind: isGlobal ? "npm_global" : "npm_prefix",
@@ -842,6 +846,8 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       let result: LatestResult = { latestVersion: null };
       try {
         result = await RECIPES[harness].latest(recipeCtx);
+        if (unsupportedCliVersion(harness, result.latestVersion ?? undefined))
+          result = { latestVersion: null };
       } catch {
         result = { latestVersion: null };
       }
@@ -891,6 +897,8 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     harness: NativeHarnessKind,
     installedVersion: string | undefined,
   ): Promise<UpdateOutcome> {
+    const reason = unsupportedCliVersion(harness, installedVersion);
+    if (reason) throw new Error(reason);
     const recipe = RECIPES[harness];
     const strategy = await detectInstallStrategy(harness, resolveBinary, platform, arch);
     if (!strategy.canUpdate || !strategy.commandPath) {
@@ -924,9 +932,10 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
 
   return {
     async inspect(harness, installedVersion, opts) {
+      const reason = unsupportedCliVersion(harness, installedVersion);
       const [strategy, latest] = await Promise.all([
         detectInstallStrategy(harness, resolveBinary, platform, arch),
-        installedVersion
+        installedVersion && !reason
           ? lookupLatest(harness, opts?.refresh)
           : Promise.resolve({ latestVersion: null }),
       ]);
@@ -936,7 +945,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       return {
         ...(latest.latestVersion ? { latestVersion: latest.latestVersion } : {}),
         updateAvailable,
-        canUpdate: strategy.canUpdate,
+        canUpdate: !reason && strategy.canUpdate,
         state: status?.state ?? "idle",
         ...(status?.message ? { message: status.message } : {}),
         ...(status?.startedAt ? { startedAt: status.startedAt } : {}),

@@ -602,10 +602,8 @@ export function createProviderAccounts({
       throw new Conflict(errorMessage(error, "Sign-in could not start."));
     });
     if (login?.kind === "device_code" || login?.kind === "paste_code") {
-      const expiresAt = Math.min(
-        (login.kind === "device_code" ? login.expiresAt : undefined) ?? ttlEnd,
-        ttlEnd,
-      );
+      const expiry = login.kind === "device_code" ? login.expiresAt : undefined;
+      const expiresAt = Math.min(expiry ?? ttlEnd, ttlEnd);
       entry.expiresAt = expiresAt;
       entry.cancel = () => login.cancel();
       if (login.kind === "paste_code") entry.submit = (code) => login.submit(code);
@@ -614,10 +612,12 @@ export function createProviderAccounts({
         kind: login.kind,
         status: "pending",
         url: login.url,
-        ...(login.kind === "device_code" ? { userCode: login.userCode } : {}),
+        ...(login.kind === "device_code" && login.userCode ? { userCode: login.userCode } : {}),
         message:
           login.kind === "device_code"
-            ? `Open the link and enter the code to sign in to ${driver.displayName}.`
+            ? login.userCode
+              ? `Open the link and enter the code to sign in to ${driver.displayName}.`
+              : `Sign in to ${driver.displayName} in your browser. This page updates automatically.`
             : `Open the link, sign in to ${driver.displayName}, then paste the code it shows you.`,
         expiresAt: new Date(expiresAt).toISOString(),
       };

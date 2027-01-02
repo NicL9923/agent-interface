@@ -132,8 +132,8 @@ Core `shared/app.env` settings:
 ## Model accounts
 
 Install CLIs on the service `PATH` or [system-wide](#separate-assistant-accounts).
-OpenCode requires [`@opencode/cli` v2](https://opencode.ai/docs/). Select
-OpenRouter under OpenCode. Admins can review and update eligible CLIs from Home.
+[Grok 2.x](https://docs.grok.com/build/overview) and [OpenCode 2.x](https://opencode.ai/docs/) are supported.
+Admins can update CLIs from Home.
 
 On `SIGINT`/`SIGTERM`, the listener stops accepting connections and drains responses for 25
 seconds. It closes finished connections, logs and destroys stuck TCP and WebSocket connections,
@@ -450,7 +450,7 @@ is safe to repeat, and `check` tries each account.
 5. Sign in again. Stored and environment API keys keep working. CLI sign-ins held by the server do
    not move, because a copied refresh token goes stale once either side renews it. In
    Settings > Model accounts, each person signs in for their own assistants, and an administrator
-   signs in for the shared ones. Grok uses a device code.
+   signs in for the shared ones. Grok opens a Cursor sign-in link.
 
 A new member needs `apply` with their `--member`, then the new `app.env` entry and a restart.
 

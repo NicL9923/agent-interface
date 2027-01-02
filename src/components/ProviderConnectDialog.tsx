@@ -147,6 +147,15 @@ export function providerFlowStorageKey(userId: string | undefined, target: strin
   return `wildbots:provider-flow:${userId ? `${userId}:` : ""}${target}`;
 }
 
+function flowTitle(flow: ProviderLoginFlow) {
+  if (flow.status === "approved") return "Connected";
+  if (flow.status !== "pending") return "Sign-in did not complete";
+  if (flow.kind === "device_code")
+    return flow.userCode ? "Enter this code to sign in" : "Continue in your browser";
+  if (flow.kind === "paste_code") return "Sign in, then paste the code";
+  return "Run this command on your WildBots host";
+}
+
 function readStoredFlow(key: string): ProviderLoginFlow | undefined {
   try {
     const saved = sessionStorage.getItem(key);
@@ -611,17 +620,7 @@ export function ProviderConnectDialog({
             aria-label="Provider sign-in"
             role="status"
           >
-            <strong>
-              {flow.status === "pending"
-                ? flow.kind === "device_code"
-                  ? "Enter this code to sign in"
-                  : flow.kind === "paste_code"
-                    ? "Sign in, then paste the code"
-                    : "Run this command on your WildBots host"
-                : flow.status === "approved"
-                  ? "Connected"
-                  : "Sign-in did not complete"}
-            </strong>
+            <strong>{flowTitle(flow)}</strong>
             <p>{flow.message}</p>
             {flow.userCode && (
               <div className="provider-device-code flex items-center justify-between gap-2.5 rounded-[10px] border border-line bg-raised px-3.5 py-3 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:whitespace-nowrap">
@@ -682,7 +681,7 @@ export function ProviderConnectDialog({
                 </Button>
               </form>
             )}
-            {flow.kind === "device_code" && flow.status === "pending" && (
+            {harness === "codex" && flow.kind === "device_code" && flow.status === "pending" && (
               <p className="muted">
                 If OpenAI asks you to enable device code sign-in, turn it on under ChatGPT Settings
                 → Security. Waiting automatically…

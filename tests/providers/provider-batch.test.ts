@@ -118,31 +118,25 @@ it("limits updates to admins, coalesces clicks, skips manual installs and contin
   expect((await start()).batch).toBeUndefined();
 });
 
-it("checks Grok's own channel and uses the internal installer for a native install", async () => {
-  const runCommand = vi.fn(async (_cmd: string, args: string[]) => ({
-    stderr: "",
-    stdout: args.includes("--check")
-      ? JSON.stringify({
-          installer: "internal",
-          currentVersion: "1.0.120",
-          latestVersion: "1.0.122",
-          updateAvailable: true,
-          error: null,
-        })
-      : "grok 1.0.122",
-  }));
-  const binary = "/home/test/.grok/bin/grok";
-  const updater = createProviderUpdater({ resolveBinary: async () => binary, runCommand });
-  expect(await updater.inspect("grok", "1.0.120")).toMatchObject({
-    canUpdate: true,
-    updateAvailable: true,
-    latestVersion: "1.0.122",
-  });
-  await updater.update("grok", "1.0.120");
-  expect(
-    runCommand.mock.calls.some(([cmd, args]) => cmd === binary && args.join(" ") === "update"),
-  ).toBe(true);
-});
+it.each(["grok", "opencode"] as const)(
+  "refuses to update %s outside its supported major",
+  async (harness) => {
+    const runCommand = vi.fn(async () => ({ stderr: "", stdout: "" }));
+    const updater = createProviderUpdater({
+      resolveBinary: async () =>
+        harness === "grok"
+          ? "/home/test/.grok/bin/grok"
+          : "/opt/test/node_modules/@opencode/cli/bin/opencode",
+      runCommand,
+    });
+    expect(await updater.inspect(harness, "1.0.122")).toMatchObject({
+      canUpdate: false,
+      updateAvailable: false,
+    });
+    await expect(updater.update(harness, "1.0.122")).rejects.toThrow(/2\.x/);
+    expect(runCommand).not.toHaveBeenCalled();
+  },
+);
 
 it("allows the OpenCode launcher postinstall only in its npm prefix, preserving other script choices", async ({
   onTestFinished,
@@ -156,12 +150,7 @@ it("allows the OpenCode launcher postinstall only in its npm prefix, preserving 
     runCommand: command,
   });
   await expect(updater.update("opencode", "2.6.0")).resolves.toMatchObject({ version: "2.7.0" });
-  expect(command).toHaveBeenCalledWith("npm", [
-    "install",
-    "--prefix",
-    prefix,
-    "@opencode/cli@latest",
-  ]);
+  expect(command).toHaveBeenCalledWith("npm", ["install", "--prefix", prefix, "@opencode/cli@2"]);
   expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({
     allowScripts: { other: false, "@opencode/cli": true },
   });
@@ -197,6 +186,8 @@ it("recognizes a Grok 2 agent-host install with redirected home and no installer
   });
   await expect(updater.update("grok", "2.0.30")).resolves.toMatchObject({ version: "2.0.31" });
   expect(
-    runCommand.mock.calls.some(([cmd, args]) => cmd === binary && args.join(" ") === "update"),
+    runCommand.mock.calls.some(
+      ([cmd, args]) => cmd === binary && args.join(" ") === "update --version 2.0.31",
+    ),
   ).toBe(true);
 });

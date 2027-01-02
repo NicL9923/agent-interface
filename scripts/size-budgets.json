@@ -33,7 +33,7 @@
   "src/components/MessageMarkdown.tsx": [1485],
   "src/components/ModelSelector.tsx functions": [634],
   "src/components/ProviderAccountsPanel.tsx functions": [437],
-  "src/components/ProviderConnectDialog.tsx functions": [673],
+  "src/components/ProviderConnectDialog.tsx functions": [663],
   "src/components/QueuePanel.tsx functions": [818],
   "src/components/TodayPanel.tsx": [1114],
   "src/components/TodayPanel.tsx functions": [823],

@@ -44,9 +44,10 @@ import {
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
+import { unsupportedCliVersion } from "./cli-version-policy.js";
 import { probeCliVersion } from "./cli-probe.js";
 import { checkVendorKey, deliverHarnessEvent } from "./driver.js";
-import { runAsAccount, startDeviceCodeLogin } from "./account-login.js";
+import { runAsAccount, startBrowserLogin } from "./account-login.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAuthContext,
@@ -104,7 +105,34 @@ async function initialize(client: AcpStdio) {
       `Grok returned an unsupported ACP protocol version: ${String(response?.protocolVersion)}`,
     );
   }
+  const version = acpString(
+    acpRecord(response._meta)?.agentVersion ?? acpRecord(response.agentInfo)?.version,
+  );
+  const reason = version && unsupportedCliVersion("grok", version);
+  if (reason) throw new Error(reason);
   return response;
+}
+
+function supportsKey(response: AcpObject) {
+  return (
+    acpRecord(response._meta)?.defaultAuthMethodId === "xai.api_key" ||
+    acpRecords(response.authMethods).some((method) => method.id === "xai.api_key")
+  );
+}
+
+function grokAuth(response: AcpObject, ctx?: HarnessAuthContext): HarnessAuthStatus {
+  if (ctx?.env?.XAI_API_KEY)
+    return supportsKey(response)
+      ? { state: "connected", accountLabel: "API key" }
+      : {
+          state: "unavailable",
+          detail:
+            "This Grok CLI cannot use the selected API key. Please sign in with Grok instead.",
+        };
+  const method = acpRecord(response._meta)?.defaultAuthMethodId;
+  return method === "grok.com" || method === "cached_token"
+    ? { state: "connected", accountLabel: "Grok subscription" }
+    : { state: "signed_out", detail: "Grok is not signed in." };
 }
 
 async function setupSession(
@@ -120,7 +148,7 @@ async function setupSession(
   // Grok can prefer a cached subscription even with an explicit key in its environment.
   const switchToKey = apiKey && current !== "xai.api_key";
   if (switchToKey) {
-    if (!acpRecords(initialized.authMethods).some((method) => method.id === "xai.api_key"))
+    if (!supportsKey(initialized))
       throw new Error("Grok could not authenticate the selected API key.");
     await client.request("authenticate", { methodId: "xai.api_key" });
   }
@@ -631,14 +659,9 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
   }
   /** Grok reports its default sign-in method during the ACP handshake. */
   async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
-    if (ctx?.env?.XAI_API_KEY) return { state: "connected", accountLabel: "API key" };
     const client = authClient(ctx);
     try {
-      const response = await initialize(client);
-      const method = acpString(acpRecord(response._meta)?.defaultAuthMethodId);
-      return method === "cached_token"
-        ? { state: "connected", accountLabel: "Grok subscription" }
-        : { state: "signed_out", detail: "Grok is not signed in." };
+      return grokAuth(await initialize(client), ctx);
     } catch (error) {
       return { state: "unavailable", detail: acpErrorMessage(error) };
     } finally {
@@ -672,6 +695,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         timeoutMs: options.probeTimeoutMs ?? 10_000,
         maxBytes: 4096,
         label: "Grok",
+        unsupportedVersion: (version) => unsupportedCliVersion("grok", version),
         streams: "both",
         parseVersion: (output) => /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(output)?.[0],
         messages: {
@@ -691,8 +715,9 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
         try {
           const response = await initialize(client);
           const meta = acpRecord(response._meta);
-          authenticated =
-            Boolean(ctx?.env?.XAI_API_KEY) || meta?.defaultAuthMethodId === "cached_token";
+          const auth = grokAuth(response, ctx);
+          authenticated = auth.state === "connected";
+          if (auth.state === "unavailable") warning = auth.detail;
           const modelState = acpRecord(response.models ?? meta?.modelState);
           for (const model of acpRecords(modelState?.availableModels)) {
             const id = acpString(model.modelId);
@@ -722,28 +747,36 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     },
     auth: {
       status: authStatus,
-      validateKey: (key, signal) => checkVendorKey("xai", key, signal),
+      async validateKey(key, signal) {
+        const result = await checkVendorKey("xai", key, signal);
+        return result.state === "connected" ? authStatus({ env: { XAI_API_KEY: key } }) : result;
+      },
     },
     ...(options.allowUserSwitch
       ? {
           accountAuth: {
             status: authStatus,
             startLogin: (ctx) =>
-              startDeviceCodeLogin({
+              startBrowserLogin({
                 ...accountCommand(ctx.osUser, "login", "--device-auth"),
-                signInUrl: (url) =>
-                  [
-                    "https://auth.x.ai",
-                    "https://accounts.x.ai",
-                    "https://grok.com",
-                    "https://accounts.grok.com",
-                  ].includes(url.origin) &&
-                  !url.username &&
-                  !url.password,
-                deviceCode: (output) =>
-                  /(?:Confirm this code in your browser|Then enter this code):\s+([a-zA-Z0-9-]{4,32})[ \t]*\r?\n/.exec(
-                    output,
-                  )?.[1],
+                signInUrl: (url) => {
+                  // Unified Grok uses Cursor's CLI challenge. Do not forward other login redirects.
+                  if (
+                    url.origin !== "https://cursor.com" ||
+                    url.pathname !== "/api/auth/login" ||
+                    url.username ||
+                    url.password
+                  )
+                    return false;
+                  const redirect = url.searchParams.get("redirect_uri");
+                  if (!redirect?.startsWith("/loginDeepControl?")) return false;
+                  const params = new URL(redirect, url.origin).searchParams;
+                  return (
+                    params.get("redirectTarget") === "cli" &&
+                    !!params.get("challenge") &&
+                    !!params.get("uuid")
+                  );
+                },
                 status: () => authStatus(ctx),
               }),
             async logout(ctx) {

@@ -1,0 +1,8 @@
+import type { NativeHarnessKind } from "../../shared/harness.js";
+
+export function unsupportedCliVersion(harness: NativeHarnessKind, version: string | undefined) {
+  if (version && /^v?2\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) return;
+  if (harness === "grok") return "Install Grok 2.x from the unified release channel.";
+  if (harness === "opencode") return "Install OpenCode 2.x from @opencode/cli.";
+  return undefined;
+}

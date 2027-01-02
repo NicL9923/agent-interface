@@ -88,6 +88,50 @@ beforeEach(() => {
   ({ container, root } = mountRoot());
 });
 
+it("opens a Grok 2 browser sign-in without a code or ChatGPT instructions", async () => {
+  const url = "https://cursor.com/api/auth/login?redirect_uri=fixture";
+  const flow = {
+    flowId: "grok-browser-flow-123456789",
+    kind: "device_code" as const,
+    status: "pending" as const,
+    url,
+    message: "Sign in to Grok.",
+    accountId: "acc-grok",
+  };
+  const methods = [
+    {
+      ...overview.methods[0],
+      harness: "grok",
+      displayName: "Grok",
+      vendor: "xai",
+      accountSignIn: true,
+      sources: ["cli_login"],
+    },
+  ];
+  vi.mocked(api).mockImplementation(async (path) =>
+    path.startsWith("/provider-accounts/flows/")
+      ? flow
+      : { ...overview, methods, signInAccounts: { mine: true, shared: false } },
+  );
+  vi.mocked(write).mockResolvedValueOnce({
+    account: { ...overview.accounts[0], id: flow.accountId, state: "signed_out" },
+    flow,
+  });
+  await act(async () =>
+    root.render(
+      createElement(ProviderConnectDialog, {
+        harness: "grok",
+        onClose: vi.fn(),
+        onConnected: vi.fn(),
+      }),
+    ),
+  );
+  await click("Start sign-in", container);
+  expect(container.querySelector("a")?.getAttribute("href")).toBe(url);
+  expect(container.textContent).toContain("Sign in to Grok");
+  expect(container.textContent).not.toMatch(/code|ChatGPT|OpenAI/i);
+});
+
 describe("ProviderConnectDialog", () => {
   it("resets a household key choice before connecting a host variable", async () => {
     vi.mocked(write).mockResolvedValueOnce({ account: overview.accounts[0] });
